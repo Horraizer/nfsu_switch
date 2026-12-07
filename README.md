@@ -5,10 +5,10 @@ An experimental native Nintendo Switch port / engine reimplementation of
 The engine and deko3d renderer are rebuilt in C++; the Windows executable
 is not run on the console.
 
-**[Download the November 28 playthrough build](https://github.com/Horraizer/nfsu_switch/releases/tag/v0.2-playthrough-20261128)** |
+**[Download the December 7 tournament build](https://github.com/Horraizer/nfsu_switch/releases/tag/v0.2-tournament-20261207)** |
 **[LAN r7 archive](https://github.com/Horraizer/nfsu_switch/releases/tag/v0.2-lan-r7)** |
 **[Install, controls and build](docs/GETTING_STARTED.md)** |
-**[November 28 changes and checks](docs/RELEASE_20261128.md)** |
+**[December 7 changes and checks](docs/RELEASE_20261207.md)** |
 **[Historical 0.1 release](https://github.com/Horraizer/nfsu_switch/releases/tag/v0.1)**
 
 ## Bring your own game
@@ -40,11 +40,11 @@ not supported inputs. See the installation guide for the required SD layout.
 - National Rail has animated channel water and revised spray. Testing against
   the originals also covers the placement and motion of scenery particles.
 
-The November 28 release includes the playable NRO, SD archive and tagged sources.
+The December 7 release includes the playable NRO, SD archive and tagged sources.
 The full desktop test suites have known failures. Opponent behavior after
 collisions and frame pacing in demanding scenes are still under investigation.
 The previous downloadable build remains available in the
-[R99-R72 archive](https://github.com/Horraizer/nfsu_switch/releases/tag/v0.2-r99-r72).
+[November 28 archive](https://github.com/Horraizer/nfsu_switch/releases/tag/v0.2-playthrough-20261128).
 
 ## Progress images
 

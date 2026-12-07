@@ -1,7 +1,7 @@
-# Getting started with v0.2-playthrough-20261128
+# Getting started with v0.2-tournament-20261207
 
 This is an experimental prerelease. Download it from the
-[v0.2-playthrough-20261128 release page](https://github.com/Horraizer/nfsu_switch/releases/tag/v0.2-playthrough-20261128).
+[v0.2-tournament-20261207 release page](https://github.com/Horraizer/nfsu_switch/releases/tag/v0.2-tournament-20261207).
 
 ## Required game edition
 
@@ -29,7 +29,7 @@ list is insufficient for the current menu, tuned Skyline, movies and audio.
 
 1. Open Homebrew Menu in **full-memory application mode** (title takeover).
    Album/applet mode does not provide the memory this build needs.
-2. Download `nfsu-switch-v0.2-playthrough-20261128-sd.zip` and extract its contents at the
+2. Download `nfsu-switch-v0.2-tournament-20261207-sd.zip` and extract its contents at the
    top level of the SD card. Alternatively, put the standalone NRO under
    `sdmc:/switch/nfsu-switch/`. The NRO filename is not the game-data folder.
 3. From your own PC1.4 USA installation, copy these complete directories to
@@ -129,7 +129,7 @@ hardware comparison. Do not mix old and new protocol versions.
 
 ## Known limits
 
-- The November 28 build has desktop and packaging validation. Its console visual,
+- The December 7 build passed focused career and NRO packaging checks. Its console visual,
   input and paired LAN validation is pending.
 - Full campaign records and automated start/finish checks do not establish
   a flawless 8-10-hour playthrough, original AI/physics/audio parity or locked 60 FPS.
@@ -144,7 +144,7 @@ hardware comparison. Do not mix old and new protocol versions.
 ```sh
 git clone https://github.com/Horraizer/nfsu_switch.git
 cd nfsu_switch
-git checkout v0.2-playthrough-20261128
+git checkout v0.2-tournament-20261207
 ```
 
 Install devkitPro switch-dev: devkitA64, libnx, deko3d, uam, switch-tools,
