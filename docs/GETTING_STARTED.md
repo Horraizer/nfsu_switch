@@ -1,7 +1,7 @@
-# Getting started with v0.2-tournament-20261207
+# Getting started with v0.2-tournament-20261207-r1
 
 This is an experimental prerelease. Download it from the
-[v0.2-tournament-20261207 release page](https://github.com/Horraizer/nfsu_switch/releases/tag/v0.2-tournament-20261207).
+[v0.2-tournament-20261207-r1 release page](https://github.com/Horraizer/nfsu_switch/releases/tag/v0.2-tournament-20261207-r1).
 
 ## Required game edition
 
@@ -29,7 +29,7 @@ list is insufficient for the current menu, tuned Skyline, movies and audio.
 
 1. Open Homebrew Menu in **full-memory application mode** (title takeover).
    Album/applet mode does not provide the memory this build needs.
-2. Download `nfsu-switch-v0.2-tournament-20261207-sd.zip` and extract its contents at the
+2. Download `nfsu-switch-v0.2-tournament-20261207-r1-sd.zip` and extract its contents at the
    top level of the SD card. Alternatively, put the standalone NRO under
    `sdmc:/switch/nfsu-switch/`. The NRO filename is not the game-data folder.
 3. From your own PC1.4 USA installation, copy these complete directories to
@@ -137,25 +137,25 @@ hardware comparison. Do not mix old and new protocol versions.
   continue to be matched against original data/code.
 - Missing `English.bin`, an incomplete data tree, a wrong regional asset set
   or applet-mode memory can prevent startup/loading. Check the displayed error.
-- For a crash, preserve any SD/Netloader log and report `playthrough-a18b7248abc7`.
+- For a crash, preserve any SD/Netloader log and report `tournament-7697d34`.
 
 ## Build from source
 
 ```sh
 git clone https://github.com/Horraizer/nfsu_switch.git
 cd nfsu_switch
-git checkout v0.2-tournament-20261207
+git checkout v0.2-tournament-20261207-r1
 ```
 
 Install devkitPro switch-dev: devkitA64, libnx, deko3d, uam, switch-tools,
 switch-cmake, devkita64-cmake and switch-pkg-config. Use CMake3.21+, Ninja and
-standalone Python3.12 (the exercised version) in a configured devkitPro/MSYS2 or Linux shell.
+a standalone Python 3.8 or newer in a configured devkitPro/MSYS2 or Linux shell.
 
 ```sh
 export DEVKITPRO=/opt/devkitpro
 cmake -S . -B build-switch -G Ninja \
   -DCMAKE_TOOLCHAIN_FILE=cmake/switch-toolchain.cmake \
-  -DCMAKE_BUILD_TYPE=Release -DNFSU_RACE_BUILD_TAG=playthrough-a18b7248abc7 \
+  -DCMAKE_BUILD_TYPE=Release -DNFSU_RACE_BUILD_TAG=tournament-7697d34 \
   -DNFSU_RACE_FXAA=OFF -DNFSU_RACE_MSAA2=OFF -DNFSU_RACE_MSAA8=OFF \
   -DNFSU_RACE_FPS_OVERLAY=OFF -DNFSU_SWITCH_DEKO_DEBUG=OFF
 cmake --build build-switch --target nfsu_switch_race_nro
