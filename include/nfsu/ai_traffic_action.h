@@ -13,9 +13,10 @@ bool ai_traffic_walk_road(const RacingLineTrack&,const std::vector<AiRoadEvent>&
                           AiRoadCursor start,float distance,bool forward,AiRoadCursor& out) noexcept;
 //599C40: callers supply a valid point index; leave ten points ahead.
 bool ai_traffic_drag_spawn_margin(unsigned point,unsigned count,bool forward) noexcept;
-// 599B20 / 442820 with the startup caller's zero reference progress.
+// 599B20 / 442820. Startup supplies no position; relocation supplies the human.
 AiRoadCursor ai_traffic_drag_grid_point(const RacingLineTrack&,const TrackPathSpline&,
-                                      bool reverse,float target,bool forward) noexcept;
+                                      bool reverse,float target,bool forward,float reference=0,
+                                      const float* position=nullptr) noexcept;
 //59B3E0/59B670/59B6A0: selector1..3 chooses the zone's min/max pair.
 //Absent zone or a nearby stopped car suppresses the draw, returning99999.
 bool ai_traffic_spawn_spacing(const TrackPathZone*,unsigned,bool,std::uint32_t&,float&) noexcept;

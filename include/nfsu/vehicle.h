@@ -1,4 +1,5 @@
 #pragma once
+#include "nfsu/car_window_damage.h"
 
 #include "nfsu/sha256.h"
 
@@ -395,6 +396,7 @@ struct VehicleSpec {
     std::array<float,4> drag_shift_offsets{{-100.F,0.F,-100.F,0.F}};
     // Applied original +334 curve, already added into handling.torque.
     std::array<float,9> induction{};
+    CarDamageLayout damage_layout{};
 };
 
 // stock_240sx_handling() with the default approximations.
@@ -690,6 +692,7 @@ struct VehicleState {
     PlayerRigidBodyState rigid_body;
     bool rigid_body_ready = false;
     VehicleQuat rigid_orientation; // detects external edits to the public pose
+    CarPanelDamage panel_damage{};
     std::optional<VehiclePublishedMotion> motion_before_first_move;
     std::uint16_t steering_word = 0;
     bool steering_word_ready = false; // original outer producer epoch
@@ -850,6 +853,7 @@ public:
     bool valid() const noexcept { return valid_; }
     const std::string& error() const noexcept { return error_; }
     const VehicleSpec& spec() const noexcept { return spec_; }
+    void set_damage_layout(const CarDamageLayout& layout) { spec_.damage_layout=layout; }
 
     // Legacy double thresholds for the port's moving-pose gear placement.
     // Ordinary request selection uses separate original binary32 tables;

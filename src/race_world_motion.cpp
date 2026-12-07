@@ -43,7 +43,8 @@ bool RaceSession::prepare_world_motion(const std::filesystem::path& root,std::st
     }
     world_motion_clips_=std::move(clips);
     for(unsigned i=0;i<course_.world_objects.size();++i)if(course_.world_objects[i].motion_collision||course_.world_objects[i].visual_motion){
-        initialize_world_object(i);auto& object=world_objects_[i];object.animated=true;
+        initialize_world_object(i);auto& object=world_objects_[i];
+        object.animated=course_.world_objects[i].animation[0]||course_.world_objects[i].animation[1];
         for(unsigned j=0;j<2;++j){
             const auto hash=course_.world_objects[i].animation[j];
             if(!hash)continue;

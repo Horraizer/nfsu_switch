@@ -71,6 +71,9 @@ void check_split_modes(const std::filesystem::path& root,const CareerCatalog& ca
             require(traffic.load(root,route.event,route.round,density,error),error);
             LanRaceWorld world;
             require(world.load_local(root,route.event,route.round,mode,options,error,density,traffic.physics),error);
+            const auto expected=drag?RaceSteering::recovered_predicate0:RaceSteering::recovered_predicate1;
+            require(world.session().steering_mode()==expected&&world.session().rival(0).steering_mode()==expected,
+                "both local drivers use the selected race mode's steering");
             const auto& session=world.session();
             const auto& guest=session.rival(0);
             require(session.human_rival()&&session.rival_count()==1&&session.timing_config().humans==2,
@@ -168,6 +171,9 @@ void check_split(const std::filesystem::path& root, std::string& error) {
         LanRaceWorld world;
         require(world.load_local(root,route.event,route.round,mode,options,error,density,traffic.physics),error);
         require(world.models()[0]=="CIVIC"&&world.models()[1]=="MIATA","split-screen model mapping");
+        require(world.session().steering_mode()==RaceSteering::recovered_predicate0&&
+            world.session().rival(0).steering_mode()==RaceSteering::recovered_predicate0,
+            "both local road racers use ordinary countersteering");
         require(world.session().course().route.point_to_point==(mode==QuickRaceMode::sprint)&&
             world.session().course().route.laps==1,"split-screen route does not match selected mode");
         const auto* active_traffic=world.session().traffic();

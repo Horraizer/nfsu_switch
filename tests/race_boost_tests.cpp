@@ -40,32 +40,38 @@ void check_nitrous_gpu_package(const std::filesystem::path& root) {
         check(run.set_free_drive(true,error)&&run.set_car("SKYLINE",error)&&
               run.set_performance_levels(dress.performance,error),error);
         check(run.prepare_metadata(root,error)&&run.start(root,gpu.track(),error),error);
+        gpu.bind_damage_layouts(run.session());
         RaceGpuFrame first;check(gpu.frame(run.session(),first,error),error);
         check(validate_recorded_commands(first.commands,error),error);
         const auto* package=first.commands.package_identity();
         if(event==1) {
-            const auto verify_windows=[&](const RecordedCommands& commands,bool damaged) {
+            const auto verify_windows=[&](const RecordedCommands& commands,std::uint32_t parts) {
                 const auto& resources=commands.resource_table().resources;
                 unsigned seen=0;
-                for(std::size_t i=0;i<commands.texture_alias_count();++i) {
-                    const auto alias=commands.texture_alias(i);
-                    const auto hash=resources.at(alias.resource).texture_hash;
-                    for(std::size_t layer=0;layer<kIntactCrashWindowHashes.size();++layer) {
-                        if(hash!=kIntactCrashWindowHashes[layer])continue;
-                        const std::uint32_t damaged_hashes[]{0x0A155547U,0x89984A59U};
-                        check(resources.at(alias.frame).texture_hash==(damaged?damaged_hashes[layer]:hash),
-                              "retail crash glass alias");
-                        ++seen;
-                    }
+                for(auto i=commands.static_track_draw_count();i<commands.draw_count();++i) {
+                    const auto& draw=commands.draw_view(i).definition;
+                    if(draw.window_slot<0) continue;
+                    const unsigned layer=draw.window_slot/6,level=car_window_level(parts,draw.window_slot%6);
+                    const auto expected=level?kCrashWindowHashes[2*(level-1)+layer]:kIntactCrashWindowHashes[layer];
+                    check(resources.at(draw.texture_resource).texture_hash==expected,"individual window texture");
+                    seen|=1u<<(draw.window_slot%6);
                 }
-                check(seen>0,"prepared race package exposes window alias");
+                check((seen&1) && (seen&~1u),"Skyline has front and other glass draws");
             };
             verify_windows(first.commands,false);
+            auto& car=const_cast<VehicleState&>(run.session().car());
+            for(unsigned level:{1u,2u,3u}) {
+                car.panel_damage.parts=level<<16;
+                check(gpu.frame(run.session(),first,error),error);
+                verify_windows(first.commands,level<<16);
+            }
+            car.panel_damage={};
             RaceWorldContactProbe::damage_windows(run.session(),true);
             check(gpu.frame(run.session(),first,error),error);
             check(validate_recorded_commands(first.commands,error)&&first.commands.package_identity()==package,
                   "crash glass keeps prepared package identity");
-            verify_windows(first.commands,true);
+            check((run.session().window_damage_parts()>>16)==0xFFF,"Skyline has six damage markers");
+            verify_windows(first.commands,run.session().window_damage_parts());
             RaceWorldContactProbe::damage_windows(run.session(),false);
             check(gpu.frame(run.session(),first,error),error);
             verify_windows(first.commands,false);

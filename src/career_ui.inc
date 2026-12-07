@@ -135,6 +135,12 @@ bool FrontendArt::load_career_pages(const std::filesystem::path& root,const Care
         const std::size_t garage_offsets[]={0xb7018c,0xb7e48c,0xb7fc8c,0xc0060c,0xb80a8c,0xb8180c,0xb82d8c,0xbbe50c,
             0xb72f8c,0xb73c0c,0xb74c0c,0xb75b8c,0xbe4c0c,0xb7b18c,0xb7750c,0xb7680c,0xb7a40c,0xb7828c,0xbfb88c,0xbfc50c,0xbfd18c,0xbfde0c,0xbff68c,0xb71e0c,0xbcf70c,0xbd0d0c,0x21cd8c,kTradeConfirmFng,kTradeStatsFng};
         auto textures=impl_->textures;
+        // Mode reentry rebuilds the initial career pages. Retire the previous
+        // page's dynamic map/photo images before adding that baseline set.
+        // Otherwise a late-event map survives beside every initial map.
+        for(auto hash:impl_->magazine_textures)textures.erase(hash);
+        for(const auto& map:impl_->career_maps)textures.erase(map.second);
+        for(const auto& back:impl_->career_backgrounds)textures.erase(back.second);
         const auto add=[&](const std::string& name) {
             const auto hash=bin_hash(name);if(textures.count(hash))return;
             Image image;if(!texture(front,hash,image,error) && !texture(global,hash,image,error) && !texture(dynamic,hash,image,error))
@@ -305,6 +311,7 @@ bool FrontendArt::load_career_pages(const std::filesystem::path& root,const Care
         impl_->career_browser=std::move(browser);impl_->career_scroller=std::move(scroller);
         impl_->career_sprint=std::move(sprint);impl_->career_backgrounds=std::move(backgrounds);impl_->career_titles=std::move(titles);impl_->career_descriptions=std::move(descriptions);impl_->career_track_names=std::move(track_names);
         impl_->textures=std::move(packed.textures);impl_->atlas=std::move(packed.atlas);impl_->career_maps=std::move(maps);
+        impl_->magazine_textures.clear();
         for(unsigned i=0;i<info_pages.size();++i)impl_->dialogs[4+i]=std::move(info_pages[i]);
         for(unsigned i=0;i<magazine_pages.size();++i)impl_->dialogs[6+i]=std::move(magazine_pages[i]);
         impl_->magazine_names=std::move(magazine_names);impl_->magazine_blurbs=std::move(magazine_blurbs);

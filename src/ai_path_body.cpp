@@ -137,6 +137,15 @@ AiPathBodySample ai_path_body_sample(const AiDriverPath& path,float parameter) n
 }
 
 namespace {
+float rival_path_parameter(float parameter,float rate,float acceleration,float time) {
+    return (.5F*(time*acceleration)+rate)*time+parameter;
+}
+// 464660 returns the time derivative, including the signed parameter rate.
+PlayerRigidVector path_velocity(const AiDriverPath& path,float parameter,float rate,float acceleration,float time) {
+    auto v=ai_path_body_sample(path,rival_path_parameter(parameter,rate,acceleration,time)).tangent;
+    for(auto& component:v)component*=time*acceleration+rate;
+    return v;
+}
 struct Motion {
     AiDriverPath& path;
     float &parameter,&rate,&acceleration,&points_per_metre,&elapsed;
@@ -151,9 +160,7 @@ struct Motion {
         curvature_average(s.curvature_average),curvature_count(s.curvature_count),
         curvature_cursor(s.curvature_cursor),sliding(s.sliding){}
     std::array<float,3> velocity(float time) const{
-        auto s=ai_path_body_sample(path,(time*acceleration*.5F+rate)*time+parameter);
-        for(auto& v:s.tangent)v*=time*acceleration+rate;
-        return s.tangent;
+        return path_velocity(path,parameter,rate,acceleration,time);
     }
     static std::array<float,3> right(std::array<float,3> v){
         const float n=std::sqrt(v[1]*v[1]+v[0]*v[0]);
@@ -245,8 +252,21 @@ void ai_path_body_publish(AiPathBodyState& s,const PlayerRigidVector& position,
 AiPathBodyStep ai_path_body_step(AiPathBodyState& s,const VehicleHandling& h,float dt) noexcept {
     return Motion(s).advance(dt,h);
 }
-float rival_path_parameter(float parameter,float rate,float acceleration,float time) {
-    return (.5F*(time*acceleration)+rate)*time+parameter;
+void ai_path_body_release_motion(const AiPathBodyState& path,VehicleState& actor) noexcept {
+    if(path.path.count<2||path.points_per_metre<=0.F)return;
+    const float speed=(path.acceleration*path.elapsed+path.rate)/path.points_per_metre;
+    auto v=path_velocity(path.path,path.parameter,path.rate,path.acceleration,path.elapsed);
+    const float length=std::sqrt((v[0]*v[0]+v[1]*v[1])+v[2]*v[2]);
+    if(length==0.F||speed==0.F)v={speed,0,0};
+    else {
+        const float scale=1.F/(length/speed); // 5673E0
+        for(auto& component:v)component*=scale;
+    }
+    actor.velocity={v[0],v[1],v[2]};
+    actor.owner_motion.velocity=v;
+    actor.owner_speeds.forward=speed;
+    actor.owner_speeds.magnitude=std::sqrt((v[0]*v[0]+v[2]*v[2])+v[1]*v[1]);
+    actor.owner_slip_angle=player_owner_slip_angle(actor.velocity,actor.owner_motion.heading);
 }
 
 bool ai_path_body_departure(const AiPathBodyState& state,const VehicleHandling& h) noexcept {

@@ -209,8 +209,16 @@ Lamp emission remains the separate existing lamp state.
 The port reads the existing smooth vertex normals and transforms them by
 the inverse transpose of each placed instance, including the raw-axis to
 world-axis conversion. A zero normal falls back to world up; normals face
-the viewer for this two-sided approximation. The view dot is clamped to
-0.01..1. The decoded diffuse, specular and environment ranges depend on
+the viewer for this two-sided approximation. The legacy static view dot is clamped to
+0.01..1. The captured race path uses the recovered local-eye producer for its material
+view response, matching the direction already used for the cube. Original
+`car.efx` shares this local view dot across diffuse, alpha and specular
+material curves; mixing a world-space view here changes paint-finish response.
+`nfsu_car_paint_view_tests` isolates the native diffuse/environment products
+and separately retains reflection-off controls. The existing race lighting
+approximation remains separate; the native FE path is unchanged.
+
+The decoded diffuse, specular and environment ranges depend on
 that dot and their respective powers. The geometry flag gates remain those
 traced in [MATERIALS.md](MATERIALS.md).
 

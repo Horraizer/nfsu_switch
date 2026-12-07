@@ -642,14 +642,10 @@ static bool prepare_stock_frame_impl(
             }
         }
 
-        if (request.pass == CarDrawPass::front_end) {
-            // CarRenderInfo at 56A901 binds DRIVER to the binary-alpha
-            // DRIVER_MALE texture instead of drawing the translucent card.
-            for (auto& mesh : frame.car_geometry.meshes) {
-                std::replace(mesh.texture_hashes.begin(), mesh.texture_hashes.end(),
-                             0x5799E60BU, 0xA244D489U);
-            }
-        }
+        // CarRenderInfo56A8FA..56A919 installs DRIVER_MALE in its constructor
+        // for world and FE cars. The translucent DRIVER placeholder can write
+        // an invisible card through the side glass before that glass is drawn.
+        alias_stock_driver_textures(frame.car_geometry);
 
         // The runtime lamp-name resolution (issue #315): every loaded
         // texture source is parsed by now, so the resting-state rewrite
@@ -1004,10 +1000,23 @@ bool prepare_race_car_frame(StockFrameInputs& inputs, const fs::path& root,
     return prepare_stock_frame_impl(inputs, request, skin, frame, error, &inputs, root, car_shading);
 }
 
+CarDamageLayout car_damage_layout(const StockFrame& stock,const std::array<float,3>& low,
+                                  const std::array<float,3>& high) {
+    CarDamageLayout layout;
+    layout.low={low[0],low[1]};layout.high={high[0],high[1]};
+    if(!layout.ready())return layout;
+    // 56B0E8 and 58D800 use render bounds and the marker's raw XY translation.
+    for(unsigned i=0;i<stock.report.damage_markers.size();++i) {
+        const auto& p=stock.report.damage_markers[i];
+        if(p)layout.sectors[i]=static_cast<std::int8_t>(layout.sector((*p)[0],(*p)[1]));
+    }
+    return layout;
+}
+
 bool load_car_crash_windows(const StockFrameInputs& inputs,const StockFrame& frame,
                             CarCrashWindows& windows,std::string& error) {
-    // 58DBE0 saturates the damage channels; 56CA60 uses index 3.
-    const std::vector<std::uint32_t> wanted{0x0A155547U,0x89984A59U};
+    std::vector<std::uint32_t> wanted(kCrashWindowHashes.begin(),kCrashWindowHashes.end());
+    std::sort(wanted.begin(),wanted.end());
     if(frame.shared_sets.empty()) { error="missing global car texture pack"; return false; }
     const auto& global=frame.shared_sets.front();
     RenderTextureSource source;
@@ -1020,7 +1029,7 @@ bool load_car_crash_windows(const StockFrameInputs& inputs,const StockFrame& fra
     CarCrashWindows prepared;
     for(std::size_t i=0;i<wanted.size();++i) {
         const auto found=std::find_if(decoded.textures.begin(),decoded.textures.end(),
-            [&](const RenderTexture& texture){return texture.hash==wanted[i]&&texture.usable();});
+            [&](const RenderTexture& texture){return texture.hash==kCrashWindowHashes[i]&&texture.usable();});
         if(found==decoded.textures.end()) { error="crash window texture unavailable"; return false; }
         prepared[i]=std::move(*found);
     }

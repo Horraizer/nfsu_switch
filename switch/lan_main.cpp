@@ -1,4 +1,5 @@
 #include <switch.h>
+#include "analog_pedals.h"
 #include <arpa/inet.h>
 #include <unistd.h>
 #include "deko_renderer.h"
@@ -105,7 +106,7 @@ struct InputTiming {
     }
 };
 GamepadState sample(const PadState& pad){
-    GamepadState input;input.connected=padIsConnected(&pad);input.buttons=gamepad_buttons_from_npad(padGetButtons(&pad));
+    GamepadState input;sample_race_pedals(input,pad);input.connected=padIsConnected(&pad);input.buttons=gamepad_buttons_from_npad(padGetButtons(&pad));
     auto left=padGetStickPos(&pad,0),right=padGetStickPos(&pad,1);
     input.axes[0]=left.x;input.axes[1]=left.y;input.axes[2]=right.x;input.axes[3]=right.y;return input;
 }
@@ -139,7 +140,7 @@ LanRide chosen_ride(const std::string& car,const std::map<std::string,CareerRide
 }
 using LocalPads=std::array<PadState,2>;
 using LocalRides=std::array<std::map<std::string,CareerRide>,2>;
-constexpr u32 local_pad_styles=HidNpadStyleSet_NpadStandard&~HidNpadStyleTag_NpadHandheld;
+constexpr u32 local_pad_styles=kRacePadStyles&~HidNpadStyleTag_NpadHandheld;
 u64 local_buttons(u32 style,u64 buttons) {
     const bool left=style==HidNpadStyleTag_NpadJoyLeft;
     if(!left&&style!=HidNpadStyleTag_NpadJoyRight)return buttons;
@@ -362,7 +363,7 @@ void run_local(const std::string& root,bool metric_speed,const FrontendArt& post
         bool restore_hold=R_SUCCEEDED(hidGetNpadJoyHoldType(&hold));
         ~RestorePads(){
             if(restore_hold)hidSetNpadJoyHoldType(hold);
-            padConfigureInput(1,HidNpadStyleSet_NpadStandard);
+            padConfigureInput(1,kRacePadStyles);
         }
     } restore;
     try {
@@ -485,6 +486,7 @@ void run_local(const std::string& root,bool metric_speed,const FrontendArt& post
                     input[i].pads[0]=local_race_input(padGetStyleSet(&pad),padGetButtons(&pad),
                         padGetStickPos(&pad,0),padGetStickPos(&pad,1),false);
                     input[i].pads[0].connected=true;
+                    sample_race_pedals(input[i].pads[0],pad);
                     pending_buttons[i]|=switch_race_buttons(local_buttons(pad,padGetButtonsDown(&pad)));
                 }
             }
@@ -879,7 +881,7 @@ int main(int argc,char** argv){
     struct RomfsGuard{~RomfsGuard(){romfsExit();}} romfs;
     LanSocket bootstrap;std::string error;
     const int log=__nxlink_host.s_addr&&bootstrap.open(0,error)?nxlinkStdio():-1;
-    PadState pad;padConfigureInput(1,HidNpadStyleSet_NpadStandard);padInitializeDefault(&pad);
+    PadState pad;padConfigureInput(1,kRacePadStyles);padInitializeDefault(&pad);
     FrontendArt post_art;
     if(!post_art.load(root,error,false)||!post_art.load_post_race(root,error))return 1;
     run_lan(root,pad,selected,host,ip,true,post_art,{},{});

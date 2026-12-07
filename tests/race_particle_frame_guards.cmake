@@ -31,10 +31,13 @@ endforeach()
 # Restoring only that instance recreates the previous R6 frames exactly.
 # The30 changed background pixels do not overlap the4001 smoke pixels;
 # signed RGB(on-off) and the controller/live-particle checks above are unchanged.
-if(NOT frame_on STREQUAL "e573dea757a56b0ec7183a2eb32887e3ae267c06cb17b270020b62a7b641d567")
+# The native DRIVER_MALE cutout binding changes the car behind the particles.
+# Restoring only DRIVER reproduces both prior frames; signed RGB(on-off),
+# controller state and the actual live-particle coverage remain identical.
+if(NOT frame_on STREQUAL "86efa9c14af6bed7af612366621a1f8f72d065900df3a4f53fe15241f3d93e52")
     message(FATAL_ERROR "Retail smoke frame changed: ${frame_on}")
 endif()
-if(NOT frame_off STREQUAL "eb154eeb31e71d21d1e26b9be425412e69c1d7f7b93138c2825effc28cbdb981")
+if(NOT frame_off STREQUAL "2ed0ac14d13d7de0e8b419ffab6f21f4b5c47e76aa762659b08deeeb494c7135")
     message(FATAL_ERROR "Retail no-particle scene changed: ${frame_off}")
 endif()
 if(frame_on STREQUAL frame_off)

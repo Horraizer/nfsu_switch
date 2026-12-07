@@ -871,13 +871,12 @@ void RaceParticles::finish_vehicle_frame(double dt) noexcept {
     index_vehicle();
 }
 void RaceParticles::advance_authored_driver(const VehicleTrackTelemetry& t,const VehicleSpec& spec,
-    double dt,float distance,unsigned surface,const TrackContactWorld* world,const VehicleVec3* eye,
-    const VehicleVec3* second_eye,std::array<float,4>& timers,unsigned actor,const VehicleState* current) noexcept {
+    double dt,float distance,unsigned surface,const TrackContactWorld* world,float bottom_distance,
+    std::array<float,4>& timers,unsigned actor,const VehicleState* current) noexcept {
     if(t.reset!=VehicleTrackReset::none){timers={};return;}
     emit_wheel_smoke(t,spec,distance,timers,vehicle_frame_,true,actor,dt);
     auto& source=actor?rival_smoke_[actor-1].spray:player_spray_;
     emit_driving_spray(t,spec,distance,surface,world,source,actor);
-    const auto bottom_distance=current&&eye?distance_to_views(current->position,*eye,second_eye):distance;
     emit_bottom_out(t,spec,bottom_distance,surface,world,source,actor,current);
 }
 
@@ -946,7 +945,7 @@ void RaceParticles::advance(const RaceSession& session,const RaceSession* second
             advance_track_events(session,distance_to_views(t.position,eye,other),&session.course().world,&eye,other,0);
             advance_purge(session);
             if(t.step)advance_authored_driver(t,session.spec(),dt,distance_to_views(t.position,eye,other),0,
-                &session.course().world,&eye,other,tyre_timers_,0,&session.car());
+                &session.course().world,session.terrain_effect_distance(session.car().position,second_driver),tyre_timers_,0,&session.car());
         }
         if(!vehicle_only) {
             for(std::size_t i=0;i<std::min(session.rival_count(),rival_smoke_.size());++i) {
@@ -960,7 +959,7 @@ void RaceParticles::advance(const RaceSession& session,const RaceSession* second
                     advance_track_events(rival,distance_to_views(r.position,eye,other),&session.course().world,&eye,other,actor);
                     if(&rival==second_driver)advance_purge(rival,actor);
                     if(r.step)advance_authored_driver(r,rival.spec(),dt,distance_to_views(r.position,eye,other),0,
-                        &session.course().world,&eye,other,rival_smoke_[i].timers,actor,&rival.car());
+                        &session.course().world,session.terrain_effect_distance(rival.car().position,second_driver),rival_smoke_[i].timers,actor,&rival.car());
                 }
             }
             emit_car_impact_sparks(session.pair_contacts(),eye,other);
@@ -1141,8 +1140,7 @@ void RaceParticles::advance(const VehicleTrackTelemetry& t,const VehicleSpec& sp
         if(vehicle_sample_seconds_+1e-9>=kDriveFrameSeconds) {
             ++vehicle_frame_;
             advance_water(vehicle_sample_seconds_);
-            advance_authored_driver(t,spec,vehicle_sample_seconds_,distance,surface,world,eye,
-                second_eye,tyre_timers_,0);
+            advance_authored_driver(t,spec,vehicle_sample_seconds_,distance,surface,world,distance,tyre_timers_,0);
             finish_vehicle_frame(vehicle_sample_seconds_);
             vehicle_sample_seconds_=0;
         }
@@ -1296,13 +1294,13 @@ void RaceParticles::emit_driving_spray(const VehicleTrackTelemetry& t,const Vehi
 }
 
 void RaceParticles::emit_bottom_out(const VehicleTrackTelemetry& t,const VehicleSpec& spec,
-    float camera_distance,unsigned surface,const TrackContactWorld* world,SpraySource& source,unsigned actor,
+    float human_distance,unsigned surface,const TrackContactWorld* world,SpraySource& source,unsigned actor,
     const VehicleState* current) noexcept {
     //4210B0/428A31:150m and more than two contacts. Unlike driving spray,
     //bottom-out has no minimum road speed and no tyre-slip requirement.
     const auto contacts=[](const auto& wheels){return std::count_if(wheels.begin(),wheels.end(),
         [](const auto& w){return w.contact;});};
-    if(camera_distance>=150 || (current?contacts(current->wheels):contacts(t.model.wheels))<=2)return;
+    if(human_distance>=150 || (current?contacts(current->wheels):contacts(t.model.wheels))<=2)return;
     //The shared contact queue may complete components after the last sampled
     //solver slice. Read the final actor, as428BE1/569A00 do in the real world.
     const auto& v=current?current->bottom_out_impulse:t.model.bottom_out_impulse;
@@ -1310,15 +1308,11 @@ void RaceParticles::emit_bottom_out(const VehicleTrackTelemetry& t,const Vehicle
     const auto& orientation=current?current->orientation:t.orientation;
     const auto& velocity=current?current->velocity:t.velocity;
     const float impulse=((v[0]+v[1])+v[2])+v[3];
-    if(!std::isfinite(impulse) || impulse<=1.F)return;
-    if(!surface && world) {
-        TrackContact hit;if(query_track_ground(*world,position,source.ground,hit))
-            surface=world->collision.polygons[hit.polygon].unknown0[2];
-    }
+    const float strength=track_bottom_out(world,position,source.ground,surface,impulse);
+    if(strength<=0)return;
     //Original6EF2D0+94*surface+70. Dirt8/9/15 names a different group
     //without sparks; water and wall surfaces do not name XEBO_ROAD.
     if(!((surface>=1 && surface<=7)||(surface>=10 && surface<=12)||surface==16))return;
-    const float strength=std::clamp(impulse-1.F,0.F,1.F); //428BE1, material+74/+78
     const auto& com=spec.handling.centre_of_mass;
     const auto body=add(position,rotate(orientation,{-com[0],-com[1],-com[2]}));
     constexpr unsigned pairs[][2]={{0,1},{2,3},{0,3},{1,2}};

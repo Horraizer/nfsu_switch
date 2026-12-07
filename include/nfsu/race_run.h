@@ -84,6 +84,9 @@ public:
     std::vector<std::string> result_lines() const;
     void set_recovery_trace(bool value) {intro_ai_.set_recovery_trace(value);}
     std::string difficulty_line() const {return intro_ai_.difficulty_line();}
+    bool drag_human_snapshot(IntroDragSnapshot& out)const{return intro_ai_.drag_human_snapshot(out);}
+    bool human_road_cursor(AiRoadCursor& road)const noexcept{return intro_ai_.human_road_cursor(road);}
+    const AiRoadContext* human_road_context()const noexcept{return intro_ai_.human_road_context();}
     std::uint64_t persistent_bytes() const { return course_.world.memory.resident_bytes; }
     std::size_t resident_count() const { return resident_.size(); }
 private:
@@ -127,6 +130,8 @@ private:
     unsigned player_grid_=1;
     std::array<int,3> rival_contexts_{};
     IntroAiPlanner intro_ai_;
+    std::unique_ptr<RaceControllerRoads> solo_roads_;
+    std::unique_ptr<HumanRaceRoad> solo_driver_;
     RaceCrashRoad crash_road_;
     unsigned crash_intensity_=0;
     int initial_camera_pov_=0;

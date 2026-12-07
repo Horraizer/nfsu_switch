@@ -49,6 +49,103 @@ void native_manual_stage(const std::filesystem::path& root) {
     }
     std::cout<<"DRAG_NATIVE_MANUAL cases="<<std::size(kNativeDragLaneStep)<<std::endl;
 }
+void main_street_reversals(const RacingLineTrack& roads) {
+    // Before step 336 on the career run below: route 25, point 24,
+    // physical lane 13. Replay device polls at that pose so the car cannot
+    // move between the two callbacks. Values from PC 5744B0/574590 ->
+    // 4605E0 -> a single 45D800 on the same retained road and cells.
+    const auto* road=roads.find(25);
+    need(road&&road->points.size()>29,"Main Street retained road");
+    const AiDriverPoint position{-744.12261963F,786.06005859F,56.36689758F};
+    const float distances[]={0,12.165498F,24.337015F,36.422855F,48.552505F,
+        60.625763F,72.838089F,84.910797F,97.010895F,109.142021F};
+    AiRoadChain chain;chain.count=10;
+    for(unsigned i=0;i<chain.count;++i) {
+        auto& cell=chain.cells[i];cell.point=road->points[20+i];
+        cell.point_index=std::uint16_t(20+i);cell.distance=distances[i];
+    }
+    std::array<bool,7> available;available.fill(true);
+    for(bool stick:{false,true})for(int first:{1,-1}) {
+        DriveControls controls;DragLaneState lane;lane.category=13;
+        GamepadFrame sample;auto& device=sample.pads[0];device.connected=true;
+        const auto poll=[&](int direction,int mode,int target) {
+            device.axes[0]=stick?direction*32767:0;
+            device.buttons=stick||!direction?0:gamepad_button_bit(
+                direction<0?GamepadButton::dpad_left:GamepadButton::dpad_right);
+            need(drag_lane_step(roads,{25,24},position,chain,available,
+                controls.update_drag_lane(sample),52.974651F,lane,{1206,0,318.83795F,2}),
+                "Main Street manual controller refused");
+            if(lane.mode!=mode||lane.category!=target)
+                throw std::runtime_error("Main Street "+std::string(stick?"stick":"D-pad")+
+                    " expected mode/lane "+std::to_string(mode)+"/"+std::to_string(target)+
+                    " got "+std::to_string(lane.mode)+"/"+std::to_string(lane.category));
+        };
+        poll(0,2,13);
+        poll(first,first>0?1:0,first>0?14:11);
+        const int reversal_mode=first>0?2:1,reversal_lane=first>0?12:14;
+        poll(-first,reversal_mode,reversal_lane);
+        need(lane.exclude_first==(first>0?13:11)&&lane.exclude_last==(first>0?16:13),
+             "reversal lost the press before the release");
+        for(unsigned i=0;i<25;++i)poll(-first,reversal_mode,reversal_lane);
+        poll(-first,stick&&first>0?0:reversal_mode,stick&&first>0?11:reversal_lane);
+        poll(0,2,first>0?12:14);
+        for(int side:{first,first,-first,-first}) {
+            poll(side,side>0?1:0,side>0?14:11);
+            poll(0,2,side>0?14:12);
+        }
+    }
+}
+// Drive from the event 79 grid and release partway through a right-hand
+// lane change. PC 574590 emits A9 release alone for the rebound (byte 108).
+void main_street_release(RaceRun& run,const std::filesystem::path& root) {
+    std::string error;
+    const auto& session=run.session();
+    for(unsigned i=0;!session.timing().go_valid&&i<600;++i)
+        need(run.simulate({},error)&&run.commit(error),error);
+    need(session.timing().go_valid,"Main Street grid failed to release");
+    std::vector<unsigned char> image;RacingLineTrack roads;
+    const auto source=load_race_route_track(root/"Tracks"/track_bundle_file_name(run.track_number()),image);
+    need(source.ok()&&parse_racing_line_image(image.data(),image.size(),{},roads),"Main Street road input");
+    main_street_reversals(roads);
+    const auto& car=session.car();
+    const auto physical_lane=[&]() {
+        AiRoadCursor cursor;
+        need(run.human_road_cursor(cursor),"missing human road");
+        const auto* road=roads.find(cursor.route);
+        need(road&&road->index==25,"unexpected Main Street grid road");
+        return ai_road_nearest_lane(*road,cursor.point,
+            {float(car.position.x),float(car.position.y),float(car.position.z)});
+    };
+    GamepadFrame pad;pad.pads[0].connected=true;
+    unsigned press=0,release=0;
+    for(unsigned i=0;i<850;++i) {
+        if(!press&&session.travelled_distance()>40) {
+            need(physical_lane()==12,"right gesture must start in lane 12");
+            press=i;
+        }
+        if(press&&!release&&physical_lane()==13)release=i;
+        pad.pads[0].buttons=i?gamepad_button_bit(GamepadButton::trigger_right):0;
+        if(car.engine_rpm>session.drag_upshift_rpm()&&i%16==0)
+            pad.pads[0].buttons|=gamepad_button_bit(GamepadButton::shoulder_right);
+        pad.pads[0].axes[0]=press&&!release?32767:release&&i==release?-5000:0;
+        need(run.simulate(pad,error)&&run.commit(error),error);
+        if(release&&i==release+115) {
+            need(physical_lane()==13,"right gesture and small rebound returned the car to its starting lane");
+            // Feed a direct reversal through the running RaceRun as well.
+            // At this point the earlier single tap has settled in lane 13.
+            for(const auto& [axis,target]:{std::pair{32767,14},std::pair{-32767,12}}) {
+                need(physical_lane()==13,"moving reversal left its input lane");
+                pad.pads[0].axes[0]=axis;
+                need(run.simulate(pad,error)&&run.commit(error),error);
+                IntroDragSnapshot result;
+                need(run.drag_human_snapshot(result)&&result.lane.mode==(axis>0?1:2)&&
+                     result.lane.category==target,"running controller lost a lane edge");
+            }
+            return;
+        }
+    }
+    need(false,"car did not reach the adjacent lane before release");
+}
 int main(int argc,char** argv){try{
     if(argc!=4)return 2;
     const auto root=argument_path(argv[1]);const unsigned event=unsigned(std::stoul(argv[2])),round=unsigned(std::stoul(argv[3]));
@@ -64,9 +161,19 @@ int main(int argc,char** argv){try{
     need(human&&rivals.size()==3,"retail drag grid incomplete");
     RaceRun run;need(run.set_event(event,error,round)&&run.set_car("CIVIC",error)&&run.set_difficulty(2,error),error);
     if(human->config.performance)need(run.set_performance_levels(*human->config.performance,error),error);
-    need(run.set_intro_grid(human->pose,human->hull,rivals,contexts,error),error);
+    need(run.set_intro_grid(human->pose,human->hull,rivals,contexts,error,event==79?human->config.final_grid:1),error);
+    if(event==79) {
+        std::vector<RaceTrafficSetup> traffic;
+        for(const auto& a:grid.traffic)
+            traffic.push_back({a.placement_spec,a.hull,a.assets.car_type_name,unsigned(a.assets.car_type)});
+        need(run.set_intro_traffic(traffic,error,grid.startup_random?std::optional{grid.startup_random->before_world}:std::nullopt),error);
+    }
     TrackSlice track;need(load_track_slice(posix_file_system(),root,track,error,nullptr,nullptr,event,false,round),error);
     need(run.start(root,track,error),error);
+    if(event==79) {
+        main_street_release(run,root);
+        std::cout<<"PASS Main Street drag lane release"<<std::endl;return 0;
+    }
     for(unsigned i=0;i<3;++i)
         need(run.session().rival(i).physical_selector()==1,"drag rivals use selector1 at the start");
     IntroAiPlanner planner;

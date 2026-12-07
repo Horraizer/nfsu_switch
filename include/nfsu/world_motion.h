@@ -5,6 +5,11 @@
 
 namespace nfsu {
 constexpr std::uint32_t kPlaneWorldObject=0x98dc9b88U; // XO_PlaneA_1b_01
+//578060 creates a model independently of collision and animation owners.
+constexpr bool world_static_model(std::uint32_t type,std::uint32_t shape,
+    std::uint32_t model,std::uint32_t animation) noexcept {
+    return type==0x3e83cbdeU&&!shape&&model&&!animation;
+}
 constexpr bool world_decor_motion(std::uint32_t type,std::uint32_t shape,
     std::uint32_t model,std::uint32_t rotation,std::uint32_t skeleton) noexcept {
     return type==0x3e83cbdeU && !shape && model && !skeleton &&

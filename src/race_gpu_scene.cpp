@@ -499,6 +499,7 @@ bool RaceGpuScene::load(FileSystemService& files, const std::filesystem::path& r
             exhaust_anchors_ = collect_car_exhaust_anchors(stock);
         }
         if(crash_windows_enabled_) {
+            damage_layout_=car_damage_layout(stock,shadow_asset_.low,shadow_asset_.high);
             if(!load_car_crash_windows(inputs,stock,crash_windows_,error))return false;
             for(const auto& texture:crash_windows_) {
                 TextureUploadShape shape;
@@ -641,6 +642,13 @@ bool RaceGpuScene::load(FileSystemService& files, const std::filesystem::path& r
         if(!append_start_crowd(files,root,start_scene_?start_scene_:drift_start?kFirstDriftStartScene:2338,
             start_region_.empty()?drift_start?start_selection.region:"L1RA":start_region_,error))return false;
     }
+    // Reserve the authored scene models before the backend freezes resources.
+    // The selected finish group only changes submission, never this storage.
+    const char* scene_region=start_region_.empty()?start_selection.region:start_region_.c_str();
+    if(!scene_models_.load_scene_models(files,root,error,track_.track_number,scene_region))return false;
+    const auto scene_offset=combined_uploads_.resources.size();
+    append_car_resources(combined_uploads_,scene_models_.commands().owning_uploads(),"scene-world/");
+    scene_models_.rebase(scene_offset);car_bytes_+=scene_models_.bytes();
     if (loading) loading->checkpoint("render prepared");
     if (cache_bytes() > cache_limit()) { error = "race command cache exceeds backing plan"; return false; }
     if (lamps_loaded_ && wet_road_reflections_) {
@@ -712,13 +720,15 @@ std::uint64_t RaceGpuScene::cache_bytes() const {
     for (const auto& d : car_templates_.owning_draws()) bytes += d.name.capacity()+1;
     for (const auto& d : shadow_templates_.owning_draws()) bytes += d.name.capacity()+1;
     if (shadow_silhouette_) bytes += shadow_silhouette_->resident_bytes() + shadow_ramp_.rgba.capacity();
+    bytes+=window_draws_.capacity()*sizeof(WindowDraw);
     for(const auto& r:rivals_) {
+        bytes+=r.window_draws.capacity()*sizeof(WindowDraw);
         if (r.silhouette) bytes += r.silhouette->resident_bytes();
         bytes+=sizeof(RivalVisual)+(r.commands.owning_draws().capacity()+r.shadow_commands.owning_draws().capacity())*sizeof(RecordedDraw);
         if(r.neon)bytes+=sizeof(CarNeonAsset)+r.neon->ground.texture.rgba.capacity();
         for(const auto& d:r.commands.owning_draws())bytes+=d.name.capacity()+1;
     }
-    bytes+=(actor_glows_.capacity()+second_flames_.capacity())*sizeof(RecordedDraw);
+    bytes+=(actor_glows_.capacity()+rival_flames_.capacity())*sizeof(RecordedDraw);
     for(const auto& a:glow_anchors_)bytes+=a.capacity()*sizeof(CarGlowAnchor);
     bytes+=light_sprites_.capacity()*sizeof(OriginalCarGlow)+glow_selected_.capacity()*sizeof(RecordedDraw);
     for(const auto& r:rivals_) {
@@ -737,9 +747,33 @@ std::uint64_t RaceGpuScene::cache_bytes() const {
     for (const auto& zone : zone_residency_) bytes += zone.zone_sections.capacity()*sizeof(std::uint32_t);
     return bytes;
 }
+void RaceGpuScene::bind_damage_layouts(RaceSession& session) const {
+    if(!crash_windows_enabled_)return;
+    session.set_damage_layout(damage_layout_);
+    for(std::size_t i=0;i<std::min(rivals_.size(),session.rival_count());++i)
+        if(!rivals_[i].traffic)session.rival(i).set_damage_layout(rivals_[i].damage_layout);
+}
+
+void RaceGpuScene::find_window_draws(RecordedCommands& commands,std::vector<WindowDraw>& windows) const {
+    const auto& draws=commands.owning_draws();
+    for(std::size_t i=0;i<draws.size();++i)
+        if(draws[i].window_slot>=0 && draws[i].texture_resource!=kNoHandle)
+            windows.push_back({i,draws[i].texture_resource});
+}
+
+void RaceGpuScene::update_window_draws(RecordedCommands& commands,const std::vector<WindowDraw>& windows,
+                                       std::uint32_t parts) const {
+    auto& draws=commands.owning_draws();
+    for(const auto& window:windows) {
+        auto& draw=draws[window.index];
+        const unsigned level=car_window_level(parts,draw.window_slot%6);
+        draw.texture_resource=level?crash_window_resource_+2*(level-1)+draw.window_slot/6:window.intact;
+    }
+}
+
 bool RaceGpuScene::add_rival(PreparedCarScene scene,std::vector<PreparedInstance> base,
                             std::size_t skin_source,CarShadowAsset shadow,std::string& error,bool traffic,
-                            CarGlowAnchors anchors,const VehicleHull* hull,std::unique_ptr<CarNeonAsset> neon) {
+                            CarGlowAnchors anchors,const VehicleHull* hull,std::unique_ptr<CarNeonAsset> neon,CarExhaustAnchors exhaust,CarDamageLayout damage_layout) {
     if(!ready_ || generation_ || rivals_.size()>=(traffic?3U+kRaceTrafficCapacity:3U)) {
         error="rival payloads must be added before first frame";return false;
     }
@@ -747,6 +781,12 @@ bool RaceGpuScene::add_rival(PreparedCarScene scene,std::vector<PreparedInstance
     rivals_.emplace_back();
     actor_glows_.resize(actor_glows_.size()+original_car_glow_count(anchors));
     auto& r=rivals_.back();r.traffic=traffic;r.anchors=std::move(anchors);
+    if(!traffic) {
+        r.exhaust=exhaust;
+        rival_flames_.resize(rival_flames_.size()+std::count_if(exhaust.begin(),exhaust.end(),
+            [](const auto& pipe){return pipe.marker.present;}));
+    }
+    r.damage_layout=damage_layout;
     r.light_sprites.resize(original_car_glow_count(r.anchors));
     r.scene=std::move(scene);r.base=std::move(base);r.shadow=std::move(shadow);
     auto options=race_render_options(sky_);options.texture_filter=texture_filter_;
@@ -775,6 +815,7 @@ bool RaceGpuScene::add_rival(PreparedCarScene scene,std::vector<PreparedInstance
         for(auto& draw:commands->owning_draws())rebase_car_draw(draw,offset,prefix.c_str());
         rival_draws_+=commands->owning_draws().size();commands->owning_uploads()={};
     }
+    if(crash_windows_enabled_ && !traffic)find_window_draws(r.commands,r.window_draws);
     if (shadow_silhouette_) {
         if (!hull || combined_uploads_.resources.size() + 2 > resource_limit()) {
             error = "rival shadow hull absent or resource capacity exceeded";
@@ -999,15 +1040,7 @@ bool RaceGpuScene::prepare_frame_cache(std::string& error) {
     for (auto& draw : car_templates_.owning_draws()) rebase_car_draw(draw, car_offset);
     if(crash_windows_enabled_) {
         crash_window_resource_=combined_uploads_.resources.size();
-        for(std::size_t r=car_offset;r<crash_window_resource_;++r) {
-            const auto& upload=combined_uploads_.resources[r];
-            if(upload.kind!=UploadResourceKind::texture)continue;
-            for(std::size_t i=0;i<kIntactCrashWindowHashes.size();++i) {
-                if(upload.texture_hash!=kIntactCrashWindowHashes[i])continue;
-                crash_window_aliases_[i]=texture_aliases_.size();
-                texture_aliases_.push_back({r,r});
-            }
-        }
+        find_window_draws(car_templates_,window_draws_);
         append_car_resources(combined_uploads_,crash_window_uploads_);
     }
     track_templates_.owning_uploads() = {}; shadow_templates_.owning_uploads() = {}; car_templates_.owning_uploads() = {};
@@ -1170,13 +1203,21 @@ bool RaceGpuScene::prepare_glows(std::string& error) {
 
 RecordedDrawView RaceGpuScene::selected_draw(std::size_t i) const {
     // The backend freezes the dynamic definition order at upload. Only the
-    // start crowd may retire, so its draws follow all persistent world draws.
-    const auto ordinary=selected_draw_count()-world_draws_.size()-crowd_.draw_count();
+    // start crowd may retire, so it follows all persistent world/scene slots.
+    const auto ordinary=selected_draw_count()-world_draws_.size()-scene_models_.draw_count()-crowd_.draw_count();
     if(i>=ordinary) {
-        const auto at=i-ordinary;
-        const auto& d=at<world_draws_.size()?world_draws_[at]:
-            crowd_.commands().owning_draws().at(at-world_draws_.size());
-        return {d,d.instance,d.placement,d.material,false,at<world_draws_.size()||crowd_.visible()};
+        auto at=i-ordinary;
+        if(at<world_draws_.size()) {
+            const auto& d=world_draws_[at];
+            return {d,d.instance,d.placement,d.material,false};
+        }
+        at-=world_draws_.size();
+        if(at<scene_models_.draw_count()) {
+            const auto& d=scene_models_.commands().owning_draws().at(at);
+            return {d,d.instance,d.placement,d.material,false,scene_models_.scene_model_visible(at,finish_scene_id_)};
+        }
+        const auto& d=crowd_.commands().owning_draws().at(at-scene_models_.draw_count());
+        return {d,d.instance,d.placement,d.material,false,crowd_.visible()};
     }
     if (i >= sky_position_ && i < sky_position_ + sky_draws_) {
         const auto& d = track_templates_.owning_draws().at(i - sky_position_);
@@ -1208,13 +1249,16 @@ RecordedDrawView RaceGpuScene::selected_draw(std::size_t i) const {
             }
         }
         if (i >= glow_count_) throw std::out_of_range("selected glow draw is out of range");
+        const auto first_flame=glow_selected_.size()+road_glows_.size()+nitrous_count_;
+        if(i>=first_flame&&i<first_flame+rival_flame_count_) {
+            const auto& flame=rival_flames_.at(i-first_flame);
+            return {flame,kNoHandle,flame.placement,flame.material,false,flame.material.alpha[0]>0};
+        }
         const auto& glow = i<glow_selected_.size()?glow_selected_[i]:
             i<glow_selected_.size()+road_glows_.size()?road_glows_.at(i-glow_selected_.size()):
-            i<glow_selected_.size()+road_glows_.size()+nitrous_count_?
+            i<first_flame?
             nitrous_selected_.at(i-glow_selected_.size()-road_glows_.size()):
-            i<glow_selected_.size()+road_glows_.size()+nitrous_count_+second_flame_count_?
-            second_flames_.at(i-glow_selected_.size()-road_glows_.size()-nitrous_count_):
-            actor_glows_.at(i-glow_selected_.size()-road_glows_.size()-nitrous_count_-second_flame_count_);
+            actor_glows_.at(i-first_flame-rival_flame_count_);
         return {glow, kNoHandle, glow.placement, glow.material, false,!local_second_player_||glow.material.alpha[0]>0};
     }
     const auto& draw = car_templates_.owning_draws().at(i);
@@ -1228,7 +1272,7 @@ bool RaceGpuScene::select_track(const TrackCullReport& visible, RaceGpuFrame& ou
                                std::uint8_t instance_mask,bool capture) {
     auto& selected = capture ? cube_selection_ : selection_;
     const auto limit = capture ? kRaceCubeFaceDrawLimit : draw_capacity();
-    const auto extra = sky_draws_ + (capture ? 0 : shadow_templates_.owning_draws().size() + car_templates_.owning_draws().size() + rival_draws_ + glow_count_ + crowd_.draw_count() + world_draws_.size());
+    const auto extra = sky_draws_ + (capture ? 0 : shadow_templates_.owning_draws().size() + car_templates_.owning_draws().size() + rival_draws_ + glow_count_ + crowd_.draw_count() + scene_models_.draw_count() + world_draws_.size());
     selected.clear(); entries = 0; out.unplaced = 0; out.triangles = 0;
     std::fill(bucket_first_.begin(), bucket_first_.end(), kNoHandle);
     std::size_t next_bucket = 0;
@@ -1390,13 +1434,10 @@ bool RaceGpuScene::prepare_visual_frame(const RaceSession& session,const Vehicle
 bool RaceGpuScene::frame(const RaceSession& session, RaceGpuFrame& out, std::string& error, RaceFrameProfile* profile, bool reference, TimingService* timer) {
     return frame_view(session,out,error,profile,reference,timer,nullptr,0);
 }
-bool RaceGpuScene::set_local_second_car(const CarAssets& car,const StockFrame& stock,std::string& error) {
+bool RaceGpuScene::set_local_second_car(const CarAssets& car,std::string& error) {
     if(!local_second_player_||!second_skids_||generation_) {
         error="second player effects must be added before the first view";return false;
     }
-    second_exhaust_=collect_car_exhaust_anchors(stock);
-    second_flames_.resize(std::count_if(second_exhaust_.begin(),second_exhaust_.end(),
-        [](const auto& anchor){return anchor.marker.present;}));
     return second_skids_->set_wheel_widths(root_,car,error);
 }
 void RaceGpuScene::advance_particles(const RaceSession& world) noexcept {
@@ -1428,14 +1469,26 @@ bool RaceGpuScene::frame_view(const RaceSession& session,RaceGpuFrame& out,std::
     if(!reference && race_visuals_ && car_shading_)
         out.commands.frontend_cube_draws=std::move(cube_draws);
     if (!ready_) { error = "race scene is not loaded"; return false; }
+    if(!prop_visibility_applied_&&session.props()) {
+        //445B0D..445B39: absent definitions and route exclusions have no proxy.
+        //Apply before all main,split,reflection and environment-cube culls.
+        for(const auto& source:session.props()->excluded_spawners())
+            for(std::size_t s=0;s<track_.objects.sections.size();++s) {
+                auto& section=track_.objects.sections[s];
+                if(section.number!=source.section||source.instance>=section.instances.size())continue;
+                section.instances[source.instance].flags|=0x10U;
+                if(section_first_[s]==kNoHandle)continue;
+                const auto at=section_first_[s]+source.instance;
+                if(at>=track_.scene.instance_handles.size())continue;
+                const auto handle=track_.scene.instance_handles[at];
+                if(handle!=kNoHandle)track_.scene.instances.at(handle).instance_flags|=0x10U;
+            }
+        prop_visibility_applied_=true;
+    }
     const auto instance_mask=race_track_mask(session,split_camera?split_player+1U:1U,0x2000U);
     const auto reflection_mask=race_track_mask(session,4,0x800U);
     crowd_.frame(session);
-    for(std::size_t i=0;i<crash_window_aliases_.size();++i) {
-        if(crash_window_aliases_[i]==kNoHandle)continue;
-        auto& alias=texture_aliases_[crash_window_aliases_[i]];
-        alias.frame=session.crash_windows_damaged()?crash_window_resource_+i:alias.resource;
-    }
+    update_window_draws(car_templates_,window_draws_,session.window_damage_parts());
     for(const auto& a:animated_textures_) {
         const auto phase=texture_animation_phase(track_.animations[a.animation],std::uint32_t(session.world_visual_frame()));
         for(std::size_t i=0;i<a.frames.size();++i)texture_aliases_[a.first+i].frame=a.frames[(i+phase)%a.frames.size()];
@@ -1541,7 +1594,9 @@ bool RaceGpuScene::frame_view(const RaceSession& session,RaceGpuFrame& out,std::
         auto& r=rivals_[i];bool active=true;
         CarShadowPlacement shadow_placement;
         if(!r.traffic) {
-            const auto& actor=session.rival(i);active=finish_scene_||(session.actor_visible(unsigned(i)+1)&&!(hide_guest&&i==0));
+            const auto& actor=session.rival(i);
+            update_window_draws(r.commands,r.window_draws,actor.window_damage_parts());
+            active=finish_scene_||(session.actor_visible(unsigned(i)+1)&&!(hide_guest&&i==0));
             const auto* car=&actor.car();
             const auto* animation=&actor.animation();
             CarAnimationState finish_animation;
@@ -1641,7 +1696,7 @@ bool RaceGpuScene::frame_view(const RaceSession& session,RaceGpuFrame& out,std::
                 }
             }
         }
-        glow_count_=nitrous_count_=second_flame_count_=actor_glow_count_=0;
+        glow_count_=nitrous_count_=rival_flame_count_=actor_glow_count_=0;
         if (glows_enabled_ && race_visuals_) {
             place_original_car_glows(glow_anchors_,car_,basis,options.width,session.light_service_brake(),false,light_sprites_);
             for(const auto& sprite:light_sprites_) {
@@ -1661,9 +1716,9 @@ bool RaceGpuScene::frame_view(const RaceSession& session,RaceGpuFrame& out,std::
             glow_count_+=road_glows_.size();
             // Keep one slot for each authored pipe, even with nitrous off.
             const auto emit_flames=[&](const CarExhaustAnchors& anchors,const PreparedCarScene& model,
-                                       const RaceSession& driver,auto& selected,std::size_t& count) {
+                                       bool active,auto& selected,std::size_t& count) {
                 const auto flames=place_nitrous_flames(anchors,model,basis,
-                    driver.nitrous_boosting()||driver.nitrous_purging(),session.world_visual_frame());
+                    active,session.world_visual_frame());
                 for(std::size_t i=0;i<flames.size();++i)if(anchors[i].marker.present) {
                     const auto& flame=flames[i];
                     auto& draw=selected[count++];draw=nitrous_template_;
@@ -1673,9 +1728,16 @@ bool RaceGpuScene::frame_view(const RaceSession& session,RaceGpuFrame& out,std::
                     draw.material.alpha[0]=float(flame.rgba[3])/255;
                 }
             };
-            emit_flames(exhaust_anchors_,car_,session,nitrous_selected_,nitrous_count_);
-            if(split_camera)emit_flames(second_exhaust_,rivals_.front().scene,session.rival(0),
-                second_flames_,second_flame_count_);
+            emit_flames(exhaust_anchors_,car_,!hide_player&&(session.nitrous_boosting()||session.nitrous_purging()),
+                nitrous_selected_,nitrous_count_);
+            for(std::size_t i=0;i<session.rival_count();++i) {
+                const auto& rival=rivals_[i];
+                const auto& driver=session.rival(i);
+                const bool boost=session.timing().stage==RaceStage::racing&&driver.nitrous().active;
+                const bool purge=local_second_player_&&i==0&&driver.nitrous_purging();
+                emit_flames(rival.exhaust,rival.scene,rival.active&&!finish_scene_&&(boost||purge),
+                    rival_flames_,rival_flame_count_);
+            }
             const auto purge=place_nitrous_purge(glow_anchors_,car_,basis,
                 !particles_enabled_&&session.nitrous_purging(),session.world_visual_frame());
             for(std::size_t i=0;i<purge.size();++i)if(!glow_anchors_[i].empty()) {
@@ -1685,7 +1747,7 @@ bool RaceGpuScene::frame_view(const RaceSession& session,RaceGpuFrame& out,std::
                 for(unsigned c=0;c<3;++c)draw.material.environment_color[c]=puff.rgba[c];
                 draw.material.alpha[0]=float(puff.rgba[3])/255;
             }
-            glow_count_+=nitrous_count_+second_flame_count_;
+            glow_count_+=nitrous_count_+rival_flame_count_;
             for(auto& actor:rivals_) {
                 place_original_car_glows(actor.anchors,actor.scene,basis,options.width,actor.service_brake,actor.traffic,actor.light_sprites);
                 for(const auto& light:actor.light_sprites) {
@@ -1739,7 +1801,7 @@ bool RaceGpuScene::frame_view(const RaceSession& session,RaceGpuFrame& out,std::
                 if (d.pipeline.blend) { sky_position_ = i; break; }
             }
             stage(&RaceFrameProfile::list_ms);
-            if (sky_draws_ + entries + crowd_.draw_count() + shadow_templates_.owning_draws().size() + car_templates_.owning_draws().size() + rival_draws_ + glow_count_ + world_draws_.size() > draw_capacity()) continue;
+            if (sky_draws_ + entries + crowd_.draw_count() + scene_models_.draw_count() + shadow_templates_.owning_draws().size() + car_templates_.owning_draws().size() + rival_draws_ + glow_count_ + world_draws_.size() > draw_capacity()) continue;
             const auto ground_index = shadow_silhouette_ ? 1U : 0U;
             auto& shadow_draw = shadow_templates_.owning_draws()[ground_index];
             update_car_shadow_draw(shadow,shadow_draw);
@@ -1783,6 +1845,9 @@ bool RaceGpuScene::frame_view(const RaceSession& session,RaceGpuFrame& out,std::
             }
             out.triangles += 2*glow_count_;
             for(const auto& draw:world_draws_)out.triangles+=draw.index_count/3;
+            for(std::size_t i=0;i<scene_models_.draw_count();++i)
+                if(scene_models_.scene_model_visible(i,finish_scene_id_))
+                    out.triangles+=scene_models_.commands().owning_draws()[i].index_count/3;
             if(out.triangles>RenderLimits{}.max_submitted_triangles) {
                 error="four-car triangle capacity exceeded";return false;
             }
@@ -1839,11 +1904,12 @@ bool RaceGpuScene::frame_view(const RaceSession& session,RaceGpuFrame& out,std::
             shadow_commands.owning_draws().insert(shadow_commands.owning_draws().begin(),std::move(draw));
         }
         stage(&RaceFrameProfile::car_ms);
-        if (sky_draws_ + list.entries.size() + shadow_commands.owning_draws().size() + car_commands.owning_draws().size() + glow_count_ > draw_capacity()) continue;
+        if (sky_draws_ + list.entries.size() + shadow_commands.owning_draws().size() + car_commands.owning_draws().size() + glow_count_ + world_draws_.size() + scene_models_.draw_count() > draw_capacity()) continue;
         RecordedCommands track_commands;
         options.material_state = MaterialStateMode::retail;
         // Keep the reference resource namespace in the same order as the
-        // prepared path: track, shadow, car, glows, then wet lamp uploads.
+        // prepared path, including persistent world/scene resources before
+        // wet lamp uploads. Scene draws keep their prepared resource handles.
         auto track_options = options;
         track_options.wet_road_reflections = false;
         track_options.wet_lamps = nullptr;
@@ -1861,7 +1927,15 @@ bool RaceGpuScene::frame_view(const RaceSession& session,RaceGpuFrame& out,std::
         for (const auto& draw : shadow_commands.owning_draws()) result.triangles += draw.index_count/3;
         append_shadow_commands(track_commands, shadow_commands);
         if (!combine_race_commands(std::move(track_commands), car_commands, result.commands, error,resource_limit())) return false;
-        if(crash_windows_enabled_)append_car_resources(result.commands.owning_uploads(),crash_window_uploads_);
+        if(crash_windows_enabled_) {
+            const auto damage_base=result.commands.owning_uploads().resources.size();
+            append_car_resources(result.commands.owning_uploads(),crash_window_uploads_);
+            for(auto& draw:result.commands.owning_draws()) {
+                if(draw.window_slot<0 || draw.texture_resource==kNoHandle)continue;
+                const unsigned level=car_window_level(session.window_damage_parts(),draw.window_slot%6);
+                if(level)draw.texture_resource=damage_base+2*(level-1)+draw.window_slot/6;
+            }
+        }
         if (glows_enabled_) {
             auto& uploads = result.commands.owning_uploads();
             if (uploads.resources.size() != glow_first_resource_) {
@@ -1902,6 +1976,10 @@ bool RaceGpuScene::frame_view(const RaceSession& session,RaceGpuFrame& out,std::
             if (!validate_recorded_commands(result.commands,error) ||
                 !plan_draw_execution(result.commands,plan,error)) return false;
         }
+        if(scene_models_.draw_count() &&
+           result.commands.owning_uploads().resources.size()<combined_uploads_.resources.size())
+            append_glow_resources(result.commands.owning_uploads(),combined_uploads_,
+                                  result.commands.owning_uploads().resources.size());
         if (wet_road_reflections_) {
             if (!append_wet_lamp_uploads(lamps_, result.commands.owning_uploads(), error) ||
                 !record_track_reflections(track_.scene, options,
@@ -1914,6 +1992,10 @@ bool RaceGpuScene::frame_view(const RaceSession& session,RaceGpuFrame& out,std::
         }
         stage(&RaceFrameProfile::combine_ms);
         for(const auto& draw:world_draws_){result.commands.owning_draws().push_back(draw);result.triangles+=draw.index_count/3;}
+        for(std::size_t i=0;i<scene_models_.draw_count();++i)if(scene_models_.scene_model_visible(i,finish_scene_id_)) {
+            const auto& draw=scene_models_.commands().owning_draws()[i];
+            result.commands.owning_draws().push_back(draw);result.triangles+=draw.index_count/3;
+        }
         if(result.triangles>RenderLimits{}.max_submitted_triangles){error="world model triangle capacity exceeded";return false;}
         out = std::move(result); return true;
     }

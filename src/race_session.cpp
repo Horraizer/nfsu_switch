@@ -15,6 +15,15 @@
 #include <unordered_set>
 
 namespace nfsu {
+float RaceSession::terrain_effect_distance(const VehicleVec3& position,const RaceSession* second_driver) const noexcept {
+    const auto squared_distance=[&position](const VehicleVec3& anchor) {
+        const auto dx=position.x-anchor.x,dy=position.y-anchor.y,dz=position.z-anchor.z;
+        return dx*dx+dy*dy+dz*dz;
+    };
+    auto distance_sq=squared_distance(terrain_effect_anchor_);
+    if(second_driver)distance_sq=std::min(distance_sq,squared_distance(second_driver->terrain_effect_anchor_));
+    return static_cast<float>(std::sqrt(distance_sq));
+}
 float RaceSession::next_world_frame_seconds()const noexcept {
     if(external_frame_seconds_>0)return float(external_frame_seconds_);
     const float real_dt=float(real_frame_seconds_);
@@ -27,10 +36,10 @@ bool RaceSession::set_crash_camera(const CrashCameraRoadSource* source,unsigned 
     if(crash_source_)chase_.use_retail_race_mover();
     error.clear();return true;
 }
-bool RaceSession::set_traffic(const std::filesystem::path& root,const std::vector<RaceTrafficSetup>& setup,std::string& error,unsigned density,std::uint32_t* random) {
+bool RaceSession::set_traffic(const std::filesystem::path& root,const std::vector<RaceTrafficSetup>& setup,std::string& error,unsigned density,std::uint32_t* random,int track_number) {
     if(started_||traffic_){error="traffic must be configured before start";return false;}
     auto props=std::make_unique<RaceProps>();
-    if(!props->load(root,error,course_.name))return false;
+    if(!props->load(root,error,course_.name,track_number,int(course_.route.reverse)))return false;
     // Only the world owner has traffic caches. Rival sessions must not each
     // reserve the maximum campaign traffic pool. Allocation stays before start.
     world_track_caches_.resize(4+std::max(std::size_t(6),setup.size()));
@@ -39,13 +48,12 @@ bool RaceSession::set_traffic(const std::filesystem::path& root,const std::vecto
     if(!prepare_world_motion(root,error))return false;
     const auto previous_seed=contact_seed_;
     contact_seed_=0x60000000U;
-    std::unique_ptr<RaceTraffic> next;
-    if(!setup.empty()) {
-        next=std::make_unique<RaceTraffic>();
-        if(!next->load(root,course_,setup,error,density,random?random:&contact_seed_,drag_)) {
-            contact_seed_=previous_seed;
-            return false;
-        }
+    // 41F8C0 constructs the traffic manager before any cars are registered.
+    // Its track emitters are initialized even in a world with no traffic cars.
+    auto next=std::make_unique<RaceTraffic>();
+    if(!next->load(root,course_,setup,error,density,random?random:&contact_seed_,drag_)) {
+        contact_seed_=previous_seed;
+        return false;
     }
     world_random_=random;
     props_=std::move(props);traffic_=std::move(next);return true;
@@ -872,7 +880,7 @@ bool RaceSession::advance_impl(const GamepadFrame* pad,const VehicleInput* direc
         error = "race session is not running"; return false;
     }
     crash_camera_.begin_frame(float(real_frame_seconds_));
-    if(crash_camera_.consume_damage_reset())crash_windows_damaged_=false;
+    if(crash_camera_.consume_damage_reset()) { crash_windows_damaged_=false;vehicle_.clear_panel_damage(); }
     frame_seconds_=external_frame_seconds_>0?external_frame_seconds_:
         (!shared_local_camera_&&crash_camera_.event()?double(float(real_frame_seconds_)*.4F):real_frame_seconds_);
     const float world_dt=float(frame_seconds_);
@@ -889,6 +897,8 @@ bool RaceSession::advance_impl(const GamepadFrame* pad,const VehicleInput* direc
     }
     // 46D760 uses the same race RNG in ordinary and drag full physics.
     auto* gearbox_random=plans&&plans->gearbox_world_random?plans->gearbox_world_random:world_random_;
+    // 420B8B snapshots the human position before physics for terrain effects (421400).
+    terrain_effect_anchor_=car().position;
     std::array<RaceContactPose,4> previous_poses{};
     std::array<std::uint64_t,4> previous_resets{};
     previous_poses[0]=race_contact_pose(car());previous_resets[0]=telemetry().resets;
@@ -1079,8 +1089,13 @@ bool RaceSession::advance_impl(const GamepadFrame* pad,const VehicleInput* direc
         const auto transition=nitrous_dispatch(nitrous_resource_,nitrous_clock_,controls_.held(),{});
         nitrous_engine_.update(nitrous_resource_,nitrous_clock_);
         if(countdown&&transition==NitrousTransition::started)style_.trigger(14,1.F,timing_.now_ticks);
-        if(!held_grid&&controls_.frame_state().reset) {
-            vehicle_.request_reset();crash_camera_.reset();crash_windows_damaged_=false;
+        // JOY_EVENT_RESET_CAR: 431230 uses Actor+3D4, including airborne
+        // vertical velocity. 4280A0 rejects another reset during recovery.
+        const auto camera_event=crash_camera_.event();
+        if(!held_grid&&controls_.frame_state().reset&&
+           (camera_event<3||camera_event==6||camera_event==7)&&
+           car().owner_speeds.magnitude*2.237F<=60.F&&!vehicle_.owner_recovery_active(timing_.now_ticks)) {
+            vehicle_.request_reset();
         }
     }
     if (!held_grid) {
@@ -1111,8 +1126,11 @@ bool RaceSession::advance_impl(const GamepadFrame* pad,const VehicleInput* direc
             if(!steer_input(held,1,error)) {started_=false;return false;}
             ++steering_steps_;steering_seconds_+=frame_seconds_;
         }
-        if(drag_&&!direct&&!finished_human&&!local_drag_stopped) {
-            if(!plans||!plans->drag_steering){error="current drag steering path required";return false;}
+        const bool player_drag=drag_&&!direct&&!finished_human&&!local_drag_stopped;
+        if(player_drag&&(!plans||!plans->drag_steering)) {
+            error="current drag steering path required";return false;
+        }
+        if(player_drag&&plans->human_drag_lane>=0) {
             const auto& p=plans->human;const auto& s=car();
             AiDriverForwardInput in;in.path=p.path;in.desired_speed=p.desired_speed;
             in.position={float(s.position.x),float(s.position.y),float(s.position.z)};
@@ -1216,7 +1234,7 @@ bool RaceSession::advance_impl(const GamepadFrame* pad,const VehicleInput* direc
                 ++drag_shifts_;
                 if(car().transmission.shift_quality>=.85F)++drag_perfect_shifts_;
             }
-            if (track_telemetry_[sample].reset!=VehicleTrackReset::none) {
+            if (track_telemetry_[sample].reset!=VehicleTrackReset::none&&vehicle_.last_reset().performed) {
                 turbo_={};crash_camera_.reset();crash_windows_damaged_=false;
             }
             if (recovered && track_telemetry_[sample].reset != VehicleTrackReset::none) {
@@ -1521,7 +1539,7 @@ bool RaceSession::update_race_camera(bool reset,bool finishing,std::string& erro
             cinematic_active=true;
         }
     }
-    if(crash_camera_.consume_damage_reset())crash_windows_damaged_=false;
+    if(crash_camera_.consume_damage_reset()) { crash_windows_damaged_=false;vehicle_.clear_panel_damage(); }
     if (presentation_==RacePresentation::player) {
         // The roadside shot replaces the chase mover. Keep the latter's
         // history at the cut, then advance it once on the first chase frame.
@@ -1547,6 +1565,8 @@ bool RaceSession::update_race_camera(bool reset,bool finishing,std::string& erro
         // The landing frame can already use the chase view while its physics
         // and the 574EB0 envelope still use the earlier scaled delta.
         if(!cinematic_active&&crash_camera_.event()==0)camera_shake_.apply(view_);
+        if(drag_&&!cinematic_active&&presentation_==RacePresentation::player)
+            apply_drag_camera_motion(view_,camera_motion_.velocity(),timing_.step_ticks,nitrous_engine_.active);
         camera_shake_.advance(float(frame_seconds_));
     }
     if(presentation_==RacePresentation::player) {

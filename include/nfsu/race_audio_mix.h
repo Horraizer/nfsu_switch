@@ -25,6 +25,7 @@ public:
     static constexpr std::array<int,12> environment_targets{{0,10000,31500,32500,28000,29500,0,28000,0,0,31000,24000}};
     static constexpr std::array<int,12> human_targets{{0,13500,21000,18000,22500,16000,0,22000,0,0,14500,9500}};
     static constexpr std::array<int,12> shift_targets{{0,23000,32500,21500,18000,28500,0,8000,0,0,14000,15000}};
+    static constexpr std::array<int,12> nitrous_targets{{0,9000,15000,16000,22000,32767,0,9000,0,0,28500,9000}};
     static constexpr std::array<int,12> turbo_targets{{0,7000,15000,10000,12500,13000,0,5000,0,0,8000,7000}};
     static constexpr std::array<int,12> collision_targets{{0,32767,29500,26500,28500,20500,0,28500,0,0,28500,18500}};
     void request(unsigned profile) noexcept {
@@ -43,8 +44,8 @@ public:
     }
     void tick(float dt) noexcept {
         if(!(dt>=0.F&&dt<=.1F))return;
-        engine_.tick(dt);music_.tick(dt);environment_.tick(dt);human_.tick(dt);turbo_.tick(dt);shift_.tick(dt);collision_.tick(dt);
-        published_={{engine_.value(),music_.value(),environment_.value(),human_.value(),turbo_.value(),shift_.value(),collision_.value()}};
+        engine_.tick(dt);music_.tick(dt);environment_.tick(dt);human_.tick(dt);turbo_.tick(dt);shift_.tick(dt);collision_.tick(dt);nitrous_gain_.tick(dt);
+        published_={{engine_.value(),music_.value(),environment_.value(),human_.value(),turbo_.value(),shift_.value(),collision_.value(),nitrous_gain_.value()}};
     }
     unsigned profile()const noexcept{return current_;}
     int engine()const noexcept{return published_[0];}
@@ -53,6 +54,7 @@ public:
     int turbo()const noexcept{return published_[4];}
     int shift()const noexcept{return published_[5];}
     int music()const noexcept{return published_[1];}
+    int nitrous_gain()const noexcept{return published_[7];}
     int collision()const noexcept{return published_[6];}
     static std::uint32_t apply(std::uint32_t input,int gain)noexcept {
         return std::uint32_t(std::clamp((std::int64_t(input)*gain)>>15,INT64_C(0),INT64_C(32767)));
@@ -125,9 +127,10 @@ private:
         turbo_.set(turbo_targets[profile],seconds);
         shift_.set(shift_targets[profile],seconds);
         collision_.set(collision_targets[profile],seconds);
+        nitrous_gain_.set(nitrous_targets[profile],seconds);
     }
-    std::array<int,7> published_{{16358,16358,16358,16358,16358,16358,16358}};
-    Curve engine_,music_,environment_,human_,turbo_,shift_,collision_;
+    std::array<int,8> published_{{16358,16358,16358,16358,16358,16358,16358,16358}};
+    Curve engine_,music_,environment_,human_,turbo_,shift_,collision_,nitrous_gain_;
     bool racing_=false,nitrous_=false,idle_=false;
     float idle_since_=0;
     unsigned current_=0;

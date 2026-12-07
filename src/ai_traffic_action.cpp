@@ -80,7 +80,7 @@ bool ai_traffic_drag_spawn_margin(unsigned point,unsigned count,bool forward) no
     return forward ? count>10 && point<count-10 : point>=10;
 }
 AiRoadCursor ai_traffic_drag_grid_point(const RacingLineTrack& roads,const TrackPathSpline& spline,
-                                      bool reverse,float target,bool forward) noexcept {
+                                      bool reverse,float target,bool forward,float reference,const float* position) noexcept {
     AiRoadCursor result{-1,0};
     if(!std::isfinite(target)||target<0||!std::isfinite(spline.path_length)||spline.path_length<=0)return result;
     float best=999999.F;
@@ -95,13 +95,18 @@ AiRoadCursor ai_traffic_drag_grid_point(const RacingLineTrack& roads,const Track
         float selected_progress=0;
         for(unsigned i=0;i<count;) {
             const float raw=road->points[i].path_distance;
-            float progress=reverse?spline.path_length-raw:raw;
+            float progress=(reverse?spline.path_length-raw:raw)-reference;
             if(!spline.open) {
                 const float half=.5F*spline.path_length;
                 if(progress<-half)progress+=spline.path_length;
                 else if(progress>half)progress-=spline.path_length;
             }
-            const float delta=progress-target;
+            // 4423B0 uses the larger of XY distance and absolute route gap
+            // minus 24 m for a live reference. 442460 handles the empty grid.
+            const auto& p=road->points[i];
+            const float metric=position?std::max(std::hypot(p.position[0]-position[0],p.position[1]-position[1]),
+                                                 std::abs(progress)-24.F):progress;
+            const float delta=metric-target;
             if(progress>0&&delta>=0&&delta<nearest) {
                 nearest=delta;selected=i;selected_progress=progress;
             }

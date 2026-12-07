@@ -299,9 +299,14 @@ struct ChaseCameraView {
     double reach = 1.0;
     double near_plane = 0.5;
     double far_plane = 2000.0;
+    // Actual displayed chase view, not a raw button. Original5910F0 undoes
+    // the type17 mover rear rotation (483390) before filtering the minimap.
+    bool look_back = false;
 };
 
 void apply_countdown_purge_view(ChaseCameraView& view) noexcept;
+void apply_drag_camera_motion(ChaseCameraView& view, const std::array<float,3>& eye_velocity,
+                              std::int32_t ticks, bool nitrous) noexcept;
 
 // PC 575200/574EB0/575040: a filtered acceleration impulse applied in
 // camera space after the mover has produced its view.

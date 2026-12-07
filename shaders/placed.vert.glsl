@@ -52,7 +52,8 @@ void main()
         float q = inPosition.z > 0.0 ? inPosition.z : 1.0;
         gl_Position = vec4(inPosition.x * frame.projection.x,
                            -inPosition.y * frame.projection.y, 0.0, 1.0);
-        outWorld = vec3(q, inPosition.z > 0.0 ? 1.0 : 0.0, 0.0);
+        // Match kRaceHudModulate2xVertexZ in race_hud.h.
+        outWorld = vec3(q, inPosition.z > 0.0 ? 1.0 : 0.0, inPosition.z == -2.0 ? 1.0 : 0.0);
         outColor = inColor;
         outTexcoord = inTexcoord * q;
         return;

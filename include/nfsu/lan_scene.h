@@ -38,6 +38,7 @@ public:
     unsigned finish_scene_id()const noexcept {return scene_.finish_scene_id();}
     unsigned finish_car_slot(unsigned actor)const {return scene_.finish_car_slot(actor);}
     const RaceHudAtlas& atlas()const{return atlas_;}
+    const TrackSlice& track()const noexcept{return scene_.track();}
     const RaceParticles& particles()const noexcept{return scene_.particles();}
     std::size_t draw_capacity()const{return scene_.draw_capacity();}
 private:

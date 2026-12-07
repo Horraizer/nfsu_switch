@@ -72,6 +72,11 @@ ContactBody body(const VehicleState& s,const VehicleSpec& spec,unsigned id) {
     out.cached_angular_velocity=narrow(s.angular_velocity);
     out.linear_momentum=s.rigid_body.momentum;out.angular_momentum=s.rigid_body.angular_momentum;
     const auto a=axes(s);
+    if(spec.damage_layout.ready()) {
+        out.damage_layout=&spec.damage_layout;
+        out.damage_axes={narrow(a[0]),narrow(a[1])};
+        out.panel_damage=s.panel_damage;
+    }
     //58593F rotates the inverse for refreshed angular velocity.46A0DE
     //instead returns its local diagonal to46BA50; do not rotate that
     //response denominator along with a rewound/tilted car.
@@ -91,6 +96,7 @@ bool publish(VehicleState& s,const VehicleSpec& spec,ContactBody& b,VehicleVec3 
     // The contact has published the rewound motion. The first refresh must
     // keep its angular momentum when the car just switched to a full mover.
     s.motion_before_first_move.reset();
+    if(b.damage_layout)s.panel_damage=b.panel_damage;
     s.collision_state=b.collision_state;s.collision_support_since=b.state_timer;
     s.body_rest_state=0;return true;
 }

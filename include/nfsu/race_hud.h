@@ -21,6 +21,8 @@ namespace nfsu {
 constexpr std::uint32_t kRaceHudAtlasSize = 512;
 constexpr std::uint32_t kRaceHudAtlasWidth = 1024;
 constexpr std::size_t kRaceHudMaxQuads = 256;
+// HUD-only vertex Z: preserve packed RGBA and double after texture sampling.
+constexpr float kRaceHudModulate2xVertexZ = -2.0F;
 struct RaceHudTextGlyph {
     int x = 0, y = 0, width = 0, height = 0;
     int bearing_x = 0, bearing_y = 0, advance = 0;

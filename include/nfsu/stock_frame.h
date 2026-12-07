@@ -1,6 +1,7 @@
 #pragma once
 
 #include "nfsu/car_assets.h"
+#include "nfsu/car_window_damage.h"
 #include "nfsu/car_parts.h"
 #include "nfsu/geometry.h"
 #include "nfsu/part_placement.h"
@@ -76,13 +77,13 @@ const char* stock_frame_file_path(std::size_t index) noexcept;
 // hashes were 79AB4AD5... and 89E4AB88... respectively.
 constexpr std::uint64_t kStock240sxFrameBytes = 3686418;
 constexpr const char* kStock240sxFrameSha256 =
-    "0A0B7E23DB944328902F563FF536F8A8418E48B20CD9D589F57BAD8AC9E6CCE2";
+    "E3B79EEC55397AA36C4597DFE5B5B02D7D5E392843569EC8F16B06FBD056C2B6";
 
 // The painted desktop frame, the command above with stock_240sx_skin(), as
 // docs/SWITCH_BUILD.md pins it.
 constexpr std::uint64_t kStock240sxPaintedFrameBytes = 3686418;
 constexpr const char* kStock240sxPaintedFrameSha256 =
-    "FE7506F173A871A208F94451DFC71A3F3AEBF1EBE677C28AF2B73AD9CEA3AEE8";
+    "85FA7670CCBFBA417ACFD989346F4857DD58C2FD32756AFC2BA6CCF9C5AB736C";
 
 // The explicit kit, wheels, paint and vinyl of tuned_240sx_request/skin.
 // Re-pinned for issue #232's retail material-state default, after the tread,
@@ -90,7 +91,7 @@ constexpr const char* kStock240sxPaintedFrameSha256 =
 // tests/tuned_frame_retail.cmake pins three views.
 constexpr std::uint64_t kTuned240sxFrameBytes = 3686418;
 constexpr const char* kTuned240sxFrameSha256 =
-    "21F0757A7B345EF63BDEE28EB8963B5C83D491258C6CB93B420A444AD59DCD00";
+    "E970463B8DDFAC430A4D6602469DB6A5FAA994D6A367EF69DD271FB5B3D98657";
 
 // The largest file read: 256 MiB, the limit every parser these files go
 // through applies to its input.
@@ -349,6 +350,8 @@ bool prepare_race_car_frame(StockFrameInputs& inputs, const std::filesystem::pat
                            bool car_shading = false);
 
 // render_scene over the prepared scene, into frame.frame and frame.stats.
+CarDamageLayout car_damage_layout(const StockFrame&,const std::array<float,3>& low,
+                                  const std::array<float,3>& high);
 bool load_car_crash_windows(const StockFrameInputs&,const StockFrame&,
                             CarCrashWindows&,std::string&);
 bool render_stock_frame(StockFrame& frame, const RenderOptions& options, std::string& error);

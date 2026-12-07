@@ -136,8 +136,8 @@ constexpr double kVehicleTrackBoundsSideStep = static_cast<double>(1.0F);  // [0
 // the position (the reach of its first pass) down to 0.25 above it.
 constexpr double kVehicleTrackSunkMargin = static_cast<double>(0.25F);  // [0x006CC90C]
 constexpr double kVehicleTrackSunkReach = static_cast<double>(1.0F);    // 0x00440B1A
-// The reset: 0x004314A0 puts the player's car on the nearest track path
-// node with ground under it at speed 0 (0x004317C1); a RESET_TO_POINT zone
+// With no controller road, 4314A0 selects the nearest supported path node
+// at speed 0 (4317C1). A RESET_TO_POINT zone
 // puts it at the zone's point at 8.0 (0x00427F24).
 constexpr double kVehicleTrackResetToPointSpeed = static_cast<double>(8.0F);  // [0x00700D58]
 // 0x00427CD2..0x00427D10: 0x00427C50 sets the velocity along the car's
@@ -288,6 +288,7 @@ struct VehicleWorldObject {
     std::array<float,16> transform{};
     VehicleHull hull;
     bool fixed_collision=false,default_shape=false;
+    // Visual-only nodes need neither a collision body nor a bound animation.
     bool motion_collision=false,path_cache=false,visual_motion=false;
     std::array<std::uint32_t,3> animation{};
     std::uint32_t animation_flags=0;
@@ -608,7 +609,7 @@ public:
     bool start(const VehicleState& state);
 
     // 4278D0 uses the owning actor's road cache for all four attachment points.
-    void fit_road_pose(std::uint16_t heading, VehicleVec3& position, PlayerRigidMatrix& axes,
+    bool fit_road_pose(std::uint16_t heading, VehicleVec3& position, PlayerRigidMatrix& axes,
         std::array<VehicleTrackCast,kVehicleWheelCount>& casts, bool new_placement=false) const;
 
     // One solver_dt slice: the model on the track's ground, then the body's
@@ -691,6 +692,7 @@ public:
                     RaceContactContext&,RacePairContact&);
     bool meet_prop(struct RaceProp&,const RaceContactBox&,const RaceContactPose&,
                    const RaceContactJob&,RaceContactContext&,RacePairContact&);
+    void clear_panel_damage() noexcept { state_.panel_damage={}; }
     const VehicleState& state() const noexcept { return state_; }
     float last_component_interval() const noexcept { return last_component_interval_; }
     const RaceProgress& progress() const noexcept { return progress_; }
@@ -735,12 +737,11 @@ private:
     bool reconstruct_ai_physics(VehicleState&,const VehicleInput&,int,std::int32_t,VehicleTrackTelemetry&);
     bool ground_under(double x, double y, double& z) const;
     // The road-preferring column reset placements use; see its definition.
-    bool ground_under_road(double x, double y, double& z) const;
     bool sunk(const VehicleState& s) const;
     bool reset_to_node(VehicleState& s, VehicleTrackReset reason);
     bool reset_to_road(VehicleState& s, VehicleTrackReset reason,std::int32_t clock);
     bool reset_to_point(VehicleState& s, int zone);
-    static void lead_velocity(VehicleState& s, double speed) noexcept;
+    bool place_reset(VehicleState&,const VehicleVec3&,std::uint16_t heading,float speed,VehicleTrackResetInfo);
 
     const VehicleModel* model_ = nullptr;
     VehicleRoadResetSource road_reset_;

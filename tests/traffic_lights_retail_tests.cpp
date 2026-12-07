@@ -53,8 +53,15 @@ int main(int argc,char** argv) {try {
     }
     unsigned rendered=0,weak_kinematic=0,weak_rigid=0,visible_weak_tails=0,compared=0;
     RaceRouteDriver driver(race_event_driving_line(event));
+    unsigned departure_frames=0;
     for(unsigned frame=0;frame<frames;++frame) {
         auto pad=driver.sample(run.session());
+        // On event 5, let the traffic pass for a second after GO. The
+        // following chase view then sees the rear of a lightly braking taxi.
+        if(event==5&&run.session().timing().go_valid&&departure_frames<60) {
+            ++departure_frames;
+            pad.pads[0].buttons=gamepad_button_bit(GamepadButton::trigger_left);
+        }
         // The ordinary rear-view control changes observation, not the driver
         // or any traffic state. Alternate views to cover passed road cars.
         if(frame%240>=120)pad.pads[0].buttons|=gamepad_button_bit(GamepadButton::stick_right);
@@ -83,6 +90,10 @@ int main(int argc,char** argv) {try {
             const auto& actor=actors[i];auto& visual=visuals[i];
             require(drive_place_instances(visual.base,actor.car,actor.setup.spec,visual.scene.instances,&actor.animation),"traffic placement refused");
             const auto lights=place_original_car_glows(visual.anchors,visual.scene,camera,1280,actor.driver.pedals.brake,true);
+            const bool weak_brake=actor.active&&actor.driver.pedals.brake>0&&
+                                  actor.driver.pedals.brake<=.05000000074505806F;
+            OriginalCarGlows fully_lit;
+            if(weak_brake)place_original_car_glows(visual.anchors,visual.scene,camera,1280,1.F,true,fully_lit);
             const auto tail_first=2*(std::max(std::size_t(1),visual.anchors[0].size())+
                                      std::max(std::size_t(1),visual.anchors[1].size()));
             for(unsigned lamp=0;lamp<lights.size();++lamp,++draw) {
@@ -98,8 +109,8 @@ int main(int argc,char** argv) {try {
                         <<" analog_alpha="<<alpha<<'\n';
                     require(false,"GPU traffic light lost analog service brake");
                 }
-                if(actor.active&&lamp>=tail_first&&alpha>0&&actor.driver.pedals.brake>0&&
-                   actor.driver.pedals.brake<=.05000000074505806F)++visible_weak_tails;
+                if(weak_brake&&lamp>=tail_first&&alpha>0&&
+                   lights[lamp].rgba[3]<fully_lit[lamp].rgba[3])++visible_weak_tails;
                 ++compared;
             }
         }

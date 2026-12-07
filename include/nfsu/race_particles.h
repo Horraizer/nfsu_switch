@@ -178,7 +178,7 @@ private:
     void advance_track_events(const RaceSession&,float,const TrackContactWorld*,const VehicleVec3*,const VehicleVec3*,unsigned) noexcept;
     void finish_vehicle_frame(double dt) noexcept;
     void advance_authored_driver(const VehicleTrackTelemetry&,const VehicleSpec&,double,float,unsigned,
-        const TrackContactWorld*,const VehicleVec3*,const VehicleVec3*,std::array<float,4>&,unsigned,const VehicleState* current=nullptr) noexcept;
+        const TrackContactWorld*,float bottom_distance,std::array<float,4>&,unsigned,const VehicleState* current=nullptr) noexcept;
     void emit_wheel_smoke(const VehicleTrackTelemetry&,const VehicleSpec&,float,
                           std::array<float,kVehicleWheelCount>&,std::uint64_t,bool,unsigned,double emission_dt=0) noexcept;
     std::array<VehicleVec3,2> purge_offsets_{};

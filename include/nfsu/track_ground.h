@@ -14,4 +14,7 @@ struct TrackGroundCache {
 };
 bool query_track_ground(const TrackContactWorld&,const VehicleVec3&,
                              TrackGroundCache&,TrackContact&);
+// 428BE1: chassis material and normalized suspension bottom-out intensity.
+float track_bottom_out(const TrackContactWorld* world,const VehicleVec3& position,
+                      TrackGroundCache& cache,unsigned& surface,float impulse);
 } // namespace nfsu

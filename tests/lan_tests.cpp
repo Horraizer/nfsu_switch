@@ -280,6 +280,21 @@ int main(){
     }
     LanMessage invalid;invalid.kind=LanMessageKind::snapshot;invalid.frame.cars[0].rpm=std::numeric_limits<float>::quiet_NaN();
     check(!lan_encode(invalid,bytes,error),"NaN snapshot rejected");
+    {
+        LanMessage input,decoded;
+        input.kind=LanMessageKind::input;
+        input.input.connected=true;
+        input.input.has_trigger_pressure=true;
+        input.input.trigger_pressure[0]=8192;
+        input.input.trigger_pressure[1]=24576;
+        check(lan_encode(input,bytes,error) && lan_decode(bytes.data(),bytes.size(),decoded,error) &&
+            decoded.input.has_trigger_pressure && decoded.input.trigger_pressure[0]==8192 &&
+            decoded.input.trigger_pressure[1]==24576,"independent LAN pedal travel");
+        const auto analog_size=bytes.size();
+        input.input.has_trigger_pressure=false;
+        check(lan_encode(input,bytes,error) && lan_decode(bytes.data(),bytes.size(),decoded,error) &&
+            bytes.size()==analog_size && !decoded.input.has_trigger_pressure,"legacy digital envelope clears pressure");
+    }
     invalid={};invalid.kind=LanMessageKind::input;invalid.input.axes[1]=32768;
     check(!lan_encode(invalid,bytes,error),"oversized axis rejected");
     invalid.input.axes[1]=0;invalid.input.buttons=1U<<20;check(!lan_encode(invalid,bytes,error),"unknown buttons rejected");

@@ -1,6 +1,7 @@
 #include "nfsu/race_hud.h"
 #include "nfsu/arg_path.h"
 #include "nfsu/image.h"
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <fstream>
@@ -45,7 +46,7 @@ void focused() {
     check(frame.quads>count && frame.quads<kRaceHudMaxQuads,"map and player append within capacity");
     for (std::size_t i=count*4;i<frame.quads*4;++i) {
         const auto& v=frame.vertices[i];
-        check(std::isfinite(v.px) && std::isfinite(v.py) && v.pz>=0 &&
+        check(std::isfinite(v.px) && std::isfinite(v.py) && (v.pz>=0 || v.pz==kRaceHudModulate2xVertexZ) &&
               std::isfinite(v.u) && std::isfinite(v.v),"finite route and affine marker vertices");
     }
     unsigned blue_vertices=0;
@@ -57,7 +58,10 @@ void focused() {
     unsigned line_vertices=0;
     for(std::size_t i=count*4;i<frame.quads*4;++i) {
         const auto& v=frame.vertices[i];
-        if(v.pz==0 && v.u>=820.0F/kRaceHudAtlasWidth && v.u<=836.0F/kRaceHudAtlasWidth)++line_vertices;
+        if(v.u<820.0F/kRaceHudAtlasWidth || v.u>836.0F/kRaceHudAtlasWidth || v.pz>0)continue;
+        ++line_vertices;
+        check(v.pz==kRaceHudModulate2xVertexZ && v.color[0]==132 && v.color[1]==169 &&
+              v.color[2]==235 && v.color[3]==128,"START_LINE retains native RGBA for post-sample modulation");
     }
     check(line_vertices>=4,"start/finish line uses its own atlas sprite");
     RaceHudFrame repeated;build_race_hud_frame(session,1280,720,repeated);
@@ -99,6 +103,20 @@ void focused() {
     std::array<unsigned char,64> pixel{};
     composite_race_hud(white,alpha,pixel.data(),4,4,16);
     check(pixel[0]==25,"route alpha is screen-affine independently of projected UVs");
+    std::fill(white.rgba.begin(),white.rgba.end(),128);
+    for (unsigned i=0;i<4;++i) {
+        auto& v=alpha.vertices[i];
+        v.pz=kRaceHudModulate2xVertexZ;
+        v.color[0]=132;v.color[1]=169;v.color[2]=235;v.color[3]=128;
+    }
+    pixel.fill(0);
+    composite_race_hud(white,alpha,pixel.data(),4,4,16);
+    check(pixel[0]==67 && pixel[1]==86 && pixel[2]==119,
+          "START_LINE multiplies sampled RGB and alpha by two before blending");
+    for (unsigned i=0;i<4;++i)alpha.vertices[i].pz=0;
+    pixel.fill(0);
+    composite_race_hud(white,alpha,pixel.data(),4,4,16);
+    check(pixel[0]==17 && pixel[1]==21 && pixel[2]==30,"ordinary HUD marker remains single modulation");
     repeated.quads=kRaceHudMaxQuads;
     check(!append_race_minimap(session,atlas,1280,720,state,repeated) &&
           repeated.quads==kRaceHudMaxQuads,"capacity failure does not publish partial map");

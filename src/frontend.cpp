@@ -1277,7 +1277,7 @@ void FrontendArt::Impl::draw_post_race(Canvas image,const PostRaceMenu& menu,con
         labels["message_blurb"]=action==PostRaceAction::restart?"Restart Race?":
             action==PostRaceAction::restart_tournament?"Start Tournament again from^the beginning?":
             action==PostRaceAction::next_race?"Advance to next race?":
-            action==PostRaceAction::quit_tournament?"Quit Tournament? ^Quitting a tournament causes you to lose ^your tournament progress. Continue?":
+            (action==PostRaceAction::quit_tournament||(action==PostRaceAction::leave&&values.count("ConfirmQuitTournament")))?"Quit Tournament? ^Quitting a tournament causes you to lose ^your tournament progress. Continue?":
             values.count("ConfirmCollectReward")?"Collect Reward?":"Continue?";
         labels["button1"]="OK";labels["button2"]="Cancel";labels["Controls"]="A: Accept   B: Cancel";
         const unsigned key=100+menu.revision();

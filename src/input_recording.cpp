@@ -1,5 +1,6 @@
 #include "nfsu/input.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -195,8 +196,8 @@ bool parse_input_recording(
         if (fields.empty() || fields[0][0] == '#') {
             continue;
         }
-        if (fields.size() != 1 && fields.size() != 7) {
-            error = where + "expected a time, or a time and six slot fields, and found " +
+        if (fields.size() != 1 && fields.size() != 7 && fields.size() != 9) {
+            error = where + "expected a time, or a time and six slot fields with optional left and right trigger pressures, and found " +
                     std::to_string(fields.size()) + " fields";
             return false;
         }
@@ -205,7 +206,7 @@ bool parse_input_recording(
             error = where + "the time is not a canonical decimal number of microseconds";
             return false;
         }
-        const bool names_slot = fields.size() == 7;
+        const bool names_slot = fields.size() != 1;
         if (open && time_us == current.time_us) {
             if (open_empty) {
                 error = where + "the frame at time " + fields[0] +
@@ -264,6 +265,17 @@ bool parse_input_recording(
                 return false;
             }
         }
+        if (fields.size() == 9) {
+            pad.has_trigger_pressure = true;
+            for (unsigned side = 0; side < 2; ++side) {
+                std::uint64_t pressure = 0;
+                if (!parse_unsigned(fields[7 + side], kAxisMax, pressure)) {
+                    error = where + "invalid trigger pressure";
+                    return false;
+                }
+                pad.trigger_pressure[side] = static_cast<std::uint16_t>(pressure);
+            }
+        }
         pad.connected = true;
     }
     if (!header_seen) {
@@ -301,6 +313,12 @@ std::string format_input_recording(const std::vector<GamepadFrame>& frames) {
             for (std::size_t axis = 0; axis < kGamepadAxisCount; ++axis) {
                 out += ' ';
                 out += std::to_string(recorded_axis(pad.axes[axis]));
+            }
+            if (pad.has_trigger_pressure) {
+                for (auto pressure : pad.trigger_pressure) {
+                    out += ' ';
+                    out += std::to_string(std::min<int>(pressure, kAxisMax));
+                }
             }
             out += '\n';
         }

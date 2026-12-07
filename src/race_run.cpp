@@ -337,16 +337,23 @@ bool RaceRun::start(const std::filesystem::path& root, const TrackSlice& track, 
             error="solo finish/drag planner data refused";return false;
         }
     }
+    if(!intro_ai_.world_random()) {
+        solo_roads_=std::make_unique<RaceControllerRoads>();
+        solo_driver_=std::make_unique<HumanRaceRoad>();
+        if(!solo_roads_->load(trackb,direction_)||!solo_driver_->start(spec,hull)) {
+            solo_driver_.reset();solo_roads_.reset();
+        }
+    }
     if(initial_world_random_)
         if(auto* random=intro_ai_.world_random())*random=*initial_world_random_;
     // A live track world owns props even when its traffic selection is empty.
     // Solver-only replay runs keep their explicitly empty object world.
     if((quick_race_||free_drive_||traffic_configured_||!rivals_.empty()||race_type_==RaceType::time_trial||race_type_==RaceType::drift)&&
-       !session_->set_traffic(root,traffic_,error,std::max(1U,catchup_traffic_selector_),intro_ai_.world_random()))return false;
+       !session_->set_traffic(root,traffic_,error,std::max(1U,catchup_traffic_selector_),intro_ai_.world_random(),int(track_number_)))return false;
     if((race_type_==RaceType::time_trial||
        (quick_race_&&!free_drive_&&race_type_!=RaceType::drift&&rivals_.empty()))&&
        !session_->prepare_style(root,error,event_number_))return false;
-    if(crash_intensity_&&race_type_!=RaceType::drift&&race_type_!=RaceType::drag) {
+    if(crash_intensity_&&race_type_!=RaceType::drift) {
         if(!crash_road_.load(root,track_number_,direction_,course_,spec.handling,rivals_.empty()?nullptr:&intro_ai_,error)||
            !session_->set_crash_camera(&crash_road_,crash_intensity_,track_number_,error))return false;
     }
@@ -435,33 +442,43 @@ bool RaceRun::simulate_frame(const GamepadFrame& pad,double real_seconds,std::st
     session_->update_start_stage();
     AiRoadCursor human_road;
     if(!session_->recycle_traffic_before_controllers(
-        intro_ai_.human_road_cursor(human_road)?&human_road:nullptr,error))return false;
-    int held_lane=0;
+        human_road_cursor(human_road)?&human_road:nullptr,error))return false;
+    DragLaneEvents lane_events{};
     if(race_type_==RaceType::drag) {
-        drag_controls_.update(pad);const auto& f=drag_controls_.frame_state();
-        const double steer=f.steer_from_button?f.steer_digital:f.steer_analog;
-        // Port input binding: use the existing calibrated stick dead zone.
-        held_lane=steer<0?-1:steer>0?1:0;
+        lane_events=drag_controls_.update_drag_lane(pad,real_seconds);
     }
     const bool finishing=session_->timing().outcome==RaceOutcome::finished;
     const bool has_planner=!rivals_.empty()||race_type_==RaceType::drag||finishing;
+    // 430758 admits game flow 4 at countdown release. Flow 3 during the
+    // opening NIS does not even decrement the history timer.
+    const auto stage=session_->timing().stage;
+    const bool sample_history=stage==RaceStage::countdown||stage==RaceStage::racing;
     if(has_planner&&(!race_car_held(session_->timing())||race_type_==RaceType::drag)) {
         RaceRivalPlans plans;
         const auto before=profile?timer->now_us():0;
-        if(!intro_ai_.plan(*session_,plans,held_lane)) {error="intro path planner refused";return false;}
+        if(!intro_ai_.plan(*session_,plans,lane_events)) {error="intro path planner refused";return false;}
         // 422523 publishes the event cap to the rival driver. The held-grid
         // pedal override is applied separately in RaceSession.
         for(std::size_t i=0;i<plans.count;++i)
             plans.cars[i].throttle_cap=std::min(plans.cars[i].throttle_cap,rival_throttle_cap_);
         if(profile)profile->planner=(timer->now_us()-before)/1000.0;
+        session_->set_human_reset_source(intro_ai_.human_reset_source());
         if(!session_->advance_planned(pad,plans,error,profile,timer))return false;
     } else {
-        if(has_planner&&!intro_ai_.prepare_frame(*session_)){error="held-grid AI preparation refused";return false;}
+        // 420C8A dispatches the human RealController before the world step.
+        // Only the rival controller's 44B3F0 gate waits for racing.
+        if(solo_driver_) {
+            if(!solo_driver_->update(*solo_roads_,direction_,*session_))session_->set_human_reset_source({});
+        }else if(intro_ai_.world_random()) {
+            if(intro_ai_.prepare_held_grid(*session_))session_->set_human_reset_source(intro_ai_.human_reset_source());
+            else if(has_planner){error="held-grid AI preparation refused";return false;}
+            else session_->set_human_reset_source({});
+        }
         if(!session_->advance(pad,error,profile,timer))return false;
     }
     // PC 421137 samples the controller road and the speed published by
     // this world step, after the physics/contact loops. Rivals read it next frame.
-    if(has_planner&&!intro_ai_.sample_human_history(*session_,float(session_->world_frame_seconds()))) {
+    if(has_planner&&sample_history&&!intro_ai_.sample_human_history(*session_,float(session_->world_frame_seconds()))) {
         error="human difficulty history refused";return false;
     }
     pending_ = true; return true;

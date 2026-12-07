@@ -38,17 +38,23 @@ struct RaceProp {
 };
 // 5974FA..5975FF: visual origin is COM minus its rotated offset and lift.
 std::array<float,3> race_prop_visual_position(const RaceProp&) noexcept;
+struct RacePropPlacement { unsigned section=0,instance=0; };
 // Authored placements and prop integration. The world owns the live contact
 // queue. Standalone diagnostic callers retain the vertex support adapter.
+//595B70 and GC801A8200: filter spawners before creating a collision proxy.
+bool race_prop_excluded(int track,int direction,std::uint32_t model,float x,float y) noexcept;
 class RaceProps {
 public:
-    bool load(const std::filesystem::path&,std::string&,const std::string& track_name="TRACKB1003.lzc");
+    bool load(const std::filesystem::path&,std::string&,const std::string& track_name="TRACKB1003.lzc",
+        int track_number=0,int direction=0);
     bool advance(const TrackContactWorld&,std::string&,float dt=1.F/60.F);
     bool meet(VehicleState&,const VehicleSpec&,const RaceContactBox&,std::string&,VehiclePropContactFrame* observed=nullptr);
     bool continue_contact(RaceProp&,const TrackContactWorld&,std::string&,double remaining);
     void observe_contact(RaceProp&,const RacePairContact&,VehiclePropContactFrame*,std::uint32_t& audio_order,
         bool car_contact=true);
     const std::vector<RaceProp>& objects() const {return objects_;}
+    //Initial spawns with no Virgin proxy: absent definition or route filter.
+    const std::vector<RacePropPlacement>& excluded_spawners() const {return excluded_spawners_;}
     std::uint32_t sound_materials() const noexcept {
         std::uint32_t mask=0;
         for(const auto& p:objects_)mask|=1U<<(p.sound_material<32?p.sound_material:31);
@@ -68,6 +74,7 @@ private:
     bool queued_contacts_=false;
     bool world_frame_ready_=false;
     std::vector<RaceProp> objects_;
+    std::vector<RacePropPlacement> excluded_spawners_;
     // Only the32 live bodies own native440A40 caches, not every placement.
     std::array<TrackGroundCache,32> maintenance_ground_{};
     std::vector<std::size_t> proxy_order_;

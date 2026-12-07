@@ -21,6 +21,10 @@ assert "layout(early_fragment_tests) in;" in ps
 assert "if(texel.a==0.0)discard;" in ps and "outColor=texel*inColor;" in ps
 assert ps.count("texture(")==1 and "uniform Frame" not in ps and "uniform Material" not in ps
 renderer=(ROOT/"switch/deko_renderer.cpp").read_text(encoding="ascii")
+# The fallback tested on the host must wrap exactly the optional stage.
+loads=re.findall(r'try_load_water_span_shader\(\[&\].*?\{(.*?)\}\);',renderer,re.S)
+assert len(loads)==1 and re.findall(r'\bshader\("([^"]+)"',loads[0])==["water_spans.vert"]
+assert 'if(!healthy(error))returnfalse;if(spans_enabled)measure_span_commands();' in normalized(renderer)
 for marker in ("race_particle_flat_material(material.fallback[3],material.alpha[0],material.alpha[3])","race_particle_flat_frame(commands->frame.options[0],commands->frame.options[2])",
                "race_particle_flat_colors(r.data","race_particle_flat_indices(indices.data","race_particle_stage_changed(particle,flat_particle,previous_particle,previous_flat)"):
     assert marker in renderer,marker

@@ -16,6 +16,12 @@ float distance(const std::array<float,3>& a,const std::array<float,3>& b)noexcep
     return std::sqrt((z*z+y*y)+x*x);
 }
 }
+std::uint16_t listener_relative_pan(const std::array<float,3>& source,
+    const std::array<float,3>& eye,const std::array<float,3>& forward) noexcept {
+    const auto delta=TrafficAudioController::normalized({source[0]-eye[0],source[1]-eye[1],0.F});
+    const auto axis=TrafficAudioController::normalized({forward[0],forward[1],0.F});
+    return std::uint16_t(player_velocity_angle(axis[0],axis[1])-player_velocity_angle(delta[0],delta[1]));
+}
 SceneryAudioPosition scenery_audio_position(bool plane,const std::array<float,3>& source,
     const std::array<float,3>& human,const std::array<float,3>& eye,
     const std::array<float,3>& forward) noexcept {
@@ -62,10 +68,7 @@ bool CollisionAudioPosition::tick(const std::array<float,3>& point,const std::ar
     const std::array<float,3>& eye,const std::array<float,3>& forward)noexcept {
     for(const auto& v:{point,actor,eye,forward})for(float x:v)if(!std::isfinite(x))return false;
     const float d=distance(point,actor);if(!std::isfinite(d))return false;
-    auto delta=point;for(unsigned k=0;k<3;++k)delta[k]-=eye[k];delta[2]=0;
-    auto axis=forward;axis[2]=0;
-    delta=TrafficAudioController::normalized(delta);axis=TrafficAudioController::normalized(axis);
-    const int angle=std::uint16_t(player_velocity_angle(axis[0],axis[1])-player_velocity_angle(delta[0],delta[1]));
+    const int angle=listener_relative_pan(point,eye,forward);
     const unsigned quadrant=unsigned(angle)>>14;const int phase=(angle&0x3fff)*2;
     static constexpr float far[4]={80.F,30.F,30.F,30.F};
     const auto level=[&](unsigned q){return distance_curve(std::clamp((d-10.F)/(far[q]-10.F),0.F,1.F));};

@@ -56,6 +56,10 @@ bool steering_step(const SteeringContext&, SteeringState&, SteeringResult&) noex
 // Samples only, little endian. Tests rebuild and pin their combined SHA-256.
 std::vector<std::uint8_t> steering_table_bytes();
 enum class RaceSteering { baseline, recovered_predicate0, recovered_predicate1 };
+// 4607A0 selects the drift countersteering curve in the supported race modes.
+constexpr RaceSteering live_race_steering(bool drift) noexcept {
+    return drift ? RaceSteering::recovered_predicate1 : RaceSteering::recovered_predicate0;
+}
 const char* race_steering_name(RaceSteering) noexcept;
 bool parse_race_steering(const std::string&, RaceSteering&) noexcept;
 } // namespace nfsu

@@ -171,9 +171,12 @@ bool ai_path_collision_query(const void* p,const AiPlannedPath& candidate,std::u
         float bscale=other_reverse?1.2999999523162842F:other.role==1?world.human_scale:other.role==3?1.2999999523162842F:world.normal_scale;
         if(sa<world.slow_speed)ascale=world.slow_scale;
         if(sb<world.slow_speed)bscale=world.slow_scale;
+        // 458220 reads the owner heading. 458290 derives the other heading
+        // from its world transform with 564DB0.
+        const auto other_heading=track_angle(other.forward[0],other.forward[1]);
         AiPredictionPath a,b;
         if(!ai_prediction_shapes(path.path,self.bound_min,self.bound_max,self.heading,ascale,a)||
-           !ai_prediction_shapes(other_path.path,other.bound_min,other.bound_max,other.heading,bscale,b)||
+           !ai_prediction_shapes(other_path.path,other.bound_min,other.bound_max,other_heading,bscale,b)||
            !ai_path_cursor(path,self.signed_speed,self.position,self.velocity,world.tick,r[0],r[1],r[2])||
            !ai_path_cursor(other_path,other.signed_speed,other.position,other.velocity,world.tick,r[0],r[1],r[2]))return false;
         const float acceleration=(self.acceleration[2]*self.forward[2]+self.acceleration[1]*self.forward[1])+self.acceleration[0]*self.forward[0];

@@ -20,6 +20,32 @@ void AiRoadPolicy::advance_speed_override(float frame_seconds) noexcept {
     if(ticks>=speed_override_ticks)speed_override_ticks=0;
     else if(ticks>0)speed_override_ticks-=static_cast<int>(ticks);
 }
+namespace {
+void reverse_point(RoutePoint& p) {
+    for(unsigned k=0;k<2;++k)std::swap(p.forward[k],p.backward[k]);
+    std::swap(p.distance_to_next,p.distance_to_previous);
+    std::swap(p.unknown_24,p.unknown_28);
+    p.unknown_2c=-p.unknown_2c;
+    std::swap(p.unknown_30,p.unknown_34);
+    for(unsigned k=0;k<5;++k) {
+        std::swap(p.driving_offset[k],p.driving_offset[k+5]);
+        std::swap(p.speed[k],p.speed[k+5]);
+    }
+    for(unsigned k=0;k<6;++k) {
+        std::swap(p.lane_offset[k],p.lane_offset[k+6]);
+        std::swap(p.speed[k+11],p.speed[k+17]);
+    }
+}
+bool opposite_geometry(const Route& route,const AiRoadPolicyInput& policy) {
+    return policy.policy==AiRoadDecisionPolicy::human&&route.category_columns_reversed!=(policy.direction==1);
+}
+void load_cell(const Route& route,unsigned point,bool reverse,const AiRoadPolicyInput& policy,AiPathRoadPoint& cell) {
+    const bool flip=opposite_geometry(route,policy);
+    cell.point=route.points[point];cell.point_index=static_cast<std::uint16_t>(point);
+    cell.reverse=reverse!=flip;cell.category_columns_reversed=route.category_columns_reversed!=flip;
+    if(flip)reverse_point(cell.point);
+}
+}
 bool ai_road_orient(RacingLineTrack& track,int direction) noexcept {
     if(direction!=0 && direction!=1)return false;
     if(!direction)return true;
@@ -30,22 +56,7 @@ bool ai_road_orient(RacingLineTrack& track,int direction) noexcept {
         route.category_columns_reversed=!route.category_columns_reversed;
         for(unsigned k=0;k<5;++k)std::swap(route.category_enabled[k],route.category_enabled[k+5]);
         for(unsigned k=0;k<6;++k)std::swap(route.lane_enabled[k],route.lane_enabled[k+6]);
-        for(auto& p:route.points) {
-            //4551E0/455490/4554B0,442330,5A7050 and4553D0 respectively.
-            for(unsigned k=0;k<2;++k)std::swap(p.forward[k],p.backward[k]);
-            std::swap(p.distance_to_next,p.distance_to_previous);
-            std::swap(p.unknown_24,p.unknown_28);
-            p.unknown_2c=-p.unknown_2c;
-            std::swap(p.unknown_30,p.unknown_34);
-            for(unsigned k=0;k<5;++k) {
-                std::swap(p.driving_offset[k],p.driving_offset[k+5]);
-                std::swap(p.speed[k],p.speed[k+5]);
-            }
-            for(unsigned k=0;k<6;++k) {
-                std::swap(p.lane_offset[k],p.lane_offset[k+6]);
-                std::swap(p.speed[k+11],p.speed[k+17]);
-            }
-        }
+        for(auto& p:route.points)reverse_point(p);
     }
     return true;
 }
@@ -123,7 +134,8 @@ bool ai_traffic_road_decide(unsigned type,std::uint32_t& rng) noexcept {
 bool ai_road_decide(const AiRoadEvent& event,unsigned id,const AiRoadPolicyInput& input,
                     AiRoadPolicy& state,std::uint32_t& rng,bool& take) noexcept {
     if(id>=255)return false;
-    if(input.policy!=AiRoadDecisionPolicy::racer&&input.policy!=AiRoadDecisionPolicy::traffic)return false;
+    const bool human=input.policy==AiRoadDecisionPolicy::human;
+    if(input.policy!=AiRoadDecisionPolicy::racer&&input.policy!=AiRoadDecisionPolicy::traffic&&!human)return false;
     const bool traffic=input.policy==AiRoadDecisionPolicy::traffic;
     if(!traffic) {
         if(!std::isfinite(input.race_seconds))return false;
@@ -133,9 +145,11 @@ bool ai_road_decide(const AiRoadEvent& event,unsigned id,const AiRoadPolicyInput
     for(auto slot:state.cache)if((slot&1)&&((slot>>2)&255)==id){take=(slot&2)!=0;return true;}
     // Racer type9 creates a separate action. Traffic's accepted-event virtual
     //549130 is a no-op; its type9 callback is evaluated but never cached.
-    if(event.type==9&&!traffic)return input.obstacle_decision&&input.obstacle_decision(input.obstacle_context,event,take);
+    if(event.type==9&&!traffic&&!human)return input.obstacle_decision&&input.obstacle_decision(input.obstacle_context,event,take);
     auto next=state;auto next_rng=rng;bool selected=false;
-    if(traffic)selected=ai_traffic_road_decide(event.traffic_type,next_rng);
+    // RealController virtual44 (59C820) has no random or obstacle read.
+    if(human)selected=event.type==2||event.type==8;
+    else if(traffic)selected=ai_traffic_road_decide(event.traffic_type,next_rng);
     else if(event.type==2||(event.type==8&&input.role==1))selected=true;
     else if(event.type==5||event.type==7||event.disabled)selected=false;
     else if(input.decision_start==-1?input.race_time_hold:
@@ -146,7 +160,7 @@ bool ai_road_decide(const AiRoadEvent& event,unsigned id,const AiRoadPolicyInput
         else if(sample<=input.probabilities[0])selected=event.type==1;
         else if(sample<=input.probabilities[1]||sample>input.probabilities[2])selected=event.type==0;
     }
-    if(!traffic&&selected&&event.marker==2)next.marker=static_cast<int>(id);
+    if(!traffic&&!human&&selected&&event.marker==2)next.marker=static_cast<int>(id);
     if(event.type==9){state=next;rng=next_rng;take=selected;return true;}
     auto slot=std::find_if(next.cache.begin(),next.cache.end(),[](auto value){return !(value&1);});
     // Source relies on expiration keeping a free slot; never write before the
@@ -293,7 +307,14 @@ bool ai_road_lane_transition(const AiLaneTransitionInput& in,int from,int to,
 bool drag_lane_step(const RacingLineTrack& track,const AiRoadCursor& raw,const AiDriverPoint& position,
                     const AiRoadChain& chain,const std::array<bool,7>& available,
                     int held,float travelled_distance,DragLaneState& state,const AiLaneTransitionInput& transition) noexcept {
-    if(held< -1||held>1||!std::isfinite(travelled_distance)||chain.count==0)return false;
+    return held>=-1&&held<=1&&drag_lane_step(track,raw,position,chain,available,
+        drag_lane_command(held),travelled_distance,state,transition);
+}
+bool drag_lane_step(const RacingLineTrack& track,const AiRoadCursor& raw,const AiDriverPoint& position,
+                    const AiRoadChain& chain,const std::array<bool,7>& available,
+                    const DragLaneEvents& events,float travelled_distance,DragLaneState& state,
+                    const AiLaneTransitionInput& transition,bool* input_rebuild) noexcept {
+    if(!std::isfinite(travelled_distance)||chain.count==0)return false;
     const auto* route=track.find(raw.route);
     if(!route)return false;
     const int nearest=ai_road_nearest_lane(*route,raw.point,position);
@@ -322,18 +343,24 @@ bool drag_lane_step(const RacingLineTrack& track,const AiRoadCursor& raw,const A
     //Input events run before the controller update. Original4605F9..46060D
     //reads actor3B8 travel distance, not actor3D4 speed. Equality admits input.
     //Neutral does not reset the bounds.
-    if(travelled_distance>=2) {
-        const int mode=held<0?0:held>0?1:2;
-        if(mode!=next.mode) {
-            next.mode=mode;
-            if(held) {
-                next.exclude_first=next.exclude_last=255;
-                next.category=shifted(held);
-                if(next.category!=nearest) {
-                    next.exclude_first=held<0?nearest:11;
-                    next.exclude_last=held<0?16:nearest;
-                }
-            }
+    bool dirty=false;
+    if(travelled_distance>=2)for(auto event:events) {
+        if(event==DragLaneEvent::none)continue;
+        if(event==DragLaneEvent::release) {
+            next.mode=2;dirty=true; // 4606B6 dirties the path even if already neutral.
+            continue;
+        }
+        const bool left=event==DragLaneEvent::left;
+        const int mode=left?0:1;
+        if(mode==next.mode)continue;
+        next.mode=mode;
+        next.exclude_first=next.exclude_last=255;
+        next.category=shifted(left?-1:1);
+        if(next.category<11)return false;
+        if(next.category!=nearest) {
+            next.exclude_first=left?nearest:11;
+            next.exclude_last=left?16:nearest;
+            dirty=true;
         }
     }
     if(next.exclude_first!=255||next.exclude_last!=255) {
@@ -349,6 +376,7 @@ bool drag_lane_step(const RacingLineTrack& track,const AiRoadCursor& raw,const A
     //enabled lane.45D800 still runs the common context update afterwards.
     //A failed shifted-lane calculation remains an unsupported input.
     if(next.category<11&&next.mode!=2)return false;
+    if(input_rebuild)*input_rebuild=dirty;
     state=next;return true;
 }
 bool ai_road_extend(const RacingLineTrack& track,const std::vector<AiRoadEvent>& events,
@@ -362,38 +390,43 @@ bool ai_road_extend(const RacingLineTrack& track,const std::vector<AiRoadEvent>&
     if(cursor.route<0||cursor.route>=128||!std::isfinite(last.distance))return false;
     auto offsets=last.offset;unsigned attempts=0;
     while((last.distance<=horizon||next.count<10)&&next.count<40) {
-        auto old=cursor;bool junction=false;
-        auto advance=[&](){return ai_road_next(track,events,reverse[static_cast<unsigned>(cursor.route)],
-                                             input,decisions,random,cursor,junction);};
+        const auto old=cursor;bool junction=false;
+        auto advance=[&](){
+            bool backwards=reverse[unsigned(cursor.route)];
+            if(input.policy==AiRoadDecisionPolicy::human) {
+                const auto* route=track.find(cursor.route);if(!route)return AiRoadAdvance::unsupported;
+                backwards=backwards!=opposite_geometry(*route,input);
+            }
+            return ai_road_next(track,events,backwards,input,decisions,random,cursor,junction);
+        };
         auto result=advance();if(result==AiRoadAdvance::unsupported)return false;
         if(result==AiRoadAdvance::end)break;
-        const auto* from_route=track.find(old.route);const auto& from=from_route->points[old.point];
-        const RoutePoint* to=&track.find(cursor.route)->points[cursor.point];
+        const auto* from_route=track.find(old.route);
+        const auto& from=opposite_geometry(*from_route,input)?last.point:from_route->points[old.point];
+        AiPathRoadPoint cell;
+        const auto read_next=[&](){load_cell(*track.find(cursor.route),cursor.point,reverse[unsigned(cursor.route)],input,cell);};
+        read_next();const auto& to=cell.point;
         float distance=from.distance_to_next;
         const bool connected=junction;
         if(connected) {
-            distance=projected_distance(from,*to);
+            distance=projected_distance(from,to);
             while(distance<=.1F) {
                 result=advance();if(result==AiRoadAdvance::unsupported)return false;
                 if(result==AiRoadAdvance::end){policy=decisions;rng=random;chain=next;return true;}
-                to=&track.find(cursor.route)->points[cursor.point];
-                distance=projected_distance(from,*to);
+                read_next();distance=projected_distance(from,to);
                 if(++attempts>100){policy=decisions;rng=random;chain=next;return true;}
             }
         }
         for(unsigned k=0;k<7;++k) {
             const int lane=k==0?category:static_cast<int>(k)+10;
-            if(connected)offsets[k]=static_cast<float>(junction_offset(from,*to,lane)+offsets[k]);
+            if(connected)offsets[k]=static_cast<float>(junction_offset(from,to,lane)+offsets[k]);
             else {
                 const float delta=.04F*distance;
                 offsets[k]=static_cast<float>(offsets[k]>0?std::max(0.F,offsets[k]-delta):std::min(0.F,offsets[k]+delta));
             }
-            offsets[k]=clamp_offset(*to,lane,offsets[k]);
+            offsets[k]=clamp_offset(to,lane,offsets[k]);
             if(!std::isfinite(offsets[k]))return false;
         }
-        AiPathRoadPoint cell;cell.point=*to;cell.point_index=cursor.point;
-        cell.reverse=reverse[unsigned(cursor.route)];
-        cell.category_columns_reversed=track.find(cursor.route)->category_columns_reversed;
         cell.offset=offsets;cell.distance=last.distance+distance;
         if(!std::isfinite(cell.distance)||!ai_path_road_bounds(cell,category))return false;
         next.junction[next.count]=connected;next.cells[next.count++]=cell;last=cell;
@@ -515,9 +548,8 @@ bool ai_road_refresh(const RacingLineTrack& track,const std::vector<AiRoadEvent>
         horizon=base+retained_horizon;
         next.search_origin=static_cast<int>(found);
     }else{
-        next={};next.count=1;next.cells[0].point=route->points[selected.point];next.cells[0].point_index=selected.point;
-        next.cells[0].reverse=reverse[unsigned(selected.route)];
-        next.cells[0].category_columns_reversed=route->category_columns_reversed;
+        next={};next.count=1;
+        load_cell(*route,selected.point,reverse[unsigned(selected.route)],input,next.cells[0]);
     }
     if(!ai_road_extend(track,events,reverse,bounds_category,horizon,input,decisions,random,next))return false;
     int nearest=-1;float curvature=0;
@@ -546,12 +578,18 @@ bool ai_road_select(const RacingLineTrack& track,const AiRoadSelectionInput& in,
         const auto& b=route->bounds;const float range=in.maximum_distance;
         if(b[0]-range>in.position[0]||b[2]+range<in.position[0]||
            b[1]-range>in.position[1]||b[3]+range<in.position[1])continue;
+        // 442690 and 44AF7A read the raw point, even when the compact
+        // chain uses reversed geometry. Only the stored view was swapped.
+        const auto authored_forward=[&](const RoutePoint& p) {
+            return route->category_columns_reversed?p.backward:p.forward;
+        };
         float nearest=range;int point=-1;
         for(std::size_t j=0;j<route->points.size();++j) {
             const auto& p=route->points[j];
             const float dx=p.position[0]-in.position[0],dy=p.position[1]-in.position[1];
             const float distance=std::sqrt(dy*dy+dx*dx);
-            const float ahead=-((in.position[1]-p.position[1])*p.forward[1]+(in.position[0]-p.position[0])*p.forward[0]);
+            const auto* forward=authored_forward(p);
+            const float ahead=-((in.position[1]-p.position[1])*forward[1]+(in.position[0]-p.position[0])*forward[0]);
             const std::uint32_t flags=p.unknown_84[0]|(std::uint32_t(p.unknown_84[1])<<8)|
                 (std::uint32_t(p.unknown_84[2])<<16)|(std::uint32_t(p.unknown_84[3])<<24);
             const bool eligible=(in.role!=2||(flags&0x40))&&(in.role!=3||(flags&0x2000000))&&(in.role!=1||(flags&0x8000000));
@@ -566,8 +604,13 @@ bool ai_road_select(const RacingLineTrack& track,const AiRoadSelectionInput& in,
         const auto& p=route->points[static_cast<unsigned>(point)];
         const float dx=in.position[0]-p.position[0],dy=in.position[1]-p.position[1],dz=in.position[2]-p.height;
         const float distance=std::sqrt((dx*dx+dy*dy)+dz*dz);
-        const float lateral=dx*p.forward[1]-dy*p.forward[0];
-        if(!in.allow_outside_width&&(lateral>0?lateral-p.unknown_28:-(lateral+p.unknown_24))>=0)continue;
+        if(!in.allow_outside_width) {
+            const auto* forward=authored_forward(p);
+            const float lateral=dx*forward[1]-dy*forward[0];
+            const float left=route->category_columns_reversed?p.unknown_28:p.unknown_24;
+            const float right=route->category_columns_reversed?p.unknown_24:p.unknown_28;
+            if((lateral>0?lateral-right:-(lateral+left))>=0)continue;
+        }
         if(distance<best){best=distance;result={static_cast<std::int16_t>(rid),static_cast<std::uint16_t>(point)};have=true;}
     }
     found=have;if(have)selected=result;return true;
@@ -679,8 +722,11 @@ bool ai_road_flags(const RacingLineTrack& track,const std::vector<AiRoadEvent>& 
         const auto& p=chain.cells[j].point;
         if(j==0||p.route_index!=chain.cells[j-1].point.route_index) {
             const auto* route=track.find(p.route_index);if(!route)return false;
-            next.enabled[0]=next.enabled[0]&&(category<5?route->category_enabled[category]:route->lane_enabled[unsigned(category-11)]);
-            for(unsigned k=0;k<6;++k)next.enabled[k+1]=next.enabled[k+1]&&route->lane_enabled[k];
+            const bool opposite=chain.cells[j].category_columns_reversed!=route->category_columns_reversed;
+            const unsigned lanes=opposite?6U:0U;
+            next.enabled[0]=next.enabled[0]&&(category<5?route->category_enabled[(opposite?5U:0U)+category]:
+                                               route->lane_enabled[lanes+unsigned(category-11)]);
+            for(unsigned k=0;k<6;++k)next.enabled[k+1]=next.enabled[k+1]&&route->lane_enabled[lanes+k];
         }
         const auto flags=std::uint32_t(p.unknown_84[0])|(std::uint32_t(p.unknown_84[1])<<8)|
             (std::uint32_t(p.unknown_84[2])<<16)|(std::uint32_t(p.unknown_84[3])<<24);
@@ -701,15 +747,81 @@ bool ai_road_horizons(float speed,float maneuver,float prediction,AiRoadHorizons
     if(!std::isfinite(next.initial)||!std::isfinite(next.retained))return false;
     out=next;return true;
 }
+namespace {
+// 59BD90 looks on the retained seed road first, then calls 4561D0 with
+// 8E4 and 24. Unlike a rival's 44ADC0, neither search requires a point ahead.
+bool real_road_seed(const RacingLineTrack& track,const AiRoadContextInput& in,const AiRoadPolicyInput& policy,AiRoadContext& out) {
+    const auto& pos=in.selection.position;
+    const auto search=[&](const Route& road,float limit,float& nearest,int& point) {
+        const auto& b=road.bounds;
+        if(pos[0]<b[0]-limit||pos[0]>b[2]+limit||pos[1]<b[1]-limit||pos[1]>b[3]+limit)return;
+        for(std::size_t i=0;i<road.points.size();++i) {
+            const auto& p=road.points[i];
+            const float dx=p.position[0]-pos[0],dy=p.position[1]-pos[1];
+            float delta=p.path_distance-in.selection.progress;
+            if(in.closed_length>0) {
+                if(delta<-.5F*in.closed_length)delta+=in.closed_length;
+                else if(delta>.5F*in.closed_length)delta-=in.closed_length;
+            }
+            const float distance=std::max(std::sqrt(dy*dy+dx*dx),std::abs(delta)-24.F);
+            if((p.unknown_84[0]&0x40)&&distance<nearest) {nearest=distance;point=int(i);}
+            const float stride=distance*.0416666679084301F;
+            if(stride>=float(road.points.size()+2))break;
+            const int skip=int(stride)-2;
+            if(skip>0)i+=std::size_t(skip);
+        }
+    };
+    const auto width=[&](const RoutePoint& p,bool opposite) {
+        const auto& forward=opposite?p.backward:p.forward;
+        const float lateral=(pos[0]-p.position[0])*forward[1]-(pos[1]-p.position[1])*forward[0];
+        return lateral>0?lateral-(opposite?p.unknown_24:p.unknown_28):-(lateral+(opposite?p.unknown_28:p.unknown_24));
+    };
+    if(const auto* road=track.find(out.human_seed.route)) {
+        float nearest=24;int point=-1;
+        search(*road,nearest,nearest,point);
+        if(point>=0&&width(road->points[point],opposite_geometry(*road,policy))<=5.F) {
+            out.human_seed={road->index,std::uint16_t(point)};out.road=out.human_seed;return true;
+        }
+    }
+    out.human_seed={-1,0};
+    for(bool restricted:{true,false}) {
+        float best=restricted?48.F:999999.F;
+        for(const auto& road:track.routes) {
+            // 456222 walks manager+0, in file order. 442B88 adds kind 1
+            // to the separate manager+8 list, regardless of its route id.
+            if(road.kind!=RouteKind::racing)continue;
+            if(restricted&&std::none_of(road.lane_enabled.begin(),road.lane_enabled.begin()+6,
+                [](bool v){return v;}))continue;
+            float nearest=best;int point=-1;search(road,best,nearest,point);
+            if(point>=0&&(!restricted||width(road.points[point],false)<0.F)) {
+                best=nearest;out.human_seed={road.index,std::uint16_t(point)};
+            }
+        }
+        if(out.human_seed.route>=0){out.road=out.human_seed;return true;}
+    }
+    return false;
+}
+}
 bool ai_road_update_context(const RacingLineTrack& track,const std::vector<AiRoadEvent>& events,
     const std::array<bool,128>& reverse,const AiRoadContextInput& in,const AiRoadPolicyInput& input,
     AiRoadPolicy& policy,std::uint32_t& rng,AiRoadContext& context,AiRoadContextResult& result) noexcept {
     const bool traffic=input.policy==AiRoadDecisionPolicy::traffic;
+    const bool human=input.policy==AiRoadDecisionPolicy::human;
     if((context.category!=-1&&!road_category(context.category))||context.chain.count>40||
        (in.ride_category!=-1&&!road_category(in.ride_category))||
        (in.category_probe!=AiRoadCategoryProbe::retain&&in.ride_category<0)||
        !std::isfinite(in.body_width)||!std::isfinite(in.back_margin))return false;
     auto next=context;auto decisions=policy;auto random=rng;AiRoadContextResult output;
+    if(human) {
+        // 59C223..59C292 changes the chain virtuals before expiration.
+        // The previous +2C seed survives both a direction change and GO.
+        if(next.human_direction!=input.direction) {
+            next.chain={};next.human_direction=input.direction;
+            for(auto& word:decisions.cache)word&=~1U;
+        }
+        if(!ai_road_expire(events,in.selection.progress,in.closed_length,in.closed_length>0,
+                           input.direction==0,10.F,decisions))return false;
+    }
     bool admitted=false;const auto& position=in.selection.position;
     for(float v:position)if(!std::isfinite(v))return false;
     if(next.chain.count) {
@@ -742,10 +854,10 @@ bool ai_road_update_context(const RacingLineTrack& track,const std::vector<AiRoa
                     if(events[id].target_route==next.chain.cells[j].point.route_index){selected_event=id;break;}
                 }
                 output.passed_events[output.passed_count++]=selected_event;
-                if(!traffic&&selected_event>=0)decisions.pass_racer_event(events[selected_event],unsigned(selected_event));
+                if(input.policy==AiRoadDecisionPolicy::racer&&selected_event>=0)decisions.pass_racer_event(events[selected_event],unsigned(selected_event));
             }
         }
-    }else if(next.selected) {
+    }else if(next.selected&&!human) {
         const auto* route=track.find(next.road.route);
         if(!route||next.road.point>=route->points.size())return false;
         const auto& p=route->points[next.road.point];
@@ -758,7 +870,12 @@ bool ai_road_update_context(const RacingLineTrack& track,const std::vector<AiRoa
     if(!admitted) {
         for(auto& slot:decisions.cache)slot&=~1U;
         next.selected=false;
-        if(!ai_road_select(track,in.selection,next.selected,next.road))return false;
+        if(human) {
+            next.selected=real_road_seed(track,in,input,next);
+            if(!next.selected)next.road={-1,0};
+            next.category=next.selected?in.ride_category:-1;
+        }
+        else if(!ai_road_select(track,in.selection,next.selected,next.road))return false;
         if(traffic) {
             next.category=-1;
             if(next.selected) {
@@ -788,12 +905,14 @@ bool ai_road_update_context(const RacingLineTrack& track,const std::vector<AiRoa
         const float outside=lateral>0?lateral-p.unknown_28:-(lateral+p.unknown_24);
         output.clear_width=outside>in.body_width;
         const int bounds_category=in.ride_category==-1?next.category:in.ride_category;
-        if(!ai_road_refresh(track,events,reverse,next.road,next.category,position,in.keep_previous,
+        if(!ai_road_refresh(track,events,reverse,next.road,next.category,position,!human&&in.keep_previous,
             in.initial_horizon,in.retained_horizon,input,decisions,random,next.chain,bounds_category))return false;
         if(!ai_road_flags(track,events,next.chain,bounds_category,next.flags)||
            !ai_road_nearest(next.chain,position,0,1,next.nearest))return false;
-        if(next.nearest<0){next.chain={};next.flags={};}
-        else {
+        // 59C5D7..59C5F3 retains the refreshed chain whenever the raw
+        // descriptor is valid. Adjacent-lane readmission belongs to 44CF30.
+        if(!human&&next.nearest<0){next.chain={};next.flags={};}
+        else if(!human) {
             const auto& c=next.chain.cells[static_cast<unsigned>(next.nearest)];
             const AiRoadCursor current{c.point.route_index,c.point_index};
             const auto available=[&](int category) {

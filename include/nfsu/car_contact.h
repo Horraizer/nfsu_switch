@@ -1,4 +1,5 @@
 #pragma once
+#include "nfsu/car_window_damage.h"
 #include <array>
 #include <cstdint>
 
@@ -23,6 +24,9 @@ struct ContactBody {
     //585810 separately rotates it for refreshed angular velocity.
     std::array<ContactVector,3> response_inverse_inertia{};
     bool separate_response_inertia=false;
+    const CarDamageLayout* damage_layout=nullptr;
+    std::array<ContactVector,2> damage_axes{};
+    CarPanelDamage panel_damage{};
 };
 struct ContactRecord {
     bool active = false; // Original allocated pair record, even without a closing hit.

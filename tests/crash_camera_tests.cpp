@@ -56,6 +56,21 @@ struct RaceWorldContactProbe {
 }
 int main(){
     {
+        // PC1.4 483640, drag table 6B6F08, speed 40, clock 42200,
+        // far view FOV 13020. Check the matrix and the optical centre.
+        for(bool nitrous:{false,true}) {
+            ChaseCameraView view;
+            view.fov=13020;
+            apply_drag_camera_motion(view,{{40,0,0}},42200,nitrous);
+            check(std::abs(view.forward.z-(nitrous?.0034513:-.0050813))<.00001 &&
+                  std::abs(view.eye.y-(nitrous?-.0002406:.0005439))<.00001,
+                  "drag camera speed noise matches the original matrix with and without nitrous");
+        }
+        ChaseCameraView stopped;
+        apply_drag_camera_motion(stopped,{{0,0,0}},60016,false);
+        check(stopped.forward.z==0 && stopped.eye.y==0,"stationary drag camera stays still");
+    }
+    {
         CameraImpactShake shake;
         ChaseCameraView quiet,first,silent,second,expired;
         shake.observe({0,0,125.F});

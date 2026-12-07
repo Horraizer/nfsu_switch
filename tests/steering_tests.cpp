@@ -54,6 +54,23 @@ int main() {
             "A6627E9B2F71477272715C5D7D6400E3B94AE6507D6CE49F98A6D8D0929461B3" :
             "0A06D892AEE1A9748A8EFB71C5B324CF332E4F9ABF9CFC0828BD0C5AEEC0B1A9"),"native 240-step word sequence");
     }
+    // Rush Hour RSX countersteer. 460930 on the captured motion with an
+    // inactive contact timer produced these locks for the two 4607A0 results.
+    for (bool drift : {false,true}) {
+        SteeringContext c;
+        c.raw=.54737997055F;
+        c.dt=1.F/144;
+        c.seconds=100.F;
+        c.speed=55.5F;
+        c.forward_speed=54.32537079F;
+        c.heading_minus_velocity_deg=-11.82647228F;
+        c.predicate=live_race_steering(drift)==RaceSteering::recovered_predicate1;
+        SteeringState s;
+        s.assist=true;
+        SteeringResult r;
+        check(steering_step(c,s,r)&&std::abs(r.limit_deg-(drift?6.85625553F:8.81882954F))<.00001F,
+              "live race selects native countersteering limit");
+    }
     SteeringState bad; bad.input.write=33; SteeringResult sentinel; sentinel.limit_deg=123;
     check(!steering_step({},bad,sentinel) && sentinel.limit_deg==123,"invalid ring refused without writes");
     bad={}; SteeringContext c; c.dt=0;

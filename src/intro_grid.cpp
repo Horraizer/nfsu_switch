@@ -13,8 +13,8 @@
 namespace nfsu {
 namespace {
 bool load_traffic(const std::filesystem::path& root,const std::vector<unsigned char>& globals,
-                  unsigned track,unsigned count,std::vector<IntroGridActor>& out,std::string& error,
-                  std::uint32_t& random) {
+                  unsigned track,std::size_t count,std::vector<IntroGridActor>& out,std::string& error,
+                  std::uint32_t& random,const std::vector<int>* retained=nullptr) {
     if(!count)return true;
     const auto types=parse_car_type_table(globals.data(),globals.size());
     if(!types.ok()){error="traffic car table unavailable";return false;}
@@ -31,12 +31,12 @@ bool load_traffic(const std::filesystem::path& root,const std::vector<unsigned c
     std::array<int,kRaceTrafficCapacity> used{};
     out.reserve(count);
     for(unsigned i=0;i<count;++i) {
-        const auto choice=choose_traffic_model(models.data(),models.size(),track,used.data(),i,random);
-        if(choice.id<0||choice.id>=int(types.records.size())){error="intro traffic pool unavailable";return false;}
-        used[i]=choice.id;
+        const int id=retained?(*retained)[i]:choose_traffic_model(models.data(),models.size(),track,used.data(),i,random).id;
+        if(id<0||id>=int(types.records.size())||models[unsigned(id)].category!=2){error="intro traffic pool unavailable";return false;}
+        used[i]=id;
         // 4B3B7D consumes the skin RNG even though57D160 does not store its
         // first stack argument in this PC executable. Do not invent a skin alias.
-        const auto& name=types.records[unsigned(choice.id)].name;
+        const auto& name=types.records[unsigned(id)].name;
         IntroGridActor actor;actor.request=stock_car_request(name);
         if(!resolve_traffic_assets(types,name,actor.assets,error))return false;
         StockFrameInputs inputs;
@@ -172,7 +172,7 @@ bool load_race_grid(const std::filesystem::path& root,unsigned event,const std::
                      unsigned difficulty,IntroGrid& out,std::string& error,const VehicleUpgradeLevels* owned_levels,
                      const RaceCarDress* owned_dress,unsigned race_index,GridPlayerVisuals player_visuals,
                      const QuickRaceOptions* quick,std::optional<std::uint32_t> traffic_roster_seed,
-                     std::optional<std::uint32_t> campaign_seed_before_settings) {
+                     std::optional<std::uint32_t> campaign_random,TournamentTrafficRoster* tournament_traffic) {
     IntroGrid next;
     SupportedRace selection;
     if(!load_supported_race(root/"FrontEnd/FrontB.lzc",root/"Global/GLOBALB.BUN",event,selection,error,race_index))return false;
@@ -332,12 +332,23 @@ bool load_race_grid(const std::filesystem::path& root,unsigned event,const std::
     const bool authored=event!=0&&!quick&&std::all_of(next.actors.begin(),next.actors.end(),[](const auto& actor) {
         return actor.config.role!=Event0Role::opponent||!actor.config.visual.name.empty();
     });
-    const bool use_campaign_seed=authored&&campaign_seed_before_settings&&!traffic_roster_seed;
+    // 49754A advances the active tournament round. 4ABC20 updates only
+    // track, lap skip, direction and laps; the 4B3AC0 traffic slots persist.
+    const bool tournament=tournament_traffic&&!quick&&!traffic_roster_seed&&supported_tournament_row(event);
+    const bool continuing=tournament&&tournament_traffic->event==event;
+    const auto* retained=continuing?&tournament_traffic->car_types:nullptr;
+    const bool use_campaign_seed=authored&&campaign_random&&!traffic_roster_seed;
     auto random=traffic_roster_seed.value_or(0x60000000U);
-    if(use_campaign_seed)random=authored_race_roster_seed(*campaign_seed_before_settings);
-    if(!load_traffic(root,globals,next.setup->race.track,next.setup->traffic.requested_configs,
-        next.traffic,error,random))return false;
+    if(use_campaign_seed)random=continuing?*campaign_random:authored_race_roster_seed(*campaign_random);
+    const auto count=retained?retained->size():next.setup->traffic.requested_configs;
+    if(!load_traffic(root,globals,next.setup->race.track,count,next.traffic,error,random,retained))return false;
     if(use_campaign_seed)next.startup_random=race_startup_random(random,next.setup->race.track);
+    if(tournament&&!continuing) {
+        TournamentTrafficRoster roster;
+        roster.event=event;
+        for(const auto& actor:next.traffic)roster.car_types.push_back(int(actor.assets.car_type));
+        *tournament_traffic=std::move(roster);
+    }
     out=std::move(next);error.clear();return true;
 }
 bool load_intro_grid(const std::filesystem::path& root,IntroGrid& out,std::string& error) {

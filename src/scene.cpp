@@ -580,6 +580,7 @@ bool prepare_scene_meshes(
                 draw.index_count = material.index_count;
                 draw.texture_slot = material.texture_slot;
                 draw.texture_hash = binding.hash;
+                draw.window_slot = material.window_slot;
                 draw.binding = binding.kind;
                 draw.material_key_slot = material.material_key_slot;
                 if (material.material_key_slot < mesh.material_key_hashes.size())

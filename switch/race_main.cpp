@@ -36,6 +36,8 @@
 #include "race_input.h"
 #include "drag_input.h"
 #include <switch.h>
+#include "analog_pedals.h"
+#include "controller_test.h"
 #include <arpa/inet.h>
 #include <unistd.h>
 #include <malloc.h>
@@ -431,9 +433,11 @@ static_assert(kNpadButtonZR == HidNpadButton_ZR && kNpadButtonZL == HidNpadButto
 static_assert(kNpadButtonA == HidNpadButton_A && kNpadButtonB == HidNpadButton_B && kNpadButtonX == HidNpadButton_X, "driving face buttons");
 static_assert(kNpadButtonL == HidNpadButton_L && kNpadButtonR == HidNpadButton_R &&
               kNpadButtonMinus == HidNpadButton_Minus, "shift/reset mapping");
-GamepadFrame sample(const PadState& pad, std::uint64_t tick) {
+GamepadFrame sample(const PadState& pad, std::uint64_t tick, bool neutral) {
     GamepadFrame frame; frame.time_us = tick*1000000/60;
     auto& state = frame.pads[0]; state.connected = padIsConnected(&pad);
+    const auto source=sample_race_pedals(state,pad,PedalMode::solo);
+    apply_xbox_pedals(state,source,neutral);
     state.buttons = switch_race_buttons(padGetButtons(&pad));
     const auto left = padGetStickPos(&pad,0), right = padGetStickPos(&pad,1);
     state.axes[0] = left.x; state.axes[1] = left.y; state.axes[2] = right.x; state.axes[3] = right.y;
@@ -588,7 +592,7 @@ RaceReturn run(const std::string& root, bool replay_mode, bool panel_mode, bool 
           const VehicleUpgradeLevels* performance, bool handling_telemetry, RaceSteering steering,
           const nfsu::CarAssets& selected_car, Screen& screen, PadState& pad, bool free_drive = false,
           const nfsu::RaceCarDress* dress = nullptr, std::uint32_t event_number = 1,
-          const FrontendArt* post_art = nullptr, unsigned difficulty=1, unsigned* completed_place=nullptr, unsigned event_prize=0, unsigned previous_style=0, int* completed_style=nullptr, const CareerEventMedia* event_media=nullptr,float visual_reputation=0,const CareerCatalog* career_catalog=nullptr,unsigned previous_high_water=0,unsigned race_index=0,std::array<unsigned,4>* completed_places=nullptr,const CareerTournament* tournament=nullptr,bool nos_self_check=false,const std::string& player_name="YOU",CareerRaceReport* career_report=nullptr,const QuickRaceOptions* quick=nullptr,StartupJournal* sweep=nullptr,bool finish_sweep=false,const CareerProfile* career_profile=nullptr,audio::FrontendMusic* frontend_music=nullptr) {
+          const FrontendArt* post_art = nullptr, unsigned difficulty=1, unsigned* completed_place=nullptr, unsigned event_prize=0, unsigned previous_style=0, int* completed_style=nullptr, const CareerEventMedia* event_media=nullptr,float visual_reputation=0,const CareerCatalog* career_catalog=nullptr,unsigned previous_high_water=0,unsigned race_index=0,std::array<unsigned,4>* completed_places=nullptr,const CareerTournament* tournament=nullptr,bool nos_self_check=false,const std::string& player_name="YOU",CareerRaceReport* career_report=nullptr,const QuickRaceOptions* quick=nullptr,StartupJournal* sweep=nullptr,bool finish_sweep=false,const CareerProfile* career_profile=nullptr,audio::FrontendMusic* frontend_music=nullptr,TournamentTrafficRoster* tournament_traffic=nullptr) {
     const bool wet_road_reflections=presentation.road_reflections;
     struct SaveCameraPreference {
         RacePresentationOptions& options;
@@ -683,7 +687,7 @@ RaceReturn run(const std::string& root, bool replay_mode, bool panel_mode, bool 
         std::puts("UG0_LOAD grid begin");std::fflush(stdout);
         drag_mark("drag.grid.before");
         require(load_race_grid(root,event_number,selected_car.car_type_name,difficulty,*intro_grid,error,
-            performance,dress,race_index,GridPlayerVisuals::load_with_scene,quick,std::nullopt,campaign_seed),error);
+            performance,dress,race_index,GridPlayerVisuals::load_with_scene,quick,std::nullopt,campaign_seed,tournament_traffic),error);
         drag_mark("drag.grid.ready");
         std::puts("UG0_LOAD grid ready");std::fflush(stdout);
         auto human=std::find_if(intro_grid->actors.begin(),intro_grid->actors.end(),[](const auto& a){return a.config.role==Event0Role::human;});
@@ -786,7 +790,7 @@ RaceReturn run(const std::string& root, bool replay_mode, bool panel_mode, bool 
     scene.set_wet_road_reflections(wet_road_reflections);
     bool low_reflections_pending=presentation.low_car_reflections;
     scene.set_race_visuals(true);
-    scene.set_crash_windows(selected_race.type!=RaceType::drift&&selected_race.type!=RaceType::drag);
+    scene.set_crash_windows(selected_race.type!=RaceType::drift);
     scene.set_silhouette_shadows(true);
     require(scene.set_original_draw_distance(true),"draw distance setup failed");
     // Point-to-point finishes can coast beyond the permanent race footprint.
@@ -815,9 +819,12 @@ RaceReturn run(const std::string& root, bool replay_mode, bool panel_mode, bool 
     sweep_mark("race.actors");
     if(intro_grid) {
         for(auto& actor:intro_grid->actors) {
-            if(actor.config.role==Event0Role::opponent)
+            if(actor.config.role==Event0Role::opponent) {
+                const auto exhaust=collect_car_exhaust_anchors(*actor.frame);
+                const auto damage=car_damage_layout(*actor.frame,actor.shadow.low,actor.shadow.high);
                 require(scene.add_rival(std::move(actor.frame->scene),std::move(actor.base_instances),
-                    actor.frame->skin_binding.source,std::move(actor.shadow),error,false,actor.glow_anchors,&actor.hull,std::move(actor.neon)),error);
+                    actor.frame->skin_binding.source,std::move(actor.shadow),error,false,actor.glow_anchors,&actor.hull,std::move(actor.neon),exhaust,damage),error);
+            }
             actor.frame.reset();
         }
     }
@@ -845,6 +852,7 @@ RaceReturn run(const std::string& root, bool replay_mode, bool panel_mode, bool 
         }});
     }
     require(race.start(root,scene.track(),error,&progress,player_name,road_scene?&*road_scene:nullptr),error);
+    scene.bind_damage_layouts(race.session());
     if(intro_grid&&intro_grid->startup_random)campaign_random=intro_grid->startup_random->next_global;
     drag_mark("drag.session.ready");
     if (race.session().spec().nitrous.installed) {
@@ -961,6 +969,7 @@ RaceReturn run(const std::string& root, bool replay_mode, bool panel_mode, bool 
     if (detailed) profile_stats = std::make_unique<FrameProfileStats>();
     SwitchTiming profile_clock;
     const bool spike_probe=!panel_mode&&!ab_enabled&&std::strstr(NFSU_RACE_BUILD_TAG,"spike-");
+    const bool grid_probe=spike_probe&&std::strstr(NFSU_RACE_BUILD_TAG,"spike-grid");
     auto spike_trace=spike_probe?std::make_unique<FrameSpikeTrace<>>():nullptr;
     double previous_tail_ms=0;
     std::uint64_t diagnostic_present_end=0;
@@ -1017,7 +1026,7 @@ RaceReturn run(const std::string& root, bool replay_mode, bool panel_mode, bool 
         return timing.go_valid&&timing.step_ticks-timing.go_ticks>=2*kRaceTicksPerSecond;
     };
     std::unique_ptr<DragShiftTrace> drag_shift_trace;
-    DragPadInput drag_pad_input;
+    DragPadInput drag_pad_input{PedalMode::solo};
     if(drag_mode)drag_shift_trace=std::make_unique<DragShiftTrace>();
     try {
     bool boost_log_pressed=false,boost_log_active=false,suppress_nitrous=false;
@@ -1149,8 +1158,10 @@ RaceReturn run(const std::string& root, bool replay_mode, bool panel_mode, bool 
         if(drag_mode&&!replay_mode&&!ab_replay)
             drag_pad_input.poll(pad,paused||just_unpaused||!running);
         sound.set_suspended(paused);
-        const bool driving_before = !paused && !just_unpaused && running &&
-            race.session().timing().stage == RaceStage::racing;
+        const auto stage_before=race.session().timing().stage;
+        const bool active_before=!paused&&!just_unpaused&&running;
+        const bool driving_before=active_before&&stage_before==RaceStage::racing;
+        const bool profiling_grid=grid_probe&&active_before&&stage_before!=RaceStage::none;
         const bool can_finish_drive=!replay_mode&&!ab_enabled&&race.session().has_finish_driver();
         const bool finish_driving=can_finish_drive&&race.session().timing().outcome==RaceOutcome::finished;
         double live_interval=0;
@@ -1173,8 +1184,11 @@ RaceReturn run(const std::string& root, bool replay_mode, bool panel_mode, bool 
                 input=race_input_frame({1,buttons,0},timing.step);
             } else if (ab_replay) input=ab_expected->inputs[ticks].unpack();
             else if (replay_mode) require(replay.next(race.session().timing().step,input,error),error);
-            else input = drag_mode?drag_pad_input.take(race.session().timing().step):
-                sample(pad,race.session().timing().step);
+            else {
+                const auto& timing=race.session().timing();
+                const bool neutral=!timing.go_valid || race.session().car().gear==kVehicleGearNeutral;
+                input=drag_mode?drag_pad_input.take(timing.step,neutral):sample(pad,timing.step,neutral);
+            }
             if(nos_self_check) {
                 input.pads[0].connected=true;for(auto& axis:input.pads[0].axes)axis=0;
                 const auto& timing=race.session().timing();
@@ -1206,7 +1220,7 @@ RaceReturn run(const std::string& root, bool replay_mode, bool panel_mode, bool 
             const auto consumed_us = armTicksToNs(stage)/1000;
             RaceSimulationProfile sim_probe;
             sim_probe.detailed_contacts=spike_probe;
-            const bool probe_tick=cpu_probe && !race_car_held(race.session().timing());
+            const bool probe_tick=cpu_probe&&(profiling_grid||!race_car_held(race.session().timing()));
             if(drag_shift_trace)drag_shift_trace->before(race.session());
             require(race.simulate_frame(input,measured_race?live_interval:kDriveFrameSeconds,error,
                 probe_tick?&sim_probe:nullptr,probe_tick?&profile_clock:nullptr),error);
@@ -1423,7 +1437,7 @@ RaceReturn run(const std::string& root, bool replay_mode, bool panel_mode, bool 
         } else {
         const DekoSceneFrame scene_frame{race.session().timing().step,
             static_cast<std::uint32_t>(frame.track_draws),
-            static_cast<std::uint32_t>(frame.car_draws),driving_before && !finished,ab_enabled?display_frame:0,profile_frame || cpu_probe,spike_probe?display_frame:0};
+            static_cast<std::uint32_t>(frame.car_draws),(driving_before||profiling_grid)&&!finished,ab_enabled?display_frame:0,profile_frame || cpu_probe,spike_probe?display_frame:0};
         const auto present_start = armGetSystemTick();
         if(hud_mode&&(!pause_menu.hud()||finished))hud_frame={};
         if (hud_mode && pause_menu.hud() && !finished) build_race_hud_frame(race.session(),hud_atlas,frame.commands.width,
@@ -1506,7 +1520,8 @@ RaceReturn run(const std::string& root, bool replay_mode, bool panel_mode, bool 
             if (fps_previous_present) fps_history.add(ms(present_end-fps_previous_present));
             fps_previous_present=present_end;
         }
-        const double driving_interval=previous_driving_present&&driving_before&&!finished?ms(present_end-previous_driving_present):0;
+        const bool consecutive_spike=spike_trace&&spike_trace->previous.frame&&spike_trace->previous.frame+1==display_frame;
+        const double spike_interval=consecutive_spike?ms(present_end-diagnostic_present_end):0;
         diagnostic_present_end=present_end;
         const double ab_interval=ab_previous_present?ms(present_end-ab_previous_present):0;
         ab_previous_present=present_end;
@@ -1555,18 +1570,18 @@ RaceReturn run(const std::string& root, bool replay_mode, bool panel_mode, bool 
             ab_cpu.push_back(row);
             if(ab_record)ab_route.frames.push_back(std::move(ab_frame));
         }
-        if(spike_trace && driving_before && !finished) {
+        if(spike_trace&&(driving_before||profiling_grid)&&!finished) {
             FrameSpikeRow row;const auto& session=race.session();const auto& p=session.car().position;
             row.frame=display_frame;row.tick=session.timing().step;row.debt=clock.debt_ticks();
-            row.node=session.progress().coordinate.node;row.lap=session.progress().lap;
+            row.node=session.progress().coordinate.node;row.lap=session.progress().lap;row.stage=unsigned(stage_before);
             row.x=p.x;row.y=p.y;row.z=p.z;row.fraction=session.progress().coordinate.fraction;
             row.steps=ticks;row.draws=unsigned(frame.track_draws+frame.car_draws+frame.glow_draws);
             if(session.props())for(const auto& prop:session.props()->objects())if(prop.awake&&!prop.expired){
                 ++row.awake;row.vertices+=unsigned(prop.points.size());}
-            row.times={driving_interval,frame_ms,simulation,residency,record,upload,present_cpu,
+            row.times={spike_interval,frame_ms,simulation,residency,record,upload,present_cpu,
                 present.acquire_ms,present.fence_wait_ms,present.uniform_write_ms,present.record_ms,
                 present.finish_ms,present.submit_ms,mallinfo_ms,
-                driving_interval?std::max(0.0,driving_interval-ms(present_end-begin)):0,
+                spike_interval?std::max(0.0,spike_interval-ms(present_end-begin)):0,
                 previous_tail_ms,std::max(0.0,frame_ms-simulation-residency-record-upload-present_cpu-mallinfo_ms)};
             row.simulation=spatial_probe;
             row.render={record_profile.cull_ms,record_profile.list_ms,record_profile.car_ms,
@@ -1892,8 +1907,8 @@ RaceReturn run(const std::string& root, bool replay_mode, bool panel_mode, bool 
                 for(const auto& entry:intro_grid->actors)models[entry.config.role==Event0Role::human?0:actor++]=entry.assets.car_type_name;
             }
             require(load_race_car_labels(root,models,labels,error),error);
-            const bool tournament_win=resolved_tournament.event&&resolved_tournament.round==supported_tournament_row(event_number)->count&&resolved_tournament.order()[0]==0;
-            const bool event_won=resolved_tournament.event?tournament_win:race.session().player_won();
+            const auto tournament_outcome=resolved_tournament.outcome(player_result.status==RacerStatus::normal_completion);
+            const bool event_won=resolved_tournament.event?tournament_outcome==TournamentRoundOutcome::won:race.session().player_won();
             const unsigned prize=event_won?event_prize:0;
             auto values=post_race_report(race.session(),result_stats.values(race.session(),labels[0]),labels,prize,previous_style,visual_reputation);
             if(resolved_tournament.event)bind_post_race_tournament(values,race.session(),resolved_tournament,
@@ -1917,6 +1932,9 @@ RaceReturn run(const std::string& root, bool replay_mode, bool panel_mode, bool 
             // Native 49ED00 queues style, magazine tasks, then victory and
             // the authored event rewards. Cover notifications live in this queue.
             for(const auto& message:career_rewards.magazine_tasks)rewards.emplace_back(message,"Style Reward");
+            if(resolved_tournament.event&&tournament_outcome!=TournamentRoundOutcome::won)values["ConfirmQuitTournament"]="1";
+            if(career_catalog&&tournament_outcome==TournamentRoundOutcome::lost)
+                rewards.emplace_back(career_catalog->event_loss_message(),"Race Victory Reward");
             if(prize)rewards.emplace_back(values.at("RewardBlurbString"),"Race Victory Reward");
             if(event_won&&event_media)for(const auto& message:event_media->unlock_messages)
                 rewards.emplace_back(message,"Race Victory Reward");
@@ -1931,7 +1949,7 @@ RaceReturn run(const std::string& root, bool replay_mode, bool panel_mode, bool 
             // The introductory victory takes its separate movie path above.
             PostRaceMenu menu(true,event_number!=0 && race.session().style().total()!=0,
                 unsigned(rewards.size()),unsigned(statistic_actors.size()),human_statistic);
-            if(resolved_tournament.event)menu.tournament(resolved_tournament.round<supported_tournament_row(event_number)->count);
+            if(resolved_tournament.event)menu.tournament(tournament_outcome==TournamentRoundOutcome::next_race,configuration_places[0]==1);
             menu.animate();
             const auto post_sound=[&](audio::FrontendSound cue) {
                 if(frontend_audio)frontend_music->sound(cue);
@@ -2081,9 +2099,9 @@ RaceReturn run(const std::string& root, bool replay_mode, bool panel_mode, bool 
         const char* render_names[]={"cull","list","car","track","combine","road","visuals"};
         for(std::size_t i=0;i<spike_trace->count;++i)for(unsigned c=0;c<3;++c) {
             const auto& r=spike_trace->events[i].rows[c];if(!r.frame)continue;
-            std::printf("SPIKE_FRAME event=%zu context=%u frame=%llu tick=%llu x=%.3f y=%.3f z=%.3f node=%d fraction=%.6f lap=%d steps=%u debt=%llu draws=%u awake=%u vertices=%u gpu_ms=%.6f",
+            std::printf("SPIKE_FRAME event=%zu context=%u frame=%llu tick=%llu x=%.3f y=%.3f z=%.3f node=%d fraction=%.6f lap=%d steps=%u debt=%llu draws=%u awake=%u vertices=%u gpu_ms=%.6f stage=%u",
                 i,c,(unsigned long long)r.frame,(unsigned long long)r.tick,r.x,r.y,r.z,r.node,r.fraction,r.lap,r.steps,
-                (unsigned long long)r.debt,r.draws,r.awake,r.vertices,r.gpu_ms);
+                (unsigned long long)r.debt,r.draws,r.awake,r.vertices,r.gpu_ms,r.stage);
             for(unsigned k=0;k<r.times.size();++k)std::printf(" %s_ms=%.6f",time_names[k],r.times[k]);
             for(unsigned k=0;k<r.simulation.size();++k)std::printf(" sim_%s_ms=%.6f",sim_names[k],r.simulation[k]);
             for(unsigned k=0;k<r.render.size();++k)std::printf(" render_%s_ms=%.6f",render_names[k],r.render[k]);
@@ -2182,6 +2200,7 @@ RaceReturn run(const std::string& root, bool replay_mode, bool panel_mode, bool 
     if(career_report&&(failure.empty()||post_race_result_ready(player_result))) {
         career_report->started=true;
         career_report->won=!pause_exit&&post_race_result_ready(player_result)&&race.session().player_won();
+        career_report->finished_normally=player_result.status==RacerStatus::normal_completion;
         career_report->totalled=player_result.status==RacerStatus::totalled;
         career_report->metres=result_stats.player_metres();
         if(!pause_exit&&post_race_result_ready(player_result))
@@ -2214,7 +2233,7 @@ int main(int argc, char** argv) {
     std::string socket_error;
     const int link=__nxlink_host.s_addr&&nxlink_socket.open(0,socket_error)?nxlinkStdio():-1;
     std::printf("NFSU_BUILD tag=%s nxlink=%u\n",NFSU_RACE_BUILD_TAG,unsigned(link>=0));std::fflush(stdout);
-    padConfigureInput(1,HidNpadStyleSet_NpadStandard); PadState pad; padInitializeDefault(&pad);
+    padConfigureInput(1,kRacePadStyles); PadState pad; padInitializeDefault(&pad);
     {
         Screen screen; if (!screen.open()) return 1;
         StartupJournal startup_journal;StartupJournal* active_trace=nullptr;
@@ -2369,8 +2388,7 @@ int main(int argc, char** argv) {
             }
             // Ordinary live/menu driving uses the recovered steering path.
             // Explicit replay keeps the historical baseline simulation pins.
-            if (!steering_seen) steering = replay ? RaceSteering::baseline :
-                                                   RaceSteering::recovered_predicate1;
+            if (!steering_seen) steering = replay ? RaceSteering::baseline : live_race_steering(false);
             if (!replay) {
                 if (!glows_seen) glows=true;
                 if (!wet_road_seen) wet_road_reflections=true;
@@ -2532,6 +2550,7 @@ int main(int argc, char** argv) {
                 auto presentation=read_presentation_options(wet_road_reflections);
                 if(wet_road_seen)presentation.road_reflections=wet_road_reflections;
                 bool options_open=false;
+                bool controller_test=false;
                 unsigned option_row=0;
                 std::string option_notice;
                 std::uint32_t career_hints=0;
@@ -3108,7 +3127,7 @@ int main(int argc, char** argv) {
                                                                 quick_race_mode_name(launch.mode),profile.car.c_str(),course.track,course.direction,
                                                                 launch.traffic,practice?0U:launch.opponents,quick_race_laps(launch),launch.difficulty);
                                                             std::fflush(stdout);
-                                                            if(!practice)load_post_race();
+                                                            load_post_race(); // Free Run also uses this package for its pause menu.
                                                             RaceReturn result;
                                                             do { music.stop();result=run(root,false,false,profile_frame,particles_enabled,sky,false,glows,true,presentation,texture_filter,scene_height,
                                                                 gpu_boost,hud,false,fps_overlay,&setup.performance,handling_telemetry,steering,chosen,screen,pad,practice,&dress,course.event,
@@ -3203,14 +3222,15 @@ int main(int argc, char** argv) {
                                                         owned_dress.bind=[](StockFrame& frame,const StockFrameInputs& inputs,const StockSceneRequest& request,std::string& error,void*) {
                                                             return bind_frontend_runtime_skin(frame,request,error)&&bind_frontend_sponsors(inputs,request.installed_parts,frame,error);
                                                         };
+                                                        TournamentTrafficRoster tournament_traffic;
                                                         bool next_round=false;
                                                         do {
                                                             unsigned completed=0;int style_earned=0;RaceReturn outcome;
                                                             std::array<unsigned,4> places{};
                                                             std::exception_ptr terminal_failure;
                                                             const auto round=profile.tournament.event?profile.tournament.round:0;
+                                                            CareerRaceReport career_report;
                                                             do {
-                                                                CareerRaceReport career_report;
                                                                 music.stop();career_music=false;
                                                                 try {outcome=run(root,false,false,profile_frame,particles_enabled,sky,
                                                                     false,glows,true,presentation,texture_filter,scene_height,
@@ -3218,7 +3238,8 @@ int main(int argc, char** argv) {
                                                                     owned,screen,pad,false,&owned_dress,profile.selected_event,&art,profile.difficulty,&completed,
                                                                     career.media(profile.selected_event)->reward[profile.difficulty],profile.style_points,&style_earned,
                                                                     career.media(profile.selected_event),owned_setup.reputation,&career,profile.style_high_water,
-                                                                    round,&places,profile.tournament.event?&profile.tournament:nullptr,false,profile.name,&career_report,nullptr,nullptr,false,&profile,&music);
+                                                                    round,&places,profile.tournament.event?&profile.tournament:nullptr,false,profile.name,&career_report,nullptr,nullptr,false,&profile,&music,
+                                                                    profile.tournament.event?&tournament_traffic:nullptr);
                                                                     career_music=music.playing();
                                                                 }catch(...) {
                                                                     // A renderer/finish-continuation failure does not
@@ -3236,7 +3257,7 @@ int main(int argc, char** argv) {
                                                                 next.tournament={};next.tournament.event=profile.selected_event;++next.restarts;
                                                                 store(next);next_round=true;continue;
                                                             }
-                                                            require(apply_career_race_result(career,next,completed,places,style_earned,frontend_error),frontend_error);
+                                                            require(apply_career_race_result(career,next,completed,places,style_earned,frontend_error,career_report.finished_normally),frontend_error);
                                                             next_round=completed&&next.tournament.event&&next.page==CareerPage::briefing;
                                                             store(next);
                                                             if(terminal_failure)std::rethrow_exception(terminal_failure);
@@ -3341,7 +3362,7 @@ int main(int argc, char** argv) {
                     if(appletGetFocusState()!=AppletFocusState_InFocus) {frontend_clock.resume();frontend_presentation_stats.reset();continue;}
                     const auto poll_begin=armGetSystemTick();
                     padUpdate(&pad); const auto down=padGetButtonsDown(&pad);
-                    garage_fps_chord();
+                    if(!controller_test)garage_fps_chord();
                     const auto stick=padGetStickPos(&pad,0);
                     const bool up=stick.y>16000, below=stick.y<-16000;
                     FrontendInput input;
@@ -3365,10 +3386,18 @@ int main(int argc, char** argv) {
                         }else if(left!=right&&statistics.move(left?-1:1)) {
                             music.sound(left?audio::FrontendSound::left:audio::FrontendSound::right);
                         }
+                    }else if(controller_test) {
+                        if(down&HidNpadButton_Plus) {
+                            controller_test=false;
+                            music.sound(audio::FrontendSound::back);
+                        }
                     }else if(handling_options) {
                         if(input.back) {
                             options_open=false;
                             music.sound(audio::FrontendSound::back);
+                        }else if(input.profiles) {
+                            controller_test=true;
+                            music.sound(audio::FrontendSound::select);
                         }else if(input.up!=input.down) {
                             option_row=(option_row+(input.up?5U:1U))%6U;
                             music.sound(input.up?audio::FrontendSound::up:audio::FrontendSound::down);
@@ -3462,7 +3491,8 @@ int main(int argc, char** argv) {
                     const auto scene_done=armGetSystemTick();
                     art.advance(static_cast<float>(elapsed_ns/1000000000.0));
                     trace("frame.ui.before");
-                    if(options_open) {
+                    if(controller_test)art.record_controller_test(width,height,controller_test_rows(pad),frontend_ui);
+                    else if(options_open) {
                         auto shown=presentation;
                         if(shown.race_height==1080&&appletGetOperationMode()!=AppletOperationMode_Console)shown.race_height=0;
                         art.record_options(width,height,shown,option_row,option_notice,frontend_ui);

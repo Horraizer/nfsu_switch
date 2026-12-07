@@ -77,7 +77,7 @@ bool LanRaceWorld::load_course(const std::filesystem::path& root,unsigned event,
         if(!load_race_camera_table(global,assets,cameras_[actor],error))return false;
     }
     host_hull_=std::move(hulls[0]);
-    auto world=std::make_unique<RaceSession>(course_,specs[0],RaceSteering::recovered_predicate1,host_hull_);
+    auto world=std::make_unique<RaceSession>(course_,specs[0],live_race_steering(drift),host_hull_);
     world->set_player_name("PLAYER 1");
     if(!world->set_camera_table(cameras_[0],error)||(drag&&!world->set_drag(true,error,1.5F)))return false;
     RaceRivalSetup guest;guest.spec=specs[1];guest.hull=std::move(hulls[1]);guest.name="PLAYER 2";guest.car_type=models_[1];int marker=-1;
@@ -104,9 +104,15 @@ bool LanRaceWorld::load_course(const std::filesystem::path& root,unsigned event,
             }
         }
         drag_=std::move(local);
+    }else{
+        auto local=std::make_unique<LocalRoads>();
+        local->direction=race.slot.direction;
+        if(local->roads.load(root/"Tracks"/course_.name,local->direction)&&
+           local->drivers[0].start(specs[0],host_hull_)&&
+           local->drivers[1].start(specs[1],world->rival_setup_[0].hull))roads_=std::move(local);
     }
     auto* world_random=drag_?drag_->planners[0].world_random():nullptr;
-    if(split&&!world->set_traffic(root,traffic,error,std::max(1U,traffic_density),world_random))return false;
+    if(split&&!world->set_traffic(root,traffic,error,std::max(1U,traffic_density),world_random,race.slot.track))return false;
     if(drag_)world->rivals_[0]->world_random_=world_random;
     if(!world->start(error,&course_.start))return false;
     if(!traffic.empty()) {
@@ -121,7 +127,14 @@ bool LanRaceWorld::advance(const std::array<GamepadFrame,2>& pads,std::string& e
                            RaceSimulationProfile* profile,TimingService* timer){
     if(profile&&!timer){error="split timing service unavailable";return false;}
     if(!session_){error="LAN world is not loaded";return false;}
-    if(!drag_)return session_->advance_humans(pads,error,nullptr,profile,timer);
+    if(!drag_) {
+        for(unsigned i=0;i<2;++i) {
+            auto& player=i?session_->rival(0):*session_;
+            if(roads_&&!roads_->drivers[i].update(roads_->roads,roads_->direction,player))
+                player.set_human_reset_source({});
+        }
+        return session_->advance_humans(pads,error,nullptr,profile,timer);
+    }
     const auto begin=profile?timer->now_us():0;
     std::array<RaceRivalPlans,2> plans;
     for(unsigned i=0;i<2;++i) {
@@ -134,12 +147,11 @@ bool LanRaceWorld::advance(const std::array<GamepadFrame,2>& pads,std::string& e
         auto input=pads[i];
         input.time_us=session_->timing().step*1000000/60;
         input.sample_clock_available=false;
-        drag_->controls[i].update(input);
-        const auto& frame=drag_->controls[i].frame_state();
-        const auto steer=frame.steer_from_button?frame.steer_digital:frame.steer_analog;
-        if(!drag_->planners[i].plan(driver,plans[i],steer<0?-1:steer>0?1:0,session_.get())) {
+        const auto lane=drag_->controls[i].update_drag_lane(input);
+        if(!drag_->planners[i].plan(driver,plans[i],lane,session_.get())) {
             error="split-screen drag lane planner refused for player "+std::to_string(i+1);return false;
         }
+        driver.set_human_reset_source(drag_->planners[i].human_reset_source());
         plans[i].gearbox_world_random=drag_->planners[0].world_random();
     }
     const double planner=profile?(timer->now_us()-begin)/1000.0:0;

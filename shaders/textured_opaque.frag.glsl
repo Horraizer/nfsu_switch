@@ -198,7 +198,8 @@ void main()
             vec2 local = (uv * atlasSize - vec2(513.0, 1.0)) / 256.0;
             uv = (vec2(513.0, 1.0) + fract(local) * 256.0) / atlasSize;
         }
-        outColor = texture(baseTexture, uv) * inColor;
+        vec4 shaded = texture(baseTexture, uv) * inColor;
+        outColor = inWorld.z > 0.5 ? min(shaded * 2.0, vec4(1.0)) : shaded;
         return;
     }
     // Original world.efx reflection-source material, with BGRA declaration.

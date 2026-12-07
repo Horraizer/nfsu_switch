@@ -149,7 +149,7 @@ Both live applications enable the camera for ordinary single-player driving.
 The live applications select kCrashCameraDefaultIntensity. The original
 4AA200 initializer and4B47A0 publication now independently verify that
 default in camera_presentation_native.py; its fixture owns the value. Recorded legacy diagnostic sessions default
-to camera-off and retain their prior fixture identities. Drift and drag do
+to camera-off and retain their prior fixture identities. Drift does
 not currently enable this road-shot adapter. Other original cinematic modes,
 split-screen ownership and view-blocking tables are outside the live modes
 currently exposed by this port.

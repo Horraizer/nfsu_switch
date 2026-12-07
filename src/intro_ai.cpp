@@ -17,10 +17,8 @@
 namespace nfsu {
 using AiStopCheck=RaceRivalNitrousPlan::StopCheck;
 static_assert(kAiPathWorldActors>=4+kRaceTrafficCapacity,"AI snapshot covers the complete traffic pool");
-class IntroAiPlanner::State {
-    RacingLineTrack lines;
-    std::vector<AiRoadEvent> events;
-    std::array<bool,128> reverse{};
+class IntroAiPlanner::State : public RaceControllerRoads {
+    HumanRoadPlacement human_placement_;
     std::array<AiRoadContext,4> contexts{};
     std::array<AiRoadPolicy,4> policies{};
     std::array<AiRivalActionController,3> actions_{};
@@ -42,6 +40,8 @@ class IntroAiPlanner::State {
     std::array<AiPlannedPath,4> published{};
     AiPlannedPath human_drag_path_{};
     AiRoadHorizons human_drag_horizons_{};
+    bool human_finish_controller_=false;
+    bool human_drag_controller_=false;
     std::array<AiDriverPoint,4> bounds_min{},bounds_max{};
     std::uint32_t rng=0x60000000U;
     unsigned frames=0,rival_count_=0;
@@ -51,6 +51,20 @@ class IntroAiPlanner::State {
         WorldObstacleBinding binding;WorldObstacleStatus status;unsigned reads=0;
     };
     std::array<RailQuery,4> rail_{};
+    void update_human_controller(const RaceSession& race) {
+        const bool finish=race.has_finish_driver()&&race.timing().outcome==RaceOutcome::finished;
+        // 42FD57 tests the signed forward speed before 42D892/42E190
+        // installs the human drag controller. On the grid the ordinary
+        // controller still owns the car. Its road/path cannot seed the
+        // new drag Driver. 435315 also replaces the controller on finish.
+        const bool drag=drag_&&!finish&&(human_drag_controller_||
+            (!race_car_held(race.timing())&&race.car().owner_speeds.forward>1.F));
+        if(finish==human_finish_controller_&&drag==human_drag_controller_)return;
+        human_drag_controller_=drag;
+        contexts[3]={};contexts[3].category=int(human_grade_);
+        policies[3]={};published[3]={};human_drag_path_={};lanes[3]={};rail_[3]={};
+        human_finish_controller_=finish;
+    }
     static bool rail_read(void* opaque,WorldObstacleStatus& out) {
         auto& q=*static_cast<RailQuery*>(opaque);const auto& actor=*q.driver;
         if(!q.world->world_obstacle_status(q.binding,actor.car(),actor.progress().coordinate.distance,out))return false;
@@ -243,6 +257,9 @@ class IntroAiPlanner::State {
         self.no_road_stop_[i]=false;self.road_placement_published_[i]=true;
     }
 public:
+    VehicleRoadResetSource human_reset_source() {
+        return human_placement_.bind(lines,contexts[3],direction_,drag_);
+    }
     bool rail_snapshot(unsigned i,IntroRailSnapshot& out)const {
         if(i>=rival_count_)return false;
         out={rail_[i].binding,rail_[i].status,actions_[i].current().kind,rail_[i].reads};return true;
@@ -280,24 +297,7 @@ public:
             }
             if(!found)return false;
         }
-        std::vector<unsigned char> image;
-        const auto track=load_race_route_track(root/"Tracks"/track_bundle_file_name(static_cast<std::int16_t>(track_number)),image);
-        if(!track.ok()||!parse_racing_line_image(image.data(),image.size(),{},lines))return false;
-        bool found=false;
-        for(std::size_t pos=0;pos+8<=image.size();) {
-            const auto id=u32(image.data()+pos),size=u32(image.data()+pos+4);pos+=8;
-            if(size>image.size()-pos)return false;
-            if(id==0x34122U){if(found||!ai_road_events(image.data()+pos,size,events))return false;found=true;}
-            pos+=size;
-        }
-        if(!found)return false;
-        std::string projection_error;
-        if(!ai_road_initialize(track,lines,events,projection_error)) {
-            std::cerr<<projection_error<<'\n';return false;
-        }
-        if(!ai_road_orient(lines,direction_))return false;
-        // Keep file-order events and matching file-order point references.
-        for(const auto& r:lines.routes)reverse[unsigned(r.index)]=r.reverse;
+        if(!RaceControllerRoads::load(root/"Tracks"/track_bundle_file_name(static_cast<std::int16_t>(track_number)),direction_))return false;
         for(unsigned i=0;i<4;++i) {
             if(i<3&&!hulls[i])continue;
             if(i<3){if(i!=rival_count_)return false;++rival_count_;}
@@ -328,8 +328,16 @@ public:
         out=contexts[3].road;
         return true;
     }
+    const AiRoadContext* human_road_context()const noexcept {
+        return !drag_&&!human_finish_controller_?&contexts[3]:nullptr;
+    }
+    DragLaneEvents held_lane_input(int held)const {
+        // The scalar diagnostic API supplies a held state, without device edges.
+        if(!held&&lanes[3].mode==2)return {};
+        return drag_lane_command(held);
+    }
     bool drag_human_snapshot(IntroDragSnapshot& out)const {
-        if(!drag_||!contexts[3].selected)return false;
+        if(!human_drag_controller_||!contexts[3].selected)return false;
         out.lane=lanes[3];out.road=contexts[3];out.horizons=human_drag_horizons_;
         out.action=human_drag_path_;return true;
     }
@@ -375,6 +383,7 @@ public:
         return true;
     }
     bool sample_human_history(const RaceSession& race,float dt) {
+        update_human_controller(race);
         bool found=false;float authored_speed=0;bool enabled=false;
         const int decrement=static_cast<int>(dt*4000.F+.5F);
         if(human_history_.timer<decrement) {
@@ -394,7 +403,18 @@ public:
         const auto speed=race.car().owner_speeds.magnitude;
         return ai_catchup_history_step(dt,speed,authored_speed,enabled,found,human_history_);
     }
-    bool plan(const RaceSession& race,RaceRivalPlans& batch,int held_lane,const RaceSession* obstacle_world,
+    bool human_road_inputs(const RaceSession& race,AiRoadContextInput& input,AiRoadPolicyInput& policy)const {
+        return race_human_road_inputs(race,direction_,int(human_grade_),
+            .5F*(bounds_max[3][1]-bounds_min[3][1]),input,policy);
+    }
+    bool prepare_held_grid(const RaceSession& race) {
+        if(!prepare_frame(race))return false;
+        AiRoadContextInput input;AiRoadPolicyInput policy;
+        AiRoadContextResult result;
+        return human_road_inputs(race,input,policy)&&
+            ai_road_update_context(lines,events,reverse,input,policy,policies[3],rng,contexts[3],result);
+    }
+    bool plan(const RaceSession& race,RaceRivalPlans& batch,const DragLaneEvents& lane_events,const RaceSession* obstacle_world,
               IntroAiWorldObserver observer,RaceSession* physical_world=nullptr) {
         const bool solo_finish=race.has_finish_driver()&&race.timing().outcome==RaceOutcome::finished;
         const auto opponents=race.human_rival()&&drag_?0U:race.rival_count();
@@ -408,6 +428,8 @@ public:
         std::array<bool,4> road_resets{};
         std::array<bool,4> road_ready{};
         const auto& timing=race.timing();
+        update_human_controller(race);
+        const bool human_drag=human_drag_controller_;
         route_length_=race.course().route.spline.path_length;
         //A cold463F20 mover may republish Driver+10 after the controllers.
         //Read that live buffer before building this frame's neighbor cache.
@@ -460,6 +482,23 @@ public:
             const int id=actor==3?1:race.rival_actor_id(actor);
             return ai_recovery_race_hold(tick,start,id,int(track_number_),drag_);
         };
+        const auto collect_neighbors=[&](unsigned i,float horizon,const AiNeighborActor* registry,
+                                         std::size_t count,AiNeighborhood& neighbors) {
+            const auto& a=world.actors[i];
+            AiNeighborInput ni;
+            ni.self_id=a.id;ni.position=a.position;ni.velocity=a.velocity;ni.forward=a.forward;
+            ni.acceleration=a.acceleration;ni.heading=a.heading;ni.progress=actors[i].progress;
+            ni.horizon=horizon;ni.track_length=race.course().route.spline.path_length;
+            ni.category=contexts[i].category;ni.ride_category=int(i==3?human_grade_:rival_grades_[i]);
+            ni.circuit=!race.course().route.point_to_point;
+            return ai_neighbors(contexts[i].chain,ni,registry,count,neighbors);
+        };
+        const auto set_path_origin=[](AiActionPathInput& path,int category,const AiNeighborEntry& self) {
+            // 45C370 reads the owner's nearest cell; 57A8E0 reads that entry's lane offset.
+            path.selected=self.cell;
+            path.extension.clearance=self.half_extent[0];
+            path.initial_offset=category<0?0.F:category<5?self.lateral:self.lane_lateral[unsigned(category-11)];
+        };
         const auto prepare_context=[&](unsigned i) {
             auto& a=world.actors[i];auto& n=actors[i];
             const bool initial_rival=i<rival_count_&&!actions_[i].current().handle;
@@ -467,19 +506,25 @@ public:
             AiRoadContextInput input;input.track_number=int(track_number_);input.selection.position=a.position;input.selection.progress=raw_progress;
             // Geometry and enabled lanes are already direction-oriented.
             input.selection.direction=0;
+            input.selection.role=i==3?1:2; // 44ADC0 selects the actor registration mask.
+            // 44D05E calls 462A60. Drag keeps a valid longitudinal chain
+            // while the car is still crossing to its newly requested lane.
+            input.allow_wide=drag_;
             input.selection.require_enabled_lane=i<rival_count_?
-                actions_[i].road_requires_lane(drag_):drag_;
+                actions_[i].road_requires_lane(drag_):human_drag;
             input.selection.maximum_distance=999999;input.selection.allow_outside_width=true;
             input.body_width=a.bound_max[1]-a.bound_min[1];input.back_margin=24;
-            input.controller_kind=i==3?(drag_?2:1):3;
+            input.controller_kind=i==3?(human_finish_controller_?3:human_drag?2:1):3;
             //5A5730 compact slot0 uses RideInfo424, independently of the
             //selected11..16 lane. The six other slots carry lane bounds.
             input.ride_category=int(i==3?human_grade_:rival_grades_[i]);
             if(i<rival_count_)input.category_probe=initial_rival?
                 (drag_?AiRoadCategoryProbe::nearest_lane:AiRoadCategoryProbe::ride):
                 actions_[i].road_category_probe(drag_);
+            else if(human_drag)input.category_probe=AiRoadCategoryProbe::nearest_lane;
+            else if(i==3&&human_finish_controller_)input.category_probe=AiRoadCategoryProbe::ride;
             input.initial_horizon=input.retained_horizon=60;
-            if(i<3||(drag_&&i==3)) {
+            if(i<3||human_drag||human_finish_controller_) {
                 AiRoadHorizons horizons;
                 if(!ai_road_horizons(a.absolute_speed,2.F,3.F,horizons))return false;
                 input.initial_horizon=horizons.initial;input.retained_horizon=horizons.retained;
@@ -490,14 +535,16 @@ public:
             // bypasses the sentinel's ordinary opening hold in drag.
             policy.decision_start=road_decision_start_;
             policy.race_time_hold=road_time_held(i);
-            policy.race_seconds=seconds;
+            // 462932 reads RaceStatus+14 before the next controller tick.
+            policy.race_seconds=float(timing.race_ticks)*.00025F;
             policy.probabilities={0,0,1};
             policy.obstacle_context=&rail_[i];policy.obstacle_decision=rail_decide;
             if(retail_speed_&&i<3)policy.probabilities=speed_config[i].road_probabilities;
             AiRoadContextResult result;
+            if(input.controller_kind==1&&!human_road_inputs(race,input,policy))return false;
             //458CC0 before new context decisions; current retail6B753C=10.
             // Without expiry the eighth consumed junction exhausts the cache.
-            if(!ai_road_expire(events,raw_progress,race.course().route.spline.path_length,!race.course().route.point_to_point,!direction_,10,policies[i]))return false;
+            if(input.controller_kind!=1&&!ai_road_expire(events,raw_progress,race.course().route.spline.path_length,!race.course().route.point_to_point,!direction_,10,policies[i]))return false;
             if(initial_rival) {
                 const auto start_road=race.rival_start_road(i);
                 if(start_road>=0) {
@@ -517,7 +564,7 @@ public:
             }
             bool human_drag_rebuild=!frames;
             bool human_bootstrap=false;
-            if(drag_&&i==3) {
+            if(human_drag&&i==3) {
                 auto& context=contexts[i];
                 // The retail controller is initialized before accepting input.
                 // This adapter creates its first road lazily on the first plan.
@@ -533,10 +580,11 @@ public:
                 //4605E0/45D800 select on the RETAINED road, then45D908 calls
                 //462430/44CF30. Do not reapply manual selection after common
                 //admission: that would undo its unavailable-lane escape.
+                bool input_rebuild=false;
                 if(!drag_lane_step(lines,context.road,a.position,context.chain,
-                    context.flags.enabled,held_lane,race.travelled_distance(),lanes[i],
-                    {int(track_number_),direction_,raw_progress,2}))return false;
-                human_drag_rebuild=human_drag_rebuild||prior_lane.mode!=lanes[i].mode||
+                    context.flags.enabled,lane_events,race.travelled_distance(),lanes[i],
+                    {int(track_number_),direction_,n.progress,2},&input_rebuild))return false;
+                human_drag_rebuild=human_drag_rebuild||input_rebuild||prior_lane.mode!=lanes[i].mode||
                     context.category!=lanes[i].category;
                 context.category=lanes[i].category;
             }
@@ -551,7 +599,7 @@ public:
             // 44BAF0 saves/restores the descriptor across road reselection.
             // Only successful adjacent-lane admission at 44D337 clears it.
             road_resets[i]=human_bootstrap||result.reset_maneuver;
-            if(drag_&&i==3) {
+            if(human_drag&&i==3) {
                 human_drag_rebuild=human_drag_rebuild||lanes[i].category!=contexts[i].category;
                 lanes[i].category=contexts[i].category;
             }
@@ -567,28 +615,33 @@ public:
             //45C59F reads actor24 (drag controller2), NOT physics selector28
             //(selector1). Conflating them selects zero lateral progress below
             //60mph instead of the original drag5..1 per-sample curve.
-            p.policy.physics_selector=i==3?(drag_?2:1):3;
+            p.policy.physics_selector=input.controller_kind;
             p.extension.category=contexts[i].category;p.extension.actor_position=a.position;p.extension.actor_velocity=a.velocity;
             p.extension.actor_forward=a.forward;p.extension.absolute_speed=a.absolute_speed;
-            p.extension.clearance=input.body_width*.5F;p.extension.margin=1;
+            p.extension.clearance=(a.bound_max[1]-a.bound_min[1])*.5F;p.extension.margin=1;
             p.tick=world.tick;p.retain_parameters=world.retain_parameters;
             p.previous.path=published[i];
             p.rebuild=i==3||ai_strategy_rebuild_path(drag_?AiStrategyKind::drag:AiStrategyKind::ordinary,
                 result.reselected||!published[i].path.count);
             p.category_available=contexts[i].selected&&ai_road_category_available(lines,contexts[i].road,contexts[i].category);
             p.extension.raw_road_available=contexts[i].selected;
-            if(drag_&&i==3) {
-                p.rebuild=human_drag_rebuild||!human_drag_path_.path.count;
-                p.previous.path=human_drag_path_;
+            if(human_drag&&i==3) {
+                // 45AF0F retains Driver+10, after 45FAF0 resampled it in place.
+                p.rebuild=human_drag_rebuild||!published[i].path.count;
+                if(road_ready[i]) {
+                    AiNeighborhood owner;
+                    if(!collect_neighbors(i,human_drag_horizons_.retained,&n,1,owner)||owner.self_index<0)return false;
+                    set_path_origin(p,contexts[i].category,owner.entries[unsigned(owner.self_index)]);
+                }
             }
             // 424F60 starts with an empty rival Driver path. The first
             // publication belongs to44C56E, after strategy selection/update.
             if(i==3&&road_ready[i]) {
                 AiManeuverResult seed;
                 if(!ai_action_plan_path({},p,seed))return false;
-                if(drag_&&i==3) {
-                    //45FAF0 copies the controller path before459980 resamples
-                    //the driver's copy. Never feed that copy back into retention.
+                if(human_drag&&i==3) {
+                    // Keep the raw action for the observer; steering and next-frame
+                    // retention use the published Driver path.
                     human_drag_path_=seed.path;
                     if(!ai_path_publish(seed.path))return false;
                 }
@@ -639,22 +692,13 @@ public:
             //7006EC is the maneuver horizon2, not projection6B7538=.75.
             in.choice.horizon=2.F;in.side_score_scale=1.2000000476837158F;in.fallback_margin=1;
             in.fitness={a.position,a.velocity,a.signed_speed,a.absolute_speed,world.tick,{16,0,0},.4F,.5F,30,255};
-            AiNeighborInput ni;ni.self_id=a.id;ni.position=a.position;ni.velocity=a.velocity;ni.forward=a.forward;
-            ni.acceleration=a.acceleration;ni.heading=a.heading;ni.progress=actors[i].progress;
             AiRoadHorizons horizons;if(!ai_road_horizons(a.absolute_speed,2.F,3.F,horizons))return false;
-            ni.horizon=horizons.retained;ni.track_length=race.course().route.spline.path_length;ni.category=contexts[i].category;ni.ride_category=int(rival_grades_[i]);ni.circuit=!race.course().route.point_to_point;
             auto& neighbors=neighborhoods[i];
-            if(!ai_neighbors(contexts[i].chain,ni,actors.data(),world.count,neighbors))return false;
+            if(!collect_neighbors(i,horizons.retained,actors.data(),world.count,neighbors))return false;
             if(!contexts[i].chain.count)return neighbors.count==0&&neighbors.self_index==-1;
             if(neighbors.self_index<0)return false;
             const auto& self=neighbors.entries[unsigned(neighbors.self_index)];
-            //45C370/57A8E0 consume the owner's neighborhood sample. The
-            //first-ahead cell from5A6700 would skip an extra path point.
-            in.path.selected=self.cell;
-            // 45C640 reads the selected neighbor entry's lateral half-extent.
-            in.path.extension.clearance=self.half_extent[0];
-            in.path.initial_offset=contexts[i].category<0?0.F:contexts[i].category<5?self.lateral:
-                self.lane_lateral[unsigned(contexts[i].category-11)];
+            set_path_origin(in.path,contexts[i].category,self);
             for(unsigned j=0;j<neighbors.count;++j) {
                 const auto& n=neighbors.entries[j];if(n.id==a.id)continue;
                 const unsigned other=n.id-1;if(other>=world.count)return false;
@@ -846,8 +890,8 @@ public:
                 }
                 const float distance=race.rival(i).progress().coordinate.distance;
                 frame.lane_flags=&context.flags;
-                frame.lane_transition={int(track_number_),direction_,
-                    direction_?race.course().route.spline.path_length-distance:distance,3};
+                // 5A7790 reads Actor+814. 443C37 already reversed race distance.
+                frame.lane_transition={int(track_number_),direction_,distance,3};
                 frame.planner=&inputs[i];frame.world=&view;frame.neighbors=&neighborhoods[i];frame.road=&context.chain;
                 frame.contacts=stored.strategy_contacts.data();frame.contact_count=stored.strategy_contacts.size();
                 frame.recovery=&recover;
@@ -1088,11 +1132,12 @@ public:
             //420C8A: rival controllers precede the human controller. Do not
             //consume every actor's road RNG before the first rival action.
             if(!prepare_context(3))return false;
-            batch.human.path=published[3].path;batch.human.desired_speed=world.actors[3].absolute_speed;
+            batch.human.path=published[3].path;
+            batch.human.desired_speed=human_finish_controller_?0.F:world.actors[3].absolute_speed;
             batch.human.route_distance=race.travelled_distance();
             batch.human.driver_category=int(human_grade_);
             // 4284C5 calls the drag controller getter 44AC60 for its current lane.
-            batch.human_drag_lane=drag_?contexts[3].category:-1;
+            batch.human_drag_lane=human_drag?contexts[3].category:-1;
             ++frames;return true;
         }
     }
@@ -1106,13 +1151,22 @@ bool IntroAiPlanner::camera_road(const AiRoadContextInput& input,const AiRoadPol
                                  AiRoadContext& context)const {
     return state_&&state_->camera_road(input,policy,context);
 }
+VehicleRoadResetSource IntroAiPlanner::human_reset_source() {
+    return state_?state_->human_reset_source():VehicleRoadResetSource{};
+}
 bool IntroAiPlanner::human_road_cursor(AiRoadCursor& out)const noexcept {
     return state_&&state_->human_road_cursor(out);
+}
+const AiRoadContext* IntroAiPlanner::human_road_context()const noexcept {
+    return state_?state_->human_road_context():nullptr;
 }
 bool IntroAiPlanner::drag_human_snapshot(IntroDragSnapshot& out)const {return state_&&state_->drag_human_snapshot(out);}
 bool IntroAiPlanner::rail_snapshot(unsigned i,IntroRailSnapshot& out)const {return state_&&state_->rail_snapshot(i,out);}
 bool IntroAiPlanner::prepare_frame(const RaceSession& race) {
     return state_&&state_->prepare_frame(race);
+}
+bool IntroAiPlanner::prepare_held_grid(const RaceSession& race) {
+    return state_&&state_->prepare_held_grid(race);
 }
 bool IntroAiPlanner::sample_human_history(const RaceSession& race,float dt) {
     return state_&&state_->sample_human_history(race,dt);
@@ -1133,7 +1187,12 @@ bool IntroAiPlanner::plan(RaceSession& race,RaceRivalPlans& batch,int held_lane,
 }
 bool IntroAiPlanner::plan(RaceSession& race,RaceRivalPlans& batch,int held_lane,
                           const RaceSession* obstacle_world,IntroAiWorldObserver observer) {
-    if(!state_||!state_->plan(race,batch,held_lane,obstacle_world,observer,&race))return false;
+    if(!state_||held_lane < -1||held_lane>1)return false;
+    return plan(race,batch,state_->held_lane_input(held_lane),obstacle_world,observer);
+}
+bool IntroAiPlanner::plan(RaceSession& race,RaceRivalPlans& batch,const DragLaneEvents& lane_events,
+                          const RaceSession* obstacle_world,IntroAiWorldObserver observer) {
+    if(!state_||!state_->plan(race,batch,lane_events,obstacle_world,observer,&race))return false;
     evaluations=state_->evaluations;pairs=state_->pairs;
     side_choices=state_->side_choices;fallbacks=state_->fallbacks;
     minimum_speed=state_->minimum_speed;maximum_speed=state_->maximum_speed;
@@ -1141,7 +1200,8 @@ bool IntroAiPlanner::plan(RaceSession& race,RaceRivalPlans& batch,int held_lane,
 }
 bool IntroAiPlanner::inspect_plan(const RaceSession& race,RaceRivalPlans& batch,int held_lane,
                                   const RaceSession* obstacle_world,IntroAiWorldObserver observer) {
-    if(!state_||!state_->plan(race,batch,held_lane,obstacle_world,observer))return false;
+    if(!state_||held_lane < -1||held_lane>1||
+       !state_->plan(race,batch,state_->held_lane_input(held_lane),obstacle_world,observer))return false;
     evaluations=state_->evaluations;pairs=state_->pairs;
     side_choices=state_->side_choices;fallbacks=state_->fallbacks;
     minimum_speed=state_->minimum_speed;maximum_speed=state_->maximum_speed;

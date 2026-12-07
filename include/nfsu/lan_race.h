@@ -38,6 +38,12 @@ private:
         std::array<DriveControls,2> controls;
     };
     std::unique_ptr<LocalDrag> drag_;
+    struct LocalRoads {
+        RaceControllerRoads roads;
+        std::array<HumanRaceRoad,2> drivers;
+        int direction=0;
+    };
+    std::unique_ptr<LocalRoads> roads_;
     std::unique_ptr<RaceSession> session_;
 };
 // A materialized render-only view. It never integrates physics, solves a

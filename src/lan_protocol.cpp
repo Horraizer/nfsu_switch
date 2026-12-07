@@ -6,6 +6,9 @@
 
 namespace nfsu {
 namespace {
+// The guest never acknowledges snapshots in an input message. Older hosts
+// ignore this word and still receive the native buttons and sticks.
+constexpr std::uint32_t kInputPedalFlag = 0x80000000U;
 struct Writer {
     std::vector<std::uint8_t> b;
     void u8(unsigned v){b.push_back(static_cast<std::uint8_t>(v));}
@@ -26,6 +29,7 @@ struct Reader {
 };
 bool valid_input(const GamepadState& p){
     if(p.buttons&~kGamepadButtonMask)return false;
+    if(p.has_trigger_pressure)for(auto pressure:p.trigger_pressure)if(pressure>kAxisMax)return false;
     for(auto a:p.axes)if(a<kAxisMin||a>kAxisMax)return false;
     return true;
 }
@@ -135,7 +139,11 @@ bool lan_encode(const LanMessage& m,std::vector<std::uint8_t>& out,std::string& 
     Writer w;
     for(auto x:{'N','F','S','L'})w.u8(unsigned(x));
     w.u8(1);w.u8(unsigned(m.kind));
-    w.u32(m.session);w.u32(m.sequence);w.u32(m.ack);w.u32(m.config);
+    auto ack=m.ack;
+    if(m.kind==LanMessageKind::input && m.input.has_trigger_pressure) {
+        ack=kInputPedalFlag | m.input.trigger_pressure[0] | (std::uint32_t(m.input.trigger_pressure[1]) << 15);
+    }
+    w.u32(m.session);w.u32(m.sequence);w.u32(ack);w.u32(m.config);
     if(m.kind==LanMessageKind::hello){w.u8(m.guest_ready);if(m.guest_ready)write_ride(w,m.guest_ride);}
     if(m.kind==LanMessageKind::welcome){
         w.u8(m.race.course);w.u8(m.race.laps);w.u8(m.race.tier);w.u8(m.launch);
@@ -170,8 +178,17 @@ bool lan_decode(const std::uint8_t* bytes,std::size_t size,LanMessage& out,std::
         m.launch=launch!=0;
         for(auto& ride:m.race.rides)read_ride(r,ride);
     }
-    if(m.kind==LanMessageKind::input){auto c=r.u8();if(c>1)r.good=false;m.input.connected=c!=0;m.input.buttons=r.u32();
-    for(auto& a:m.input.axes)a=r.i32();}
+    if(m.kind==LanMessageKind::input){
+        const auto connected=r.u8();if(connected>1)r.good=false;
+        m.input.connected=connected!=0;m.input.buttons=r.u32();
+        for(auto& a:m.input.axes)a=r.i32();
+        if((m.ack & 0xc0000000U)==kInputPedalFlag) {
+            m.input.has_trigger_pressure=true;
+            m.input.trigger_pressure[0]=static_cast<std::uint16_t>(m.ack & 0x7fffU);
+            m.input.trigger_pressure[1]=static_cast<std::uint16_t>((m.ack >> 15) & 0x7fffU);
+            m.ack=0;
+        }
+    }
     if(m.kind==LanMessageKind::snapshot){auto& f=m.frame;f.step=r.u32();f.world_ticks=r.i32();f.race_ticks=r.i32();f.start_ticks=r.i32();f.countdown_start=r.i32();
         f.stage=static_cast<std::uint8_t>(r.u8());f.outcome=static_cast<std::uint8_t>(r.u8());f.countdown=static_cast<std::uint8_t>(r.u8());
         const auto go=r.u8(),finish=r.u8();if(go>1||finish>1)r.good=false;f.go=go!=0;f.finish_ready=finish!=0;

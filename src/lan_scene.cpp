@@ -77,9 +77,10 @@ bool LanScene::load_course(const std::filesystem::path& root,unsigned event,unsi
     if(!prepare_car_neon(inputs,other,shadow,*neon,error))return false;
     auto base=other.scene.instances;
     auto glows=split?collect_car_glow_anchors(other):CarGlowAnchors{};
-    if(split&&!scene_.set_local_second_car(cars[remote],other,error))return false;
+    const auto exhaust=split?collect_car_exhaust_anchors(other):CarExhaustAnchors{};
+    if(split&&!scene_.set_local_second_car(cars[remote],error))return false;
     if(!scene_.add_rival(std::move(other.scene),std::move(base),other.skin_binding.source,std::move(shadow),error,
-        false,std::move(glows),nullptr,std::move(neon)))return false;
+        false,std::move(glows),nullptr,std::move(neon),exhaust))return false;
     for(auto& actor:traffic) {
         if(!scene_.add_rival(std::move(actor.frame->scene),std::move(actor.base_instances),kNoHandle,
             std::move(actor.shadow),error,true,actor.glow_anchors,&actor.hull))return false;

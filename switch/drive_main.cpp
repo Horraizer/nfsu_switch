@@ -21,6 +21,7 @@
 #include "nfsu/stock_view.h"
 
 #include <switch.h>
+#include "analog_pedals.h"
 
 #include <arpa/inet.h>
 #include <unistd.h>
@@ -47,11 +48,13 @@ static_assert(JOYSTICK_MAX == nfsu::kAxisMax, "stick range");
 // One controller frame from player 1 and the handheld controls, which
 // padInitializeDefault reads as one. Held buttons only: the controls compute
 // their own presses.
-nfsu::GamepadFrame sample(const PadState& pad, std::uint64_t tick) {
+nfsu::GamepadFrame sample(const PadState& pad, std::uint64_t tick, bool neutral) {
     nfsu::GamepadFrame input;
     input.time_us = armTicksToNs(tick) / 1000U;
     nfsu::GamepadState& state = input.pads[0];
     state.connected = padIsConnected(&pad);
+    const auto source=sample_race_pedals(state,pad,PedalMode::solo);
+    apply_xbox_pedals(state,source,neutral);
     state.buttons = nfsu::gamepad_buttons_from_npad(padGetButtons(&pad));
     const HidAnalogStickState left = padGetStickPos(&pad, 0);
     const HidAnalogStickState right = padGetStickPos(&pad, 1);
@@ -73,7 +76,7 @@ int main()
 {
     consoleInit(nullptr);
 
-    padConfigureInput(1, HidNpadStyleSet_NpadStandard);
+    padConfigureInput(1, kRacePadStyles);
     PadState pad;
     padInitializeDefault(&pad);
 
@@ -135,7 +138,7 @@ int main()
             break;
         }
         if (running) {
-            if (!session.advance(sample(pad, armGetSystemTick()), error)) {
+            if (!session.advance(sample(pad, armGetSystemTick(), session.state().gear==nfsu::kVehicleGearNeutral), error)) {
                 std::printf("\nthe session stopped: %s\n", error.c_str());
                 running = false;
             } else if (session.frame_state().reset) {

@@ -204,16 +204,21 @@ void exercise(const std::filesystem::path& root,unsigned event,unsigned round,bo
         need(world->load_local(root,event,round,mode,options,error),error);
         need(local->load_local(root,event,round,mode,options,world->models(),error,{},SplitEffects{false,true}),error);
         const auto local_type=world->session().is_drift()?3U:0U;
+        //The local world owns mutable prop visibility; the isolated solo
+        //world above deliberately has no props. Compare each live cache
+        //against its own uncached source,including original runtime flags.
+        const auto& local_track=local->track();
+        source_audit(root,event,round,local_track);
         for(const auto layout:{SplitLayout::stacked,SplitLayout::side_by_side}) {
             // Reverse submission order catches a view sharing stale selection.
             for(unsigned player:{1U,0U,1U}) {
                 RaceGpuFrame frame;RaceHudFrame hud;
                 need(local->split_frame(world->session(),player,frame,hud,error,false,layout),error);
-                need(frame.commands.static_track_instance_count()>=scene->track().scene.instances.size(),"split source placement prefix missing");
+                need(frame.commands.static_track_instance_count()>=local_track.scene.instances.size(),"split source placement prefix missing");
                 const auto local_mask=native_mask(player+1,local_type,direction,0x2000);
-                const auto actual=inspect(frame,scene->track().scene,local_mask,
+                const auto actual=inspect(frame,local_track.scene,local_mask,
                     native_mask(4,local_type,direction,0x800),native_mask(10,local_type,direction,0x1000),retained);
-                const auto wanted=reference_selection(root,scene->track(),world->session(),frame,local_mask,true,player,layout);
+                const auto wanted=reference_selection(root,local_track,world->session(),frame,local_mask,true,player,layout);
                 need(actual==wanted,"split cached/uncached static instance+group selection differs");
             }
         }

@@ -1,12 +1,60 @@
 #include "nfsu/traffic_model.h"
+#include "nfsu/intro_grid.h"
+#include "nfsu/career.h"
 #include "nfsu/part_placement.h"
 #include "nfsu/arg_path.h"
 #include "traffic_model_native.inc"
 #include "launch_startup_random_native.inc"
+#include <algorithm>
 #include <fstream>
 #include <iostream>
 #include <vector>
 #include <stdexcept>
+namespace {
+void tournament_traffic(const std::filesystem::path& root) {
+    // The original PC keeps these same CarConfig slots through two changes
+    // of track and direction. The capture includes the first settings seed.
+    const std::vector<int> expected{23,31,28,27,21,24,24,21,27,21};
+    std::uint32_t global=4098296493U;
+    nfsu::TournamentTrafficRoster roster;
+    std::string error;
+    nfsu::CareerCatalog career;
+    if(!career.load(root,error))throw std::runtime_error(error);
+    nfsu::CareerProfile profile;
+    profile.name="test";profile.car="RSX";profile.difficulty=2;
+    profile.selected_event=69;profile.page=nfsu::CareerPage::map;
+    std::fill_n(profile.status.begin(),69,nfsu::kEventStatusWon);
+    if(!career.begin_event(profile,error))throw std::runtime_error(error);
+    const auto load=[&](unsigned round,nfsu::TournamentTrafficRoster& active) {
+        nfsu::IntroGrid grid;
+        if(!nfsu::load_race_grid(root,69,profile.car,profile.difficulty,grid,error,nullptr,nullptr,round,
+            nfsu::GridPlayerVisuals::load_with_scene,nullptr,std::nullopt,global,&active))throw std::runtime_error(error);
+        std::vector<int> actual;
+        for(const auto& actor:grid.traffic)actual.push_back(int(actor.assets.car_type));
+        if(active.event!=69||active.car_types!=actual||!grid.startup_random)
+            throw std::runtime_error("original tournament traffic slots on round "+std::to_string(round+1));
+        return *grid.startup_random;
+    };
+    for(unsigned round=0;round<3;++round) {
+        if(profile.tournament.event!=69||profile.tournament.round!=round)throw std::runtime_error("career tournament transition");
+        const auto startup=load(profile.tournament.round,roster);
+        // None of these tracks consumes a TrackStreamer variant draw.
+        if(roster.car_types!=expected||startup.sound_seed!=(round?global:3094055150U))
+            throw std::runtime_error("tournament settings or roster draws repeated on round "+std::to_string(round+1));
+        if(round==1) {
+            // Restart Race and Restart Tournament both reuse the active settings.
+            for(const unsigned retry:{1U,0U})
+                if(load(retry,roster).sound_seed!=global||roster.car_types!=expected)
+                    throw std::runtime_error("tournament restart selected another roster");
+        }
+        if(!nfsu::apply_career_race_result(career,profile,1,{{1,2,3,4}},0,error))throw std::runtime_error(error);
+        global=startup.next_global;
+    }
+    nfsu::TournamentTrafficRoster new_event;
+    if(load(0,new_event).sound_seed==global||new_event.car_types==expected)
+        throw std::runtime_error("new tournament did not build fresh settings");
+}
+}
 int main(int argc,char** argv) {
     try {
         if(argc!=2)throw std::runtime_error("retail root required");
@@ -51,7 +99,8 @@ int main(int argc,char** argv) {
             if(actual.sound_seed!=row[2]||actual.before_world!=row[3]||actual.next_global!=row[4])
                 throw std::runtime_error("native track startup RNG: track "+std::to_string(row[0])+" seed "+std::to_string(row[1]));
         }
-        std::cout<<"PASS original weighted traffic, duplicate retries, skin/RNG: "<<index<<" rows\n";
+        tournament_traffic(root);
+        std::cout<<"PASS original weighted traffic, duplicate retries, skin/RNG and tournament transitions: "<<index<<" rows\n";
         return 0;
     } catch(const std::exception& e) {std::cerr<<"FAIL "<<e.what()<<'\n';return 1;}
 }

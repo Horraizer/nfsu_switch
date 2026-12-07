@@ -51,3 +51,27 @@ complaint is fixed. Hardware image parity remains unverified. The race renderer 
 release tail after the owner enabled them on 2026-11-08. Pause holds the
 envelope; restart and leaving active racing clear it. The optional NOS-only
 adapter remains available to diagnostics, not the race call site.
+
+## Native scene target without AA
+
+The Switch filter must not depend on FXAA or a reduced scene target. In the
+native single-sample path the world is rendered directly into the acquired
+swap image. The filter samples that same image and composites back into it,
+then restores its depth attachment for the later cars and HUD. Scaled and
+FXAA paths continue to use their separate scene image. This borrows the
+existing full-resolution target rather than allocating another scene copy.
+The previous gate skipped the filter in native mode without FXAA, and its
+descriptors and composite assumed that a separate scene image existed.
+
+`nfsu_deko_speed_blur_tests` compiles the actual renderer gate, render target,
+sample source and composite expressions. It exercises native and scaled
+targets, both presentation slots, the setting and actual NOS envelope. CMake
+watches the renderer source so a CPP-only regression regenerates the test.
+The pre-existing MSAA, split, non-racing and readback-only exclusions remain.
+The original envelope and sampling equations are unchanged.
+
+The opt-in pass-readback build uses a transfer-compatible uncompressed native
+swap image, as it already does for its other copied filter surfaces. Normal
+presentation retains its existing compression policy. SDK compilation and
+host reference images do not establish Switch GPU image parity; the opt-in
+console pass comparison remains the runtime witness.

@@ -1,0 +1,18 @@
+// Actual expressions extracted from the Switch renderer at configure time.
+using nfsu::deko_speed_blur_enabled;
+using nfsu::deko_single_sample_color;
+inline bool renderer_blur_enabled(bool presentation, const Source& source,
+    bool msaa_enabled, bool split_screen, bool fxaa_enabled, const nfsu::DekoSceneTarget& scene_target) {
+    (void)fxaa_enabled; (void)scene_target;
+    return @deko_blur_gate@;
+}
+inline std::array<int,3> renderer_blur_images(bool msaa_enabled, bool fxaa_enabled,
+    const nfsu::DekoSceneTarget& scene_target, unsigned slot) {
+    const std::array<int,2> scene_colors{{101,102}}, colors{{201,202}};
+    const unsigned i=slot;
+    const int target=colors[slot], msaa_color=301;
+    const int color_view=@deko_blur_render@;
+    const int sampled=@deko_blur_sample@;
+    const int composite=@deko_blur_composite@;
+    return {{color_view,sampled,composite}};
+}

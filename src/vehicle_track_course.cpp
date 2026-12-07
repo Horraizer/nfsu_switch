@@ -1409,7 +1409,9 @@ bool load_world_objects(const std::vector<unsigned char>& image,int direction,
                 const auto* record=image.data()+at;
                 const auto type=hull_u32(record),shape=hull_u32(record+8),model=hull_u32(record+80);
                 const bool decor=world_decor_motion(type,shape,model,hull_u32(record+132),hull_u32(record+144));
-                if(hull_u32(record+12)||(!shape&&!decor))continue;
+                const auto animation=hull_u32(record+128)|hull_u32(record+132)|hull_u32(record+136)|hull_u32(record+140);
+                const bool visual=decor||(world_static_model(type,shape,model,animation)&&!hull_u32(record+144));
+                if(hull_u32(record+12)||(!shape&&!visual))continue;
                 //578820 suppresses these constructors before registration.
                 if(hull_u32(record)==track_marker_hash("DrawBridge")||
                    (direction==1&&hull_u32(record+4)==0x6691470DU))continue;
@@ -1420,10 +1422,10 @@ bool load_world_objects(const std::vector<unsigned char>& image,int direction,
                 for(float value:object.transform)if(!std::isfinite(value))return false;
                 //116 creates the optional path helper, not a rigid body.
                 object.path_cache=hull_u32(record+116)!=0;
-                object.fixed_collision=object.type==0x3E83CBDEU&&!decor;
-                object.visual_motion=decor;
+                object.fixed_collision=object.type==0x3E83CBDEU&&shape;
+                object.visual_motion=visual;
                 object.motion_collision=object.type==0x24CEBC53U||object.type==0x427A6453U||object.type==0x67DBE3EAU;
-                if(object.motion_collision||decor) {
+                if(object.motion_collision||visual) {
                     std::memcpy(object.animation.data(),record+128,12);
                     std::memcpy(&object.animation_rate,record+148,4);
                     std::memcpy(&object.animation_hold,record+156,4);

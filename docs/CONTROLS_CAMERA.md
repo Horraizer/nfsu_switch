@@ -210,8 +210,11 @@ The eye also clears the actor's vertical bounds sphere from 0x00483B90.
 The resulting view retains the actor's projected framing via 0x00483AD0.
 The ordinary race noise table 0x006B6EB8 supplies zero gain to
 0x00483640. The alternate table selected by 0x0078A344 or 0x007361A8 has
-nonzero gain and belongs to a separate camera mode. Impact and countdown
-effects have separate inputs and still apply.
+nonzero gain and is the drag table. The active drag mover applies speed
+noise after the impact pulse, using the previous published eye velocity,
+world-clock phase and view FOV. Nitrous changes its gain and frequencies.
+The original path is 48C17C..48C1B0 -> 483640 -> 47D940. The regression
+in nfsu_crash_camera_tests covers the drag matrix with and without nitrous.
 
 The original x86 witnesses in tools/race_camera_native.py cover the
 stationary far-to-near response, the world eye in a straight acceleration

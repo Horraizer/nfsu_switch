@@ -12,40 +12,19 @@
 namespace nfsu {
 
 void alias_stock_window_textures(GeometryReport& geometry) noexcept {
-    constexpr std::uint32_t kWindow = 0x834B8017U;
-    constexpr std::uint32_t kWindow2 = 0xECBB8329U;
-    for (Mesh& mesh : geometry.meshes) {
-        for (std::uint32_t& hash : mesh.texture_hashes) {
-            switch (hash) {
-            // The six first-layer window-slot names, rewritten to WINDOW
-            // (0x006F1B48 table, index 0) by 0x0056CA60..0x0056CAC2.
-            case 0x7B220DDFU: // WINDOW_FRONT
-            case 0x1B0763A0U: // WINDOW_REAR
-            case 0xE7E4EF49U: // WINDOW_LEFT_FRONT
-            case 0x4CDEBFCAU: // WINDOW_LEFT_REAR
-            case 0x60F8B13CU: // WINDOW_RIGHT_FRONT
-            case 0x0AB88F5DU: // WINDOW_RIGHT_REAR
-                hash = kWindow;
-                break;
-            // The six second-layer window-slot names the constructor at
-            // 0x0056A7C8..0x0056A804 installs into the second group, whose
-            // destinations at +0x60 the rewrite at 0x0056CAA8 fills from the
-            // second table at 0x006F1B58: WINDOW2 undamaged, plus its
-            // _DAMAGE0..2 variants. No texture record with any of these
-            // hashes exists anywhere in the installation, so the undamaged
-            // static binding is WINDOW2, not WINDOW. The 350Z and CELICA
-            // base meshes reference four of them (issue #315 rounds 3-4).
-            case 0x90E09671U: // unknown name, second-layer slot 1
-            case 0x13EE21F2U: // unknown name, second-layer slot 2
-            case 0xD689A31BU: // unknown name, second-layer slot 3
-            case 0xB8F3415CU: // unknown name, second-layer slot 4
-            case 0x2433DF4EU: // unknown name, second-layer slot 5
-            case 0xF95D432FU: // unknown name, second-layer slot 6
-                hash = kWindow2;
-                break;
-            default:
-                break;
-            }
+    // 56A780..56A7EE installs two ordered sets of six per-pane aliases.
+    constexpr std::array<std::uint32_t,12> names{{
+        0x7B220DDFU,0x1B0763A0U,0xE7E4EF49U,0x4CDEBFCAU,0x60F8B13CU,0x0AB88F5DU,
+        0x90E09671U,0x13EE21F2U,0xD689A31BU,0xB8F3415CU,0x2433DF4EU,0xF95D432FU}};
+    for(auto& mesh:geometry.meshes) {
+        for(std::size_t i=0;i<mesh.texture_hashes.size();++i) {
+            auto& hash=mesh.texture_hashes[i];
+            auto pane=std::find(names.begin(),names.end(),hash);
+            if(pane==names.end())continue;
+            auto slot=static_cast<std::int8_t>(pane-names.begin());
+            for(auto& material:mesh.materials)
+                if(material.texture_slot==i)material.window_slot=slot;
+            hash=slot<6?0x834B8017U:0xECBB8329U;
         }
     }
 }
@@ -415,9 +394,13 @@ bool build_stock_scene(
     // Pass 2: the collector at 0x0056BDB0. Slots 0..29, a disabled slot
     // contributes nothing, a slot whose LOD A model has no solid
     // contributes nothing, and the markers come from that model's mesh.
+    constexpr std::array<std::uint32_t,15> names{{
+        0xC4EC23C8U,0x0BEA251BU,0xAA35C17FU,0xC805F7E0U,0x9DB90133U,
+        0xD09091C6U,0x31A66786U,0xBF700A79U,0x6EC7E79FU,0x3F68F920U,
+        0x3DF28F69U,0xE898CFAAU,0x64B0BB1CU,0x2F96D0FDU,0x68100815U}};
     for (std::size_t index = 0; index < kCarModelSlotCount; ++index) {
         const StockSlotReport& entry = result.slots[index];
-        if (entry.record == kNoCarPart || !entry.enabled) {
+        if (entry.record == kNoCarPart) {
             continue;
         }
         const PartModel& model = models[index][0];
@@ -434,6 +417,13 @@ bool build_stock_scene(
             continue;
         }
         for (std::size_t m = 0; m < mesh.markers.size(); ++m) {
+            // 58D800 scans LOD A even for hidden parts. Other marker users
+            // follow 56BDB0 and see enabled slots only.
+            const auto& part=mesh.markers[m];
+            auto name=std::find(names.begin(),names.end(),part.name_hash);
+            if(name!=names.end())
+                result.damage_markers[name-names.begin()]={part.translation(0),part.translation(1)};
+            if(!entry.enabled)continue;
             StockMarker marker;
             marker.slot = static_cast<int>(index);
             marker.name_hash = mesh.markers[m].name_hash;

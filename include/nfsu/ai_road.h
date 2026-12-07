@@ -1,5 +1,6 @@
 #pragma once
 #include "nfsu/ai_path.h"
+#include "nfsu/drag_lane_input.h"
 #include "nfsu/race_route.h"
 #include <array>
 
@@ -52,6 +53,10 @@ struct AiRoadChain;
 bool drag_lane_step(const RacingLineTrack&,const AiRoadCursor&,const AiDriverPoint&,
                     const AiRoadChain&,const std::array<bool,7>& available,
                       int held_direction,float travelled_distance,DragLaneState&,const AiLaneTransitionInput& = {}) noexcept;
+bool drag_lane_step(const RacingLineTrack&,const AiRoadCursor&,const AiDriverPoint&,
+                    const AiRoadChain&,const std::array<bool,7>& available,
+                    const DragLaneEvents&,float travelled_distance,DragLaneState&,
+                    const AiLaneTransitionInput& = {},bool* input_rebuild=nullptr) noexcept;
 struct AiRoadPolicy {
     // Original458BD0: eight packed decision slots. +478 is a distinct marker.
     std::array<std::uint32_t,8> cache{};
@@ -61,7 +66,7 @@ struct AiRoadPolicy {
     void advance_speed_override(float frame_seconds) noexcept;
     bool speed_override_active() const noexcept;
 };
-enum class AiRoadDecisionPolicy {racer,traffic};
+enum class AiRoadDecisionPolicy {racer,traffic,human};
 struct AiRoadPolicyInput {
     int direction=0,role=2;
     std::int16_t decision_start=-1; // active setup +B8; -1 uses435CA0 gate
@@ -170,6 +175,8 @@ struct AiRoadContext {
     int category=0,nearest=-1;
     AiRoadChain chain;
     AiRoadFlags flags;
+    AiRoadCursor human_seed{-1,0}; // RealController+2C, updated only by a raw search.
+    int human_direction=-1; // +54, owns the orientation of the retained compact chain.
 };
 // 44D2F4..44D384: a successful road calculation can still yield no usable
 // road. An owner strictly beyond the refreshed chain end also returns false
@@ -186,6 +193,7 @@ struct AiRoadContextInput {
     int controller_kind=3; // actor+24, not physical selector+28
     int track_number=0; // actual setup6C, for5A7700 divider admission
     AiRoadCategoryProbe category_probe=AiRoadCategoryProbe::retain;
+    float closed_length=0; // 4423B0 wraps point progress only on a closed course.
 };
 struct AiRoadHorizons {float initial=0,retained=0;};
 //462390/458B90/57A910. The caller supplies current7006EC/7006F0;

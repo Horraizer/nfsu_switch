@@ -1,5 +1,6 @@
 #pragma once
 #include "nfsu/race_gpu_scene.h"
+#include "nfsu/race_particle_shader.h"
 #include <cmath>
 #include <stdexcept>
 namespace nfsu::test {
@@ -18,6 +19,7 @@ inline ParticleBatchWitness check_particle_batches(const RecordedCommands& comma
         const auto view=commands.draw_view(j);const auto& d=view.definition;
         const bool alpha=d.name.find("race-car/particle/smoke/")==0;
         const bool spark=d.name.find("race-car/particle/spark/")==0;
+        check(race_vehicle_smoke_draw(d)==alpha,"Switch smoke pass must recognize the live vehicle alpha batch");
         if(!alpha&&!spark)continue;
         ++found;
         check(view.material.fallback[3]==9 && !d.pipeline.depth_write,"particle batch lost native color/depth state");

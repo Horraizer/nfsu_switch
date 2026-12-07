@@ -195,7 +195,11 @@ public:
         human_=racer_=std::min(human,racer_count_-1);
         page_=results?PostRacePage::results:style?PostRacePage::style:rewards?PostRacePage::reward:PostRacePage::menu;
     }
-    void tournament(bool next) {tournament_=true;next_race_=next;}
+    void tournament(bool next,bool won_round) {
+        tournament_=true;
+        next_race_=next;
+        selected_=next&&won_round?count()-1:0;
+    }
     // A port LAN room cannot restart an authoritative world from one console.
     // It retains Continue/Statistics; local Quick Race keeps Restart Race.
     void allow_restart(bool enabled) {restart_=enabled;if(selected_>=count())selected_=0;}
@@ -315,6 +319,8 @@ public:
                          const std::string& notice,FrontendUiFrame&)const;
     void record_options(unsigned width,unsigned height,const RacePresentationOptions&,unsigned selected,
                         const std::string& notice,FrontendUiFrame&)const;
+    void record_controller_test(unsigned width,unsigned height,const std::array<std::string,6>& rows,
+                                FrontendUiFrame&)const;
     void draw_pause(ScreenImage,const RacePauseMenu&)const;
     void record_pause(unsigned width,unsigned height,const RacePauseMenu&,FrontendUiFrame&,unsigned fade_out=~0U)const;
     bool load_post_race(const std::filesystem::path& root,std::string& error);

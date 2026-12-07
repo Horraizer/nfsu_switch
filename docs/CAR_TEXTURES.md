@@ -26,14 +26,15 @@ The six unbroken stock window source hashes are `WINDOW_FRONT`
 `0x7B220DDF`, `WINDOW_REAR` `0x1B0763A0`, `WINDOW_LEFT_FRONT`
 `0xE7E4EF49`, `WINDOW_LEFT_REAR` `0x4CDEBFCA`, `WINDOW_RIGHT_FRONT`
 `0x60F8B13C`, and `WINDOW_RIGHT_REAR` `0x0AB88F5D`. The retail 240SX LOD A
-uses five of these. Damage variants remain unimplemented: the present stock
-profile always represents damage level zero. `DUMMY_DECAL1..8` are
+uses five of these. The stock preview shows intact glass. In races the damage controller
+selects a texture independently for each pane and each layer. `DUMMY_DECAL1..8` are
 `0x910E6654..0x910E665B`; the retail 240SX LOD A uses the first six.
 
 The actual `WINDOW` record is pack 0, record 39 in `GLOBALB.BUN`, 128x128
 `A8R8G8B8`. The mesh window hashes have no direct record in the surveyed
 car and global packs. `WINDOW_DAMAGE0..2` and `WINDOW2_DAMAGE0..2` are
-present in `GLOBALB.BUN` for later damage support. A blank stock decal is
+loaded from `GLOBALB.BUN` for the three damage levels. The collision
+path and per-pane drawing are exercised by the car contact and race boost tests. A blank stock decal is
 still reported as an unresolved source hash, but its draw is disabled as
 the retail empty-slot path requires.
 

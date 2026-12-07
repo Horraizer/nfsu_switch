@@ -202,6 +202,31 @@ foreach(stage IN LISTS NFSU_POSTPROCESS_STAGES)
 endforeach()
 add_custom_target(nfsu_switch_postprocess_shaders ALL DEPENDS ${NFSU_POSTPROCESS_BLOBS})
 
+# Water instances select one of sixteen disjoint scissors. Everything else
+# in the vertex stage, including the original projection, is shared.
+set(NFSU_HEAVY_WATER_STAGES water_accumulate.frag water_seed.frag water_resolve.frag)
+foreach(stage IN LISTS NFSU_HEAVY_WATER_STAGES)
+    set(blob ${NFSU_SHADER_OUTPUT}/${stage}.dksh)
+    add_custom_command(OUTPUT ${blob}
+        COMMAND ${CMAKE_COMMAND} -E make_directory ${NFSU_SHADER_OUTPUT}
+        COMMAND ${NX_UAM_EXE} -s frag -o ${blob} ${PROJECT_SOURCE_DIR}/shaders/${stage}.glsl
+        DEPENDS ${PROJECT_SOURCE_DIR}/shaders/${stage}.glsl ${NX_UAM_EXE} VERBATIM)
+endforeach()
+
+set(span_source ${PROJECT_SOURCE_DIR}/shaders/race_particle_flat.vert.glsl)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${span_source})
+file(READ ${span_source} span_glsl)
+string(REPLACE "#version 460" "#version 460\n#extension GL_ARB_shader_viewport_layer_array : require" span_glsl "${span_glsl}")
+string(REPLACE "void main()\n{" "void main()\n{\n    gl_ViewportIndex=gl_InstanceID;" span_glsl "${span_glsl}")
+if(NOT span_glsl MATCHES "gl_ViewportIndex=gl_InstanceID;")
+    message(FATAL_ERROR "Water span viewport assignment missing")
+endif()
+set(span_shader ${NFSU_SHADER_OUTPUT}/water_spans.vert)
+file(GENERATE OUTPUT ${span_shader}.glsl CONTENT "${span_glsl}")
+add_custom_command(OUTPUT ${span_shader}.dksh
+    COMMAND ${NX_UAM_EXE} -s vert -o ${span_shader}.dksh ${span_shader}.glsl
+    DEPENDS ${span_shader}.glsl ${NX_UAM_EXE} VERBATIM)
+
 if(NFSU_BUILD_TESTS)
     foreach(stage IN LISTS NFSU_POSTPROCESS_STAGES)
         add_test(NAME nfsu_switch_derivatives_${stage}
@@ -611,7 +636,7 @@ add_custom_command(OUTPUT ${race_world}.dksh ${race_world}.tgsi
     BYPRODUCTS ${race_world}.raw
     DEPENDS ${race_world}.glsl ${NFSU_SHADER_OUTPUT}/placed_headlight.vert.dksh ${NFSU_SHADER_STAMPS}
         ${NFSU_SHADER_CHECKER} ${NFSU_SHADER_DERIVATIVES} ${NX_UAM_EXE} VERBATIM)
-foreach(stage IN ITEMS placed.vert placed_headlight.vert car_shadow.vert car_shadow.frag textured.frag textured_opaque.frag race_particle.frag race_particle_flat.vert race_particle_flat.frag race_world.frag frontend_ui.vert frontend_ui.frag fallback.frag car_shaded.vert car_shaded.frag frontend_car.vert frontend_car.frag sky.vert sky.frag ${NFSU_FRONTEND_PROBE_STAGES} ${NFSU_POSTPROCESS_STAGES})
+foreach(stage IN ITEMS placed.vert placed_headlight.vert car_shadow.vert car_shadow.frag textured.frag textured_opaque.frag race_particle.frag race_particle_flat.vert race_particle_flat.frag water_spans.vert ${NFSU_HEAVY_WATER_STAGES} race_world.frag frontend_ui.vert frontend_ui.frag fallback.frag car_shaded.vert car_shaded.frag frontend_car.vert frontend_car.frag sky.vert sky.frag ${NFSU_FRONTEND_PROBE_STAGES} ${NFSU_POSTPROCESS_STAGES})
     set(blob ${NFSU_RACE_ROMFS}/shaders/${stage}.dksh)
     add_custom_command(OUTPUT ${blob}
         COMMAND ${CMAKE_COMMAND} -E make_directory ${NFSU_RACE_ROMFS}/shaders

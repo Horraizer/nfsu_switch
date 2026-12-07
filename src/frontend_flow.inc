@@ -271,8 +271,15 @@ void FrontendArt::record_options(unsigned width,unsigned height,const RacePresen
                         options.race_height==720?"Race Resolution   720p":
                         options.race_height==1080?"Race Resolution   1080p (Docked)":"Race Resolution   AUTO"},
         {"OptionName_6",options.diagnostic_logs?"Diagnostic Logs   ON":"Diagnostic Logs   OFF"},
-        {"Controls","Left / Right: Adjust   B: Back"},{"Notice",notice}};
+        {"Controls","Left / Right: Adjust   X: Controller Test   B: Back"},{"Notice",notice}};
     impl_->draw_dialog(Canvas{width,height,impl_->atlas,frame},0,values,selected,600);
+}
+void FrontendArt::record_controller_test(unsigned width,unsigned height,const std::array<std::string,6>& rows,
+                                        FrontendUiFrame& frame)const {
+    frame.vertices.clear();frame.additive.clear();frame.background_quads=0;
+    PostRaceValues values{{"Controls","Controller Test    +: Back"}};
+    for(unsigned i=0;i<rows.size();++i)values["OptionName_"+std::to_string(i+1)]=rows[i];
+    impl_->draw_dialog(Canvas{width,height,impl_->atlas,frame},0,values,~0U,600);
 }
 void FrontendArt::draw_pause(ScreenImage image,const RacePauseMenu& menu)const {
     unsigned page=0,selected=0;const auto values=pause_values(menu,page,selected);

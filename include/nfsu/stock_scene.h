@@ -1,10 +1,12 @@
 #pragma once
+#include <optional>
 
 #include "nfsu/car_parts.h"
 #include "nfsu/geometry.h"
 #include "nfsu/part_placement.h"
 #include "nfsu/scene.h"
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -13,6 +15,14 @@
 #include <vector>
 
 namespace nfsu {
+
+// Shared constructor default for both stock-car entry points. Native
+// CarRenderInfo56A8FA..56A919 binds DRIVER_MALE, including world cars.
+inline void alias_stock_driver_textures(GeometryReport& geometry) noexcept {
+    for(auto& mesh:geometry.meshes)
+        std::replace(mesh.texture_hashes.begin(),mesh.texture_hashes.end(),
+                     0x5799E60BU,0xA244D489U);
+}
 
 // The retail stock car's unbroken window aliases resolve to WINDOW in
 // GLOBALB.BUN. Apply this to parsed geometry before collecting wanted
@@ -190,6 +200,7 @@ struct StockSceneReport {
     bool degenerate_wheel_plane = false;
     // Every marker the collector accepts, in its order.
     std::vector<StockMarker> markers;
+    std::array<std::optional<std::array<float,2>>,15> damage_markers{};
     std::size_t installed = 0;       // slots with a record
     std::size_t overridden = 0;      // installed by an explicit override
     std::size_t with_model = 0;      // of those, slots 0..29

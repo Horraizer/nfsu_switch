@@ -420,11 +420,15 @@ bool record_car_commands(const PreparedCarScene& scene, const RenderOptions& opt
             for (std::uint64_t c = 0; c < copies.copies(source.mesh); ++c) {
                 RecordedDraw draw;
                 draw.group = group;
+                draw.window_slot=source.window_slot;
                 draw.mesh = source.mesh;
                 if (copies.instanced) {
                     draw.instance = copies.order[copies.first[source.mesh] + static_cast<std::size_t>(c)];
                     std::copy(std::begin(scene.instances[draw.instance].transform),
                               std::end(scene.instances[draw.instance].transform), draw.placement.rows);
+                    const auto slot=scene.instances[draw.instance].part_slot;
+                    draw.vehicle_window_layer=source.material_key_hash==0x02A05578U &&
+                        (slot==20U || slot==21U);
                 }
                 draw.name = "car group " + std::to_string(group) + " copy " +
                     (draw.instance == kNoHandle ? "authored" : std::to_string(draw.instance));
@@ -440,6 +444,10 @@ bool record_car_commands(const PreparedCarScene& scene, const RenderOptions& opt
                 if (effective_options.car_shading) draw.material.surface=source.shading;
                 if (!buffers(scene.meshes[source.mesh], source, resources, draw, error) ||
                     !pipeline(draw, false, texture, source.flags, source.texture_hash, effective_options, error)) return false;
+                // WINDOWDEFROST and other authored images remain genuine
+                // glass when the material is WINDSHIELD or WINDOWMASK.
+                draw.vehicle_window_layer|=draw.pipeline.blend &&
+                    (source.material_key_hash==0x471A1DCAU || source.material_key_hash==0x3ED70C43U);
                 if (override_texture != kNoHandle) {
                     draw.texture_resource = resources.textures[override_texture];
                 }

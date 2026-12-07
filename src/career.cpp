@@ -46,6 +46,15 @@ std::array<unsigned,4> CareerTournament::order()const noexcept {
         std::swap(order[j-1],order[j]);
     return order;
 }
+TournamentRoundOutcome CareerTournament::outcome(bool finished_normally)const noexcept {
+    const auto* series=supported_tournament_row(event);
+    if(!series||!round||round>series->count)return TournamentRoundOutcome::retry_or_quit;
+    // Native 5A2BA0: another stage is playable only after a normal finish.
+    if(round<series->count)return finished_normally?TournamentRoundOutcome::next_race:TournamentRoundOutcome::retry_or_quit;
+    // 5A2F10: every recorded player result must be normal before comparing points.
+    // Only normal finishes can be committed as intermediate rounds.
+    return finished_normally&&order()[0]==0?TournamentRoundOutcome::won:TournamentRoundOutcome::lost;
+}
 bool CareerCatalog::load(const std::filesystem::path& root,std::string& error) {
     try {
         CareerCatalog next;std::vector<unsigned char> image,global;std::vector<RaceTableIssue> issues;
@@ -152,6 +161,7 @@ bool CareerCatalog::load(const std::filesystem::path& root,std::string& error) {
             0x74c345eeU,0x3f59e16eU,0xe855761aU,0x2ce41d89U,0x269a1649U,0xfcfe55f5U,
             0x49250a46U,0x0e67ada1U,0x994ac061U,0xfdc2f7d9U,0x35d89f9cU,0x78eff98fU,0x32429d3dU})
             next.info_labels_[hash]=text(hash);
+        next.event_loss_message_=text(0x91f8c75dU); // 49E740
         // Native 49E400 / 6FBA08: event cover text in magazine-key order.
         constexpr unsigned event_cover_messages[]={0x50e70065U,0x98f01a84U,0x71372a28U,
             0x0d74943fU,0xe93bb138U,0xe90c59d7U,0x024609f5U,0x98f01a84U,
@@ -551,39 +561,43 @@ bool CareerCatalog::abandon_event(CareerProfile& p,std::string& error)const {
     p=std::move(next);error.clear();return true;
 }
 bool apply_career_race_result(const CareerCatalog& career,CareerProfile& next,unsigned place,
-    const std::array<unsigned,4>& places,int style,std::string& error) {
+    const std::array<unsigned,4>& places,int style,std::string& error,bool finished_normally) {
     if(!place)return career.abandon_event(next,error);
-    if(place==1)++next.races_won;else ++next.races_lost;
     if(next.tournament.event) {
-        if(!career.tournament_round_finished(next,places,error))return false;
+        if(!career.tournament_round_finished(next,places,error,finished_normally))return false;
+        if(next.page==CareerPage::map)return true; // abandon_event counted the loss
     }else if(!career.event_finished(next,next.selected_event,place,error))return false;
+    if(finished_normally&&place==1)++next.races_won;else ++next.races_lost;
     next.style_points=static_cast<std::uint32_t>(std::clamp<std::int64_t>(
         std::int64_t(next.style_points)+style,0,0xffffffffLL));
     next.style_high_water=std::max(next.style_high_water,next.style_points);
     return true;
 }
-bool CareerCatalog::tournament_round_finished(CareerProfile& p,const std::array<unsigned,4>& places,std::string& error)const {
+bool CareerCatalog::tournament_round_finished(CareerProfile& p,const std::array<unsigned,4>& places,std::string& error,bool finished_normally)const {
     if(!valid(p,error))return false;
     auto sorted=places;std::sort(sorted.begin(),sorted.end());
     if(p.page!=CareerPage::briefing||!p.tournament.event||p.tournament.round>=supported_tournament_row(p.tournament.event)->count||
        sorted!=std::array<unsigned,4>{{1,2,3,4}})return refuse(error,"invalid tournament round result");
     auto next=p;next.tournament.places[next.tournament.round++]=places;
-    if(next.tournament.round==supported_tournament_row(next.tournament.event)->count) {
-        const auto order=next.tournament.order();
-        const auto place=unsigned(std::find(order.begin(),order.end(),0U)-order.begin())+1;
-        if(!event_finished(next,next.selected_event,place,error))return false;
-    }
+    const auto outcome=next.tournament.outcome(finished_normally);
+    if(outcome==TournamentRoundOutcome::retry_or_quit)return abandon_event(p,error);
+    if(outcome!=TournamentRoundOutcome::next_race&&
+       !finish_event(next,next.selected_event,outcome==TournamentRoundOutcome::won,error))return false;
     p=std::move(next);error.clear();return true;
 }
 bool CareerCatalog::event_finished(CareerProfile& p,unsigned event,unsigned place,std::string& error)const {
+    if(place<1||place>4)return refuse(error,"unsupported career event result");
+    return finish_event(p,event,place==1,error);
+}
+bool CareerCatalog::finish_event(CareerProfile& p,unsigned event,bool won,std::string& error)const {
     if(!valid(p,error))return false;
-    if((event<1 || event>kCareerLastEvent) || p.selected_event!=event || p.page!=CareerPage::briefing || place<1 || place>4)
+    if((event<1 || event>kCareerLastEvent) || p.selected_event!=event || p.page!=CareerPage::briefing)
         return refuse(error,"unsupported career event result");
     if(supported_tournament_row(event)&&(!p.tournament.event||p.tournament.round!=supported_tournament_row(event)->count))
         return refuse(error,"tournament requires every round");
     const auto eligible=available(p);
     if(std::find(eligible.begin(),eligible.end(),event)==eligible.end())return refuse(error,"career event unavailable");
-    if(place==1) {
+    if(won) {
         const auto reward=media_[event].reward[p.difficulty];
         if(reward>std::numeric_limits<std::uint32_t>::max()-p.bank)return refuse(error,"career reward overflow");
         // Original5A0DC0 updates the saved reward context on a win.
@@ -599,16 +613,16 @@ bool CareerCatalog::event_finished(CareerProfile& p,unsigned event,unsigned plac
             }
         }
     }
-    if(place!=1&&(find_race_event(events_,event)->kind==2||find_race_event(events_,event)->kind==3))p.status[event]=5;
+    if(!won&&(find_race_event(events_,event)->kind==2||find_race_event(events_,event)->kind==3))p.status[event]=5;
     p.movie_event=p.movie_phase=0;
-    if(place==1&&!media_[event].after.empty()){p.movie_event=event;p.movie_phase=2;}
+    if(won&&!media_[event].after.empty()){p.movie_event=event;p.movie_phase=2;}
     p.tournament={};p.page=CareerPage::menu;
     select_available_event(p);
-    if(place==1&&!media_[event].unique_categories.empty()) {
+    if(won&&!media_[event].unique_categories.empty()) {
         p.pending_unique=event;p.page=CareerPage::unique_reward;
     }
-    if(place==1&&!refresh_magazines(p,true,error))return false;
-    if(place==1&&p.page==CareerPage::menu&&std::any_of(p.magazine_covers.begin(),p.magazine_covers.end(),[](const auto& c){return !c.seen;}))p.page=CareerPage::magazines;
+    if(won&&!refresh_magazines(p,true,error))return false;
+    if(won&&p.page==CareerPage::menu&&std::any_of(p.magazine_covers.begin(),p.magazine_covers.end(),[](const auto& c){return !c.seen;}))p.page=CareerPage::magazines;
     error.clear();return true;
 }
 bool CareerCatalog::award_unique(CareerProfile& p,unsigned category,std::uint32_t hash,std::string& error)const {

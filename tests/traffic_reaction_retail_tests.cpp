@@ -1,11 +1,47 @@
 #include "nfsu/intro_grid.h"
 #include "nfsu/race_traffic.h"
+#include "nfsu/race_session.h"
 #include "nfsu/arg_path.h"
 #include "nfsu/ai_path_choice.h"
 #include <cmath>
 #include <iostream>
 using namespace nfsu;
 namespace {
+bool check_emitter_startup(const std::filesystem::path& root,const RaceTrafficSetup& car,std::string& error) {
+    // Retail PC 41F8C0 -> 598440 -> 5AB080, using the world input of
+    // career 95. TRACKB1108 contains four emitters, TRACKB1008 none.
+    for(unsigned track:{1108U,1008U}) {
+        VehicleTrackCourse course;
+        if(!load_vehicle_track_course(root/"Tracks"/track_bundle_file_name(track),1,track==1108,0,0,course,error))
+            return false;
+        for(bool occupied:{false,true}) {
+            auto session=std::make_unique<RaceSession>(course);
+            std::vector<RaceTrafficSetup> setup;
+            if(occupied)setup.push_back(car);
+            std::uint32_t random=1804721610U;
+            if(!session->set_traffic(root,setup,error,1,&random,int(track)))return false;
+            const auto* pool=session->traffic();
+            if(random!=(track==1108?2660942256U:1804721610U)||bool(pool)!=occupied||
+               (pool&&pool->actors().size()!=setup.size())) {
+                error="emitter initialization track="+std::to_string(track)+
+                    " actors="+std::to_string(setup.size())+" WORLD="+std::to_string(random);
+                return false;
+            }
+        }
+        // 59867C..598692 skips recycling with no registered civilians.
+        // Include the unstaged frame-zero spawn and a full staged interval.
+        RaceTraffic manager;
+        std::uint32_t random=1804721610U;
+        if(!manager.load(root,course,{},error,1,&random))return false;
+        const auto initialized=random;
+        VehicleState parked;
+        std::array<const VehicleState*,4> racers{{&parked}};
+        if(!manager.advance(racers,0,error)||!manager.stage_grid(racers,{},40.F,1.F,4000,error))return false;
+        for(unsigned frame=1;frame<=120;++frame)if(!manager.advance(racers,frame,error))return false;
+        if(random!=initialized||manager.spawns) {error="empty pool recycled a traffic actor or drew a spacing";return false;}
+    }
+    return true;
+}
 // Exercise the ordinary mover on a sloped retail road. Its chassis uses the
 // previous heading to sample the four hubs before publishing the new velocity.
 bool check_ordinary_ground(const std::filesystem::path& root,const VehicleTrackCourse& course,
@@ -61,6 +97,7 @@ int main(int argc,char** argv){
     const auto root=argument_path(argv[1]);IntroGrid grid;
     if(!load_intro_grid(root,grid,error)||grid.traffic.empty()){std::cerr<<"FAIL "<<error<<'\n';return 1;}
     const auto& car=grid.traffic.front();const RaceTrafficSetup setup{car.placement_spec,car.hull,car.assets.car_type_name};
+    if(!check_emitter_startup(root,setup,error)){std::cerr<<"FAIL "<<error<<'\n';return 1;}
     VehicleModel model(setup.spec);const auto box=race_contact_box(setup.hull);
     std::vector<unsigned char> image;const auto track=load_race_route_track(root/"Tracks"/grid.course.name,image);RacingLineTrack lines;
     if(!track.ok()||!parse_racing_line_image(image.data(),image.size(),{},lines)){std::cerr<<"FAIL roads\n";return 1;}

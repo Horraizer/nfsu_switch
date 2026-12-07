@@ -45,8 +45,12 @@ struct DrawMaterialUniform {
 };
 
 struct RecordedDraw {
+    std::int8_t window_slot = -1;
     unsigned frontend_sprite_kind=0; // 0: road,1/2: head inner/outer,3: tail.
     unsigned frontend_sprite_view=0; // Optional native FE sprite view; zero is shared geometry.
+    // Native blended WINDSHIELD/WINDOWMASK or slot20/21 DECAL, independent
+    // of texture name/alias. Preserve their source order in the glass pass.
+    bool vehicle_window_layer=false;
     // Stable diagnostic identity; source group plus source instance, never
     // the position in the sorted list. No source mesh name is required.
     std::string name;

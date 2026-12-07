@@ -1050,6 +1050,44 @@ int main() {
         }
         ++world_pair_index;
     }
+    {
+        // PC 4576B0, SLIK checking the RSX on National Rail. The owner
+        // supplies its published heading. 458290 measures the other body axis.
+        AiPathCollisionWorld world;world.count=2;world.eligible_count=1;world.eligible[0]=1;world.tick=61888;
+        world.retain_parameters={16,0,0};world.prediction_horizon=.75F;
+        world.normal_scale=world.human_scale=world.slow_scale=1;world.slow_speed=2;
+        auto& self=world.actors[0];
+        self.id=1;self.role=2;self.heading=23366;self.selector=1;
+        self.signed_speed=21.53624535F;self.absolute_speed=21.53895187F;
+        self.position={-121.2318268F,-1331.213989F,26.19411278F};
+        self.velocity={-13.44163895F,16.72383308F,1.887384415F};
+        self.acceleration={-6.724032879F,4.993628979F,0.8486937881F};
+        self.forward={-0.6171873808F,0.7802557945F,0.1013934091F};
+        self.bound_min={-1.955868602F,-0.8863745928F,0.07018721104F};
+        self.bound_max={2.211906433F,0.886179328F,1.149925709F};
+        auto& other=world.actors[1];
+        other.id=4;other.role=1;other.heading=23334;other.selector=1;
+        other.signed_speed=21.23441315F;other.absolute_speed=21.23455238F;
+        other.position={-124.2230606F,-1331.782349F,26.32158852F};
+        other.velocity={-13.01767635F,16.67553139F,1.836578965F};
+        other.forward={-0.6157838106F,0.7833058238F,0.085102126F};
+        other.bound_min={-2.200870991F,-0.8825300336F,0.1639883071F};
+        other.bound_max={2.192150593F,0.8825300336F,1.196859121F};
+        self.path.path.count=8;self.path.cursor_tick=world.tick;self.path.cursor=1;self.path.length=53.1359787F;
+        self.path.path.points[0]={-124.2534943F,-1329.052612F,26.16765213F};
+        self.path.path.points[1]={-129.0538635F,-1323.187012F,26.58263397F};
+        self.path.path.points[2]={-133.495697F,-1317.072021F,26.9589901F};
+        self.path.path.points[3]={-138.2657013F,-1311.171875F,27.19766617F};
+        self.path.path.points[4]={-143.0003357F,-1305.240356F,27.32549858F};
+        self.path.path.points[5]={-147.9705353F,-1299.503052F,27.30233383F};
+        self.path.path.points[6]={-152.9022827F,-1293.732788F,27.2890625F};
+        self.path.path.points[7]={-157.8795319F,-1288.002075F,27.2890625F};
+        other.path.path.count=1;other.path.cursor_tick=world.tick;other.path.cursor=0;other.path.length=0.F;
+        other.path.path.points[0]={-154.8751678F,-1292.517212F,30.64609528F};
+        float time=0;std::uint32_t target=0;
+        check(ai_path_collision_query(&world,self.path,0,2,target,time)&&target==other.id&&
+            std::fabs(time-.4743242561817169F)<1.e-6F,"4576B0 uses the neighbor body heading");
+    }
     unsigned traffic_world_index=0,traffic_world_failures=0,legacy_traffic_differences=0,legacy_traffic_decisions=0;
     for(const auto& c:kNativeTrafficWorldPair) {
         AiPathCollisionWorld world;world.count=2;world.eligible_count=1;world.eligible[0]=1;world.tick=c.tick;

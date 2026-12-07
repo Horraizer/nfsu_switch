@@ -13,6 +13,18 @@ void check(bool value,const char* label) {if(!value){++failures;std::cerr<<"FAIL
 int main() {
 #include "ai_path_body_cases.h"
     {
+        // PC 463E80, with nonzero curvature, acceleration and elapsed time.
+        AiPathBodyState path;path.path.count=8;path.parameter=1.F;path.rate=4.5F;
+        path.acceleration=1.75F;path.elapsed=.2F;path.points_per_metre=.2F;
+        for(unsigned i=0;i<path.path.count;++i)
+            path.path.points[i]={float(2*i),float(i*i)*.25F,float(3*i*i)/10.F};
+        VehicleState actor;
+        ai_path_body_release_motion(path,actor);
+        check(actor.owner_motion.velocity==PlayerRigidVector{19.347482681274414F,9.359344482421875F,11.231212615966797F}&&
+              actor.owner_speeds.forward==24.25F&&actor.owner_speeds.magnitude==24.250001907348633F,
+              "original 463E80 publishes the tangent at the current time and both speed words");
+    }
+    {
         struct PlacementCase {
             unsigned heading,missing;
             std::array<float,4> heights;
@@ -433,6 +445,50 @@ int main() {
         check(follower.step_rival_path(vertical,25.F,0.F,true,path_input,telemetry,departure)&&
               std::isfinite(follower.state().position.z),
               "vertical spline publication uses native zero-horizontal normal instead of rejecting selector4");
+    }
+    {
+        // 463E80 runs before either replacement mover imports the actor.
+        // The road is flat, but the last published spline rises by 3 per 4.
+        struct ExitCase {unsigned next_selector;bool restart;};
+        for(const auto [next_selector,restart]:{ExitCase{3,false},ExitCase{1,false},ExitCase{3,true}}) {
+            VehicleTrackSession follower(model,course);
+            auto pose=course.start;pose.speed=25;pose.heading=0;
+            check(follower.configure_ai(1)&&follower.start(pose),"spline exit setup");
+            follower.select_rival_physics(4);
+            const auto origin=follower.state().position;
+            AiDriverPath path;path.count=6;
+            for(unsigned k=0;k<path.count;++k) {
+                const float d=float(k)-1.F;
+                path.points[k]={float(origin.x)+4.F*d,float(origin.y),float(origin.z)+3.F*d};
+            }
+            auto controls=input;controls.world_frame_seconds=.01F;
+            bool departure=false;
+            check(follower.step_rival_path_prepared(path,25.F,25.F,.5F,true,controls,telemetry,departure),
+                  "sloping spline is placed against level road");
+            const auto before=follower.state();
+            const float speed=before.owner_speeds.forward;
+            check(speed>20.F&&std::abs(before.velocity.z)<1.F,"ground fit conceals spline climb before replacement");
+            if(restart) {
+                check(follower.start(before),"fresh actor starts at observed velocity");
+                follower.select_rival_physics(next_selector);
+                const auto& fresh=follower.state();
+                check(fresh.velocity.x==before.velocity.x&&fresh.velocity.y==before.velocity.y&&
+                      fresh.velocity.z==before.velocity.z&&fresh.owner_motion.velocity==before.owner_motion.velocity,
+                      "fresh physical actor retains its motion after a previous path session");
+                continue;
+            }
+            follower.select_rival_physics(next_selector);
+            const auto& after=follower.state();
+            const PlayerRigidVector expected{.8F*speed,0,.6F*speed};
+            const auto linear=after.velocity;
+            check(std::abs(linear.x-expected[0])<.0005&&std::abs(linear.y)<.0005&&
+                  std::abs(linear.z-expected[2])<.0005&&after.owner_speeds.forward==speed&&
+                  std::abs(after.owner_speeds.magnitude-speed)<.0005F,
+                  "path destructor publishes scheduled speed along the spline tangent");
+            for(unsigned k=0;k<3;++k)check(std::abs(after.owner_motion.velocity[k]-expected[k])<.0005F&&
+                std::abs(after.rigid_body.velocity[k]-expected[k])<.0005F,
+                "replacement mover imports the spline exit velocity");
+        }
     }
     {
         // A selector1 body has alternate yaw momentum.474640 must reconstruct

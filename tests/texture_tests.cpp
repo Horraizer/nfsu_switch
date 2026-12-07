@@ -1590,6 +1590,59 @@ nfsu::TexturePack parse_raw(const std::vector<TexSpec>& specs, PackLayout* out =
     return nfsu::parse_texture_pack_at(layout.bytes.data(), layout.bytes.size(), 0);
 }
 
+void test_packed_p8_palettes() {
+    for(unsigned char code:{0x08,0x80,0x81})for(unsigned side:{4U,8U}) {
+        auto spec=p8_spec("P8_PACKED_"+std::to_string(code)+"_"+std::to_string(side),code);
+        spec.width=side;spec.height=side;spec.mips=side==4?2:1;
+        spec.pixels.clear();
+        const unsigned pixels=side*side+(spec.mips==2?side*side/4:0);
+        for(unsigned i=0;i<pixels;++i)spec.pixels.push_back(static_cast<unsigned char>(i));
+        Bytes palette(nfsu::kP8PaletteSize);
+        for(unsigned i=0;i<palette.size();++i)palette[i]=static_cast<unsigned char>(i*37+11);
+        Bytes stored=spec.pixels;stored.insert(stored.end(),palette.begin(),palette.end());
+        spec.blob=jdlz_literals(stored);
+        auto layout=build_pack({spec});
+        const auto info=layout.info_offsets[0];const auto base=get_u32(layout.bytes,info+48);
+        put_u32(layout.bytes,info+52,base+pixels);
+        const auto pack=parse(layout.bytes);
+        const bool valid=pack.ok()&&pack.textures.size()==1&&pack.textures[0].valid;
+        check(valid,"packed P8 palette after complete mip chain accepted");
+        if(valid) {
+            Bytes payload,rgba;nfsu::P8Palette extracted{};std::size_t unused=0;std::string error;
+            check(nfsu::texture_payload(layout.bytes.data(),layout.bytes.size(),pack.textures[0],payload,unused,error,&extracted)&&
+                  payload==spec.pixels&&unused==0&&std::equal(palette.begin(),palette.end(),extracted.begin()),
+                  "packed P8 index chain and every palette byte preserved: "+error);
+            check(nfsu::decode_level(nfsu::PixelFormat::p8,side,side,payload.data(),side*side,rgba,error,&extracted),"packed P8 expansion: "+error);
+            if(rgba.size()==side*side*4)for(unsigned i=0;i<side*side;++i) {
+                const auto at=unsigned(spec.pixels[i])*4;
+                check(rgba[i*4]==palette[at+2]&&rgba[i*4+1]==palette[at+1]&&
+                      rgba[i*4+2]==palette[at]&&rgba[i*4+3]==palette[at+3],
+                      "packed palette expands the original ARGB word without color/mask changes");
+            }
+        }
+        for(unsigned offset:{pixels-1,pixels+1}) {
+            auto broken=layout.bytes;put_u32(broken,info+52,base+offset);const auto bad=parse(broken);
+            check(bad.textures.size()==1&&!bad.textures[0].valid,"overlapping or unsupported palette position refused");
+        }
+        {
+            auto broken=layout.bytes;put_u32(broken,info+52,base+128);const auto bad=parse(broken);
+            check(bad.textures.size()==1&&!bad.textures[0].valid,"aligned header with packed JDLZ size refused");
+        }
+        {
+            auto short_spec=spec;Bytes short_data=stored;short_data.pop_back();short_spec.blob=jdlz_literals(short_data);
+            auto broken=build_pack({short_spec});put_u32(broken.bytes,broken.info_offsets[0]+52,get_u32(broken.bytes,broken.info_offsets[0]+48)+pixels);
+            const auto bad=parse(broken.bytes);check(bad.textures.size()==1&&!bad.textures[0].valid,"short packed palette refused");
+        }
+        {
+            auto short_spec=spec;short_spec.blob->pop_back();put_u32(*short_spec.blob,12,static_cast<unsigned>(short_spec.blob->size()));
+            auto broken=build_pack({short_spec});put_u32(broken.bytes,broken.info_offsets[0]+52,get_u32(broken.bytes,broken.info_offsets[0]+48)+pixels);
+            const auto bad=parse(broken.bytes);Bytes payload;nfsu::P8Palette extracted{};std::size_t unused=0;std::string error;
+            check(!bad.textures.empty()&&!nfsu::texture_payload(broken.bytes.data(),broken.bytes.size(),bad.textures[0],payload,unused,error,&extracted)&&payload.empty()&&
+                  std::all_of(extracted.begin(),extracted.end(),[](unsigned char x){return x==0;}),"truncated packed stream returns no partial indices or palette");
+        }
+    }
+}
+
 void test_raw_records() {
     {
         PackLayout layout;
@@ -2077,6 +2130,7 @@ int main() {
     test_export_safety();
     test_pack_set();
     test_pack_set_malformed();
+    test_packed_p8_palettes();
     test_raw_records();
 
     if (g_failures != 0) {

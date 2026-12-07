@@ -332,7 +332,8 @@ public:
         require(render_car_shadow(shadow,shadow_pose,track_options,background,stats,error),error);
         require(drive_place_instances(base,presented,session.spec(),car.scene.instances,
                                       &presented_animation),"car placement failed");
-        if(session.crash_windows_damaged())options.crash_windows=&crash_windows;
+        options.window_damage_parts=session.window_damage_parts();
+        if(options.window_damage_parts)options.crash_windows=&crash_windows;
         require(render_stock_frame(car,options,error),error);
         require(!tuned || car.stats.triangles_fallback == 0,
                 "tuned race car has fallback triangles");
@@ -452,7 +453,6 @@ int run(int argc, char** argv) {
     }
     require(!root.empty() && int(live)+int(!input.empty())+int(!generate.empty())==1,"choose one input mode and --root");
     if (live) {
-        if (!steering_seen) steering=RaceSteering::recovered_predicate1;
         if (!glows_seen) glows=true;
         if (!wet_road_seen) wet_road_reflections=true;
         if (!car_shading_seen) car_shading=true;
@@ -488,6 +488,7 @@ int run(int argc, char** argv) {
     SupportedRace selection;
     require(load_supported_race(root/"Frontend/FRONTB.LZC",root/"Global/GLOBALB.BUN",event_number,selection,error),error);
     require(info && slot.track==selection.slot.track,"race selection mismatch");
+    if (live && !steering_seen) steering=live_race_steering(selection.type==unsigned(RaceType::drift));
     // The selected car, resolved after the argument and output checks so
     // their refusals keep their order (tests/race_guards.cmake), and before
     // any course or scene loading (issue #315).
@@ -535,14 +536,15 @@ int run(int argc, char** argv) {
     }
     if (handling_telemetry && !explicit_performance) std::cout << "performance-levels legacy-stock\n";
     HandlingTelemetryLog handling_log(handling_telemetry ? stdout : nullptr);
-    if (steering_seen || handling_telemetry) std::cout << "steering " << race_steering_name(steering) << '\n';
     RaceSession session(course,spec,event_number==3?RaceSteering::recovered_predicate1:steering);
+    if (steering_seen || handling_telemetry) std::cout << "steering " << race_steering_name(session.steering_mode()) << '\n';
     ChaseCameraTable camera_table;
     require(load_race_camera_table(root/"Global/GLOBALB.BUN",selected_car,camera_table,error),error);
     require(session.set_camera_table(camera_table,error),error);
     if(live)session.use_retail_race_camera();
     RaceCrashRoad crash_road;
     if(live&&event_number!=3) {
+        session.set_damage_layout(car_damage_layout(scene.car,scene.shadow.low,scene.shadow.high));
         require(crash_road.load(root,slot.track,slot.direction,course,spec.handling,nullptr,error),error);
         require(session.set_crash_camera(&crash_road,kCrashCameraDefaultIntensity,slot.track,error),error);
     }

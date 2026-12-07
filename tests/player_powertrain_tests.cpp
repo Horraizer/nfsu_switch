@@ -579,6 +579,36 @@ void shift_cycle_and_differential_sync() {
     check(wheels[2].spin==wheels[3].spin,"airborne driven pair uses averaged synchronization");
 }
 
+void gearbox_contact_transition() {
+    using namespace nfsu;
+    const VehicleModel model(stock_240sx_vehicle_spec());
+    VehiclePose pose;pose.speed=25;
+    VehicleInput input;input.throttle=1;
+    for(bool lifting:{true,false}) {
+        VehicleState state;VehicleTelemetry t;
+        check(model.reset(state,pose),"contact transition resets moving car");
+        state.forces_prepared=true;
+        for(auto& w:state.wheels) w.contact=false;
+        state.wheels[3].contact=lifting;
+        state.wheels[2].spin=70;state.wheels[3].spin=80;
+        for(unsigned k=2;k<4;++k) {
+            state.wheels[k].prepared_slip=1.F;
+            state.wheels[k].prepared_sliding=true;
+        }
+        const VehicleFlatGround ground(lifting?-10.0:0.0);
+        check(model.step(state,input,ground,t,0,1.0/240.0,false),
+              "contact transition completes an ordinary solver slice");
+        // 46D8B0 reads the last 4783C0 wheel flags, before the new flags
+        // reach the tyre force callback in this same slice.
+        check(lifting?state.wheels[2].spin<state.wheels[3].spin:
+                      state.wheels[2].spin==state.wheels[3].spin,
+              "high-speed driven pair synchronizes against prior contact");
+        check(t.grounded_wheels==(lifting?0U:4U) &&
+              state.wheels[3].contact==!lifting && (state.wheels[3].prepared_load>0)==!lifting,
+              "tyre force and published contact consume the new strut result");
+    }
+}
+
 void retained_wheel_slip_epoch() {
     using namespace nfsu;
     const auto h=stock_240sx_handling();
@@ -1739,6 +1769,7 @@ int main() {
     original_cutoff_boundaries();
     service_brake_routing();
     publication_and_reset();wheel_history_and_player_brake();shift_cycle_and_differential_sync();
+    gearbox_contact_transition();
     retained_wheel_slip_epoch();
     owner_speed_domains();steered_constraint_witness();strut_hub_and_world_force_witness();
     outer_slice_and_selection_phase();

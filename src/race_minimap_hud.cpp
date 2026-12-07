@@ -34,7 +34,11 @@ bool append_race_minimap(const RaceSession& session,const RaceHudAtlas& atlas,
     if (!width || !height) return false;
     const auto& driver=local?session.rival(local-1):session;
     const auto& camera=driver.camera();
-    const MapPoint target{{float(camera.forward.x),float(camera.forward.y)}};
+    //5910F0 rotates the displayed direction by the mover's virtual +30
+    //angle (483390: rear view -> 8000). Keep the camera lag and filter,
+    //but undo the temporary look-back before updating either local map.
+    const float sign=camera.look_back?-1.F:1.F;
+    const MapPoint target{{sign*float(camera.forward.x),sign*float(camera.forward.y)}};
     update_race_minimap_direction(target,session.timing().step_ticks,
                                   driver.telemetry().resets,state);
     const auto angle=std::uint16_t(chase_angle(state.direction[1],state.direction[0])+0x8000);
@@ -107,11 +111,13 @@ bool append_race_minimap(const RaceSession& session,const RaceHudAtlas& atlas,
             const auto& in=piece.vertices[j];auto& out=frame.vertices[frame.quads*4+j];
             const float u=in.uvq[0]/in.uvq[2],v=in.uvq[1]/in.uvq[2];
             out.px=in.screen[0];out.py=in.screen[1];
-            out.pz=piece.route?200*in.uvq[2]:0;
+            out.pz=piece.route?200*in.uvq[2]:line?kRaceHudModulate2xVertexZ:0;
             out.u=(piece.route?tx+u*tw:tx+.5F+u*(tw-1))/kRaceHudAtlasWidth;
             out.v=(piece.route?ty+v*tw:ty+.5F+v*(tw-1))/kRaceHudAtlasSize;
-            // Explicit full-byte modulation for the existing final HUD pass.
-            for (int k=0;k<4;++k) out.color[k]=static_cast<unsigned char>(std::min(255,int(in.color[k])*2));
+            // START_LINE uses world.efx Modulate2x after sampling. Doubling
+            // its packed tint here would saturate every channel to white.
+            for (int k=0;k<4;++k)
+                out.color[k]=line?in.color[k]:static_cast<unsigned char>(std::min(255,int(in.color[k])*2));
         }
         ++frame.quads;
     }

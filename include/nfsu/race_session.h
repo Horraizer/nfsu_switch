@@ -152,7 +152,19 @@ public:
     bool set_crash_camera(const CrashCameraRoadSource*,unsigned intensity,unsigned track,std::string&);
     unsigned crash_camera_event()const noexcept{return crash_camera_.event();}
     bool crash_windows_damaged() const noexcept { return crash_windows_damaged_; }
+    void set_damage_layout(const CarDamageLayout& layout) {
+        spec_.damage_layout=layout;
+        model_.set_damage_layout(layout);
+    }
+    std::uint32_t window_damage_parts() const noexcept {
+        if(!crash_windows_damaged_) return car().panel_damage.parts;
+        std::uint32_t parts=0;
+        for(unsigned i=8;i<14;++i)
+            if(!spec_.damage_layout.ready() || spec_.damage_layout.sectors[i]>=0)parts|=3u<<(2*i);
+        return parts;
+    }
     float next_world_frame_seconds()const noexcept;
+    float terrain_effect_distance(const VehicleVec3& position,const RaceSession* second_driver=nullptr) const noexcept;
     bool crash_camera_enabled()const noexcept{return crash_source_!=nullptr;}
     double world_frame_seconds()const noexcept{return frame_seconds_;}
     std::uint64_t world_visual_frame()const noexcept{return crash_source_?std::uint64_t(visual_frames_):timing_.step;}
@@ -192,6 +204,7 @@ public:
                         const std::array<RaceRivalPlans,2>* drag_plans=nullptr,
                         RaceSimulationProfile* profile=nullptr,TimingService* timer=nullptr);
     bool human_rival() const noexcept {return human_rival_;}
+    void set_human_reset_source(VehicleRoadResetSource source){vehicle_.set_road_reset_source(source);}
     void enable_rival_physics_switching() noexcept;
     unsigned physical_selector() const noexcept {return physical_selector_;}
     // Physical lifecycle is interleaved with per-actor controller decisions.
@@ -200,14 +213,15 @@ public:
     bool set_planned_rivals(const std::vector<RaceRivalSetup>&,
                             const std::array<float,3>& low_slip,std::string& error,
                             unsigned player_grid = 1);
-    bool set_traffic(const std::filesystem::path&,const std::vector<RaceTrafficSetup>&,std::string&,unsigned density=1,std::uint32_t* random=nullptr);
+    bool set_traffic(const std::filesystem::path&,const std::vector<RaceTrafficSetup>&,std::string&,unsigned density=1,std::uint32_t* random=nullptr,int track_number=0);
     bool prepare_road_grid(float spacing,float clearance,std::string& error);
     std::uint32_t& world_random_state() noexcept {return world_random_?*world_random_:contact_seed_;}
     bool stage_traffic_grid(float spacing,float clearance,std::string& error);
     const RaceProps* props() const {return props_.get();}
     const VehiclePropContactFrame& prop_contacts() const {return prop_contacts_;}
     bool recycle_traffic_before_controllers(const AiRoadCursor* human_road,std::string& error);
-    const RaceTraffic* traffic() const {return traffic_.get();}
+    // The world manager also exists on tracks with an empty actor pool.
+    const RaceTraffic* traffic() const {return traffic_&&!traffic_->actors().empty()?traffic_.get():nullptr;}
     bool start(std::string& error,const VehiclePose* pose=nullptr,
                float countdown_step=kRaceCountdownStepSeconds,float cinematic_seconds=0,
                unsigned road_scene_slots=0,float road_scene_end_seconds=0);
@@ -347,6 +361,7 @@ private:
     RaceCameraWorld camera_world_;
     RaceCrashCamera crash_camera_;
     const CrashCameraRoadSource* crash_source_=nullptr;
+    VehicleVec3 terrain_effect_anchor_{};
     double frame_seconds_=kDriveFrameSeconds,external_frame_seconds_=0;
     double real_frame_seconds_=kDriveFrameSeconds;
     double steering_seconds_=0,visual_frames_=0;

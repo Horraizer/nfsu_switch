@@ -3,6 +3,7 @@
 #include "nfsu/prop_settling.h"
 #include "nfsu/car_collision_hull.h"
 #include "nfsu/track_ground.h"
+#include "nfsu/texture.h"
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -10,6 +11,13 @@
 #include <map>
 #include <limits>
 namespace nfsu {
+bool race_prop_excluded(int track,int direction,std::uint32_t model,float x,float y) noexcept {
+    //595B70: the reverse construction route omits these spawners, including
+    //the square boundary. This precedes proxy allocation and shape lookup.
+    if(track!=1201||direction!=1)return false;
+    if(model!=bin_hash("XO_CONSTRUCSIGNA_1B_00")&&model!=bin_hash("XO_PYLONA_1B_00"))return false;
+    return std::abs(x-660.F)<=20.F&&std::abs(y)<=20.F;
+}
 bool VehicleTrackSession::meet_prop(RaceProp& prop,const RaceContactBox& box,const RaceContactPose& history,
     const RaceContactJob& job,RaceContactContext& context,RacePairContact& result) {
     if(!started_)return false;
@@ -61,7 +69,8 @@ void RaceProps::convert_proxy(RaceProp& p,const TrackContactWorld& world) {
         p.state.rigid_body.position[2]+=lift;publish(p.state);
     }
 }
-bool RaceProps::load(const std::filesystem::path& root,std::string& error,const std::string& track_name) {
+bool RaceProps::load(const std::filesystem::path& root,std::string& error,const std::string& track_name,
+    int track_number,int direction) {
     if(!objects_.empty()){error="props already loaded";return false;}
     std::vector<unsigned char> image;const auto parsed=load_race_route_track(root/"Tracks"/track_name,image);
     if(!parsed.ok()){error="prop track image unavailable";return false;}
@@ -93,12 +102,15 @@ bool RaceProps::load(const std::filesystem::path& root,std::string& error,const 
     };walk(0,image.size(),0,image.size());
     if(!valid){error="invalid prop arrays";return false;}
     std::vector<RaceProp> next;next.reserve(placements.size());
+    std::vector<RacePropPlacement> excluded;
     for(std::size_t index=0;index<placements.size();++index) {
         const auto at=placements[index];
         const auto key=u(at);const auto d=definitions.find(key);const auto h=hulls.find(key);
-        // 595D80..595DD9 skips placements without a loaded definition.
-        // TRACKB1210 contains such unused placements; they are not bodies.
-        if(d==definitions.end())continue;
+        //595D80..595DD9: no loaded definition means no Virgin backlink.
+        //445B0D..445B39 hides its scenery just like a route-filtered spawn.
+        if(d==definitions.end()||race_prop_excluded(track_number,direction,u(at+8),f(at+96),f(at+100))) {
+            excluded.push_back({u(at+4)&65535U,u(at+4)>>16});continue;
+        }
         if(h==hulls.end()||h->second.points.empty()){error="prop shape absent";return false;}
         const auto def=d->second;RaceProp p;p.section=u(at+4)&65535;p.instance=u(at+4)>>16;p.model=u(at+8);
         // 596334 assigns a negative ID from the unfiltered placement index.
@@ -146,7 +158,7 @@ bool RaceProps::load(const std::filesystem::path& root,std::string& error,const 
     std::sort(proxy_order_.begin(),proxy_order_.end(),[&](std::size_t a,std::size_t b){
         return next[a].placement_bounds[0]<next[b].placement_bounds[0];
     });
-    objects_=std::move(next);error.clear();return true;
+    objects_=std::move(next);excluded_spawners_=std::move(excluded);error.clear();return true;
 }
 bool RaceProps::meet(VehicleState& car,const VehicleSpec& spec,const RaceContactBox& box,std::string& error,VehiclePropContactFrame* observed) {
     if(observed)observed->count=0;

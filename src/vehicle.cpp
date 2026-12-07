@@ -1606,7 +1606,7 @@ bool VehicleModel::step(VehicleState& state, const VehicleInput& raw_input,
                 static_cast<float>(wheel.compression_rate),static_cast<float>(suspension_dt));
             wheel.compression=refreshed.compression;
             wheel.compression_rate=refreshed.rate;
-            wheel.contact=refreshed.contact;
+            wheel_out[k].contact=refreshed.contact;
             overflow[k]=refreshed.overflow;
         }
         for (std::size_t k = 0; k < kVehicleWheelCount; ++k) {
@@ -1615,7 +1615,7 @@ bool VehicleModel::step(VehicleState& state, const VehicleInput& raw_input,
             const float x=static_cast<float>(wheel.compression);
             const float rate=wheel.compression_rate;
             if(!finite(rate)) return false;
-            if(!wheel.contact)continue;
+            if(!wheel_out[k].contact)continue;
             //46ABD0 refreshes the factory's ascending strut list.588580
             // consumes its partner immediately: the first strut in each
             // axle sees the previous compression, the second the new one.
@@ -1645,7 +1645,7 @@ bool VehicleModel::step(VehicleState& state, const VehicleInput& raw_input,
         const std::array<VehicleVec3,3> body_axes{{snapshot.column(0),snapshot.column(1),snapshot.column(2)}};
         for (std::size_t k=0;k<kVehicleWheelCount;++k) {
             auto& wheel=s.wheels[k];auto& out=wheel_out[k];auto& w=work[k];
-            out.compression=wheel.compression;out.contact=wheel.contact;
+            out.compression=wheel.compression;
             out.load=strut_force[k];out.surface=hits[k].hit?hits[k].surface:0;
             wheel.surface=out.surface;
             if(!player_surface_factors(wheel.surface,w.surface))return false;
@@ -1660,7 +1660,7 @@ bool VehicleModel::step(VehicleState& state, const VehicleInput& raw_input,
             w.parking=k>=2&&raw_input.handbrake?1.5F:0.0F;
             w.position_x=static_cast<float>(d_.attach[k].x);
             w.position_y=static_cast<float>(d_.attach[k].y);
-            const VehicleVec3 normal=wheel.contact?hits[k].normal:up;
+            const VehicleVec3 normal=out.contact?hits[k].normal:up;
             const std::array<VehicleVec3,3> local_axes=k<2?front_axes[k]:
                 std::array<VehicleVec3,3>{{v3(1,0,0),v3(0,1,0),v3(0,0,1)}};
             const float c=static_cast<float>(local_axes[0].x),sn=static_cast<float>(local_axes[0].y);
@@ -1675,10 +1675,10 @@ bool VehicleModel::step(VehicleState& state, const VehicleInput& raw_input,
             VehicleVec3 arm=hub_arm;
             const auto normal32=rigid_vector(normal);
             const auto hub=player_world_wheel_hub(s.rigid_body,rigid_vector(hub_local));
-            player_wheel_contact_point(wheel.contact_point,hub,normal32,h.wheels[k].radius,wheel.contact);
+            player_wheel_contact_point(wheel.contact_point,hub,normal32,h.wheels[k].radius,out.contact);
             w.load=player_wheel_contact_load(rigid_vector(across),normal32,w.load);
             if(!finite(w.load)) return false;
-            if (wheel.contact) {
+            if (out.contact) {
                 PlayerRigidVector arm32{};
                 for(unsigned j=0;j<3;++j) arm32[j]=wheel.contact_point[j]-s.rigid_body.position[j];
                 arm=public_vector(arm32);
@@ -1726,7 +1726,7 @@ bool VehicleModel::step(VehicleState& state, const VehicleInput& raw_input,
             // Port spawn/ground adapter: initialize owner support from the first
             // actual ground probes. This is not a recovered live actor spawn policy.
             s.published_support=0;
-            for(const auto& wheel:s.wheels) s.published_support+=wheel.contact?1U:0U;
+            for(const auto& wheel:wheel_out) s.published_support+=wheel.contact?1U:0U;
             s.published_gear=s.gear;
             // Supplied moving-spawn force preparation: initial ground probes
             // seed support before the first aero callback. This retains the
@@ -1769,6 +1769,12 @@ bool VehicleModel::step(VehicleState& state, const VehicleInput& raw_input,
             player_rigid_body_refresh(h,s.rigid_body);rigid_public_cache(s);
             suspension_dt=0.0;continue;
         }
+        }
+        // 46DB60 reads the preceding Wheel+155 on every component refresh.
+        // 4783C0 publishes the new strut contacts before the tyre force pass.
+        for(std::size_t k=0;k<kVehicleWheelCount;++k) {
+            work[k].contact=wheel_out[k].contact;
+            s.wheels[k].contact=wheel_out[k].contact;
         }
         // 47AC00 changes gravity for the next 585810 refresh. The current
         // force already contains the gravity contribution from refresh entry.

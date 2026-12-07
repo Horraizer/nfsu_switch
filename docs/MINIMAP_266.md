@@ -181,6 +181,18 @@ a race-stage4 fallback to its previous direction; a different fallback reads
 view-car direction slots `+0x90/+0x94`. A map driven directly by vehicle yaw
 would omit the camera/filter dependency.
 
+**R/M, rear-view correction.** Before the filter, `0x005910F0` rotates the
+view direction by the active mover virtual slot `+0x30`. The ordinary type17
+getter `0x00483390` returns `0x8000` when its rear-view byte `+0x45` is set
+by `0x00483370`, and zero otherwise. Thus looking back must not turn the
+map by half a revolution. `tools/minimap_rear_native.py` executes this helper,
+setter, getter and scalar matrix math for both view lists; it does not stub
+the direction result. `nfsu_race_minimap_rear_tests` checks fixed-pose
+hold/release, the retained camera dependency and filtered same-tick behavior;
+`nfsu_race_minimap_rear_retail` checks the actual local split-frame adapter
+with the original atlas and course, without constructing any network service.
+These remain bounded native/host checks, not Switch gameplay captures.
+
 **M.** With an explicitly stubbed camera direction, equal world ticks retain
 filter state/angle; changed direction changes it gradually. This is consumer
 evidence for a supplied pause or turn, not proof of the actual pause scheduler

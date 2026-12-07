@@ -33,10 +33,14 @@ using namespace nfsu;
 #include "career_road_native_cases.inc"
 #include "car_shadow_view_retail.inc"
 #include "start_car_wheels_scene_retail.inc"
+#include "car_glass_order_retail.inc"
 int main(int argc,char** argv) {
     try {
         if(argc<2||argc>4)throw std::runtime_error("retail-root [event] [steps]");
         const std::filesystem::path root=argv[1];
+        if(argc==3&&std::string(argv[2])=="--car-glass-order") {
+            verify_car_glass_order(root);return 0;
+        }
         if(argc==4&&std::string(argv[2])=="--finish-save-sweep") {
             CareerCatalog career;
             std::string error;
@@ -344,7 +348,7 @@ int main(int argc,char** argv) {
                     bind_post_race_tournament(values,run.session(),result,places,{{0,1,2,3}},labels);
                     check(values.at("Name1")==player_name&&values.at("PlayerRow")=="1"&&
                         !values.at("Name2").empty()&&!values.at("Name3").empty()&&!values.at("Name4").empty());
-                    menu.tournament(next);
+                    menu.tournament(next,places[0]==1);
                 }
                 menu.animate();
                 FrontendUiFrame ui;

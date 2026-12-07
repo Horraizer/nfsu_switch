@@ -279,6 +279,7 @@ bool VehicleTrackSession::configure_ai(float low_slip) {
 
 void VehicleTrackSession::select_rival_physics(unsigned selector,std::int32_t clock) {
     if(!ai_configured_&&selector!=1)return;
+    if(selector!=4)ai_path_body_release_motion(rival_path_,state_);
     if(selector==3&&started_) {
         auto placed=state_;VehicleTrackTelemetry telemetry;
         if(!reconstruct_ai_physics(placed,last_input_,last_ai_gear_request_,clock,telemetry))

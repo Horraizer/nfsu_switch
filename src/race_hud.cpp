@@ -1265,9 +1265,13 @@ void composite_race_hud(const RaceHudAtlas& atlas, const RaceHudFrame& frame,
                 auto* target=rgba+y*pitch+x*4;
                 const auto channel=[&](int k) {return unsigned(std::clamp(
                     w0*a.color[k]+w1*b.color[k]+w2*c.color[k]+.5F,0.0F,255.0F));};
-                const unsigned alpha=(unsigned(source[3])*channel(3)+127)/255;
+                const unsigned gain=a.pz==kRaceHudModulate2xVertexZ?2:1;
+                const auto modulate=[&](int k) {
+                    return std::min(255u,(unsigned(source[k])*channel(k)*gain+127)/255);
+                };
+                const unsigned alpha=modulate(3);
                 for (int k=0;k<3;++k) {
-                    const unsigned tint=(channel(k)*unsigned(source[k])+127)/255;
+                    const unsigned tint=modulate(k);
                     target[k]=static_cast<unsigned char>((tint*alpha+
                         unsigned(target[k])*(255-alpha)+127)/255);
                 }

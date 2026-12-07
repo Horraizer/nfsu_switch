@@ -93,7 +93,8 @@ struct TextureRecord {
     std::uint32_t hash = 0;            // info +36
     std::uint32_t class_hash = 0;      // info +40
     std::uint32_t virtual_offset = 0;  // info +48
-    // info +52. TEXTURES.BIN: align_up(+48 + +56, 128). Embedded GLOBALB
+    // info +52. JDLZ P8: palette virtual start; relative to +48 it is
+    // data_size (packed) or align_up(data_size,128). Embedded raw GLOBALB
     // packs: a palette offset, not an end (see docs/FORMATS.md).
     std::uint32_t virtual_end = 0;
     std::uint32_t data_size = 0;       // info +56, all mip levels
@@ -310,7 +311,8 @@ bool jdlz_decompress(
 
 // Returns the full mip chain of a valid texture from the file image:
 // JDLZ-decompressed, or copied unchanged for raw storage (unused_input 0).
-// P8 JDLZ blobs append zero padding to 128 bytes and a 1024-byte palette;
+// P8 JDLZ blobs append a 1024-byte palette at the offset in info +52,
+// either packed after the chain or following zero padding to 128 bytes;
 // the returned payload excludes both, and p8_palette receives the palette
 // when requested. Raw P8 palettes are read through info +52 when requested.
 bool texture_payload(

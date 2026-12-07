@@ -187,6 +187,15 @@ int main(int argc,char** argv) {
             build_race_lap_hud_panel(race_lap_hud_snapshot(trial.course().route,timing,0,true,trial.time_limit_ticks()),RaceLapHudStyle::native5,panel);
             check(panel.current_valid&&!panel.current_held&&panel.fields[0].text.data()==std::string(witness.text),"native4A1932 countdown overrides completed-lap hold");
         }
+        for(unsigned round=1;round<=4;++round) {
+            CareerTournament series;series.event=80;series.round=round;
+            for(unsigned r=0;r<round;++r)series.places[r]={{1,2,3,4}};
+            series.places[round-1]={{4,2,3,1}};
+            check(series.outcome(false)==(round==4?TournamentRoundOutcome::lost:TournamentRoundOutcome::retry_or_quit),
+                "First Dibs: native 5A2BA0 blocks Next on a wreck; 5A2F10 blocks the final win");
+            check(series.outcome(true)==(round==4?TournamentRoundOutcome::won:TournamentRoundOutcome::next_race),
+                "a normal last-place finish preserves advancement and aggregate victory");
+        }
         for(const auto& witness:kNativeTournament) {
             CareerTournament tournament;tournament.event=6;tournament.round=witness.count;
             for(unsigned r=0;r<kRaceEventRaceSlots;++r)for(unsigned actor=0;actor<4;++actor)tournament.places[r][actor]=witness.places[r][actor];
@@ -872,6 +881,17 @@ int main(int argc,char** argv) {
             check(restored.tournament.round==1&&restored.tournament.places==campaign.tournament.places,"restore exact standings without replaying a reward");
             check(!catalog.tournament_round_finished(restored,{{1,1,3,4}},error)&&restored.tournament.round==1,"invalid standings cannot advance");
             check(catalog.tournament_round_finished(restored,{{1,3,2,4}},error)&&restored.bank==bank_before,"second round has no career event cash");
+            {
+                auto failed=restored;
+                check(apply_career_race_result(catalog,failed,4,{{4,1,2,3}},0,error,false),"commit a final-round Totaled");
+                check(failed.bank==bank_before&&failed.status[6]!=kEventStatusWon&&!failed.tournament.event,
+                    "two wins cannot override a final wreck even at the top of the points table");
+                auto early=campaign;
+                check(apply_career_race_result(catalog,early,4,{{4,1,2,3}},0,error,false)&&
+                    early.page==CareerPage::map&&!early.tournament.event&&early.races_lost==campaign.races_lost+1,
+                    "an intermediate wreck can be retried or abandoned but cannot advance");
+                check(catalog.event_loss_message()=="Sorry, you lost this event.  Please try again.","retail loss notification");
+            }
             check(catalog.tournament_round_finished(restored,{{2,1,3,4}},error),"last round resolves aggregate victory");
             check(restored.status[6]==kEventStatusWon&&!restored.tournament.event&&restored.selected_event==7,"aggregate win opens TJ challenge");
             check(restored.bank==bank_before+catalog.media(6)->reward[restored.difficulty],"one tournament prize");

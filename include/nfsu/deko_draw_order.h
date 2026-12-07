@@ -26,6 +26,15 @@ inline bool deko_draw_in_opaque_pass(bool sky, bool blend, bool alpha_tested,
     return sky ? sky_with_opaque : !blend && !alpha_tested && depth_write;
 }
 
+// Other actors must already exist behind transparent vehicle glass. Its
+// native window layers and decals belong to the same stable tail. Additive
+// non-depth-writing effects retain their source position after the glass;
+// drawing them early would absorb the lamp glow into the window blend.
+inline bool deko_actor_before_glass(bool blend, bool intact_window,
+                                    bool window_layer, bool additive_effect=false) {
+    return !window_layer && !(blend && (intact_window || additive_effect));
+}
+
 // Preserve the source index (uniform address) and order for every cube face.
 // View 0 is shared by all faces; views 10..15 belong to one face. Group runs
 // once instead of rescanning the entire cube draw list six times per frame.

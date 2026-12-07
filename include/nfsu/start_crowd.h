@@ -42,6 +42,11 @@ public:
     StartCrowd();
     ~StartCrowd();
     bool load(FileSystemService&, const std::filesystem::path&, std::string&, unsigned scene=2338, unsigned track=1003, const std::string& region="L1RA");
+    // Persistent resource slots for unanimated WorldObjects in authored NIS
+    // groups. Visibility follows the selected group, without rebasing poses.
+    bool load_scene_models(FileSystemService&,const std::filesystem::path&,std::string&,
+                           unsigned track,const std::string& region);
+    bool scene_model_visible(std::size_t draw,unsigned scene) const;
     RaceStartClock clock() const;
     bool load_camera(FileSystemService&,const std::filesystem::path&,unsigned scene,
                      const std::string& region,RaceStartClock&,std::string&);
@@ -62,6 +67,8 @@ public:
     std::size_t actor_count() const;
     std::uint64_t bytes() const;
 private:
+    bool load_models(FileSystemService&,const std::filesystem::path&,std::string&,
+                     unsigned scene,unsigned track,const std::string& region,bool scene_models);
     bool load_camera_clip(FileSystemService&,const std::filesystem::path&,unsigned scene,
                           const std::string& region,RaceStartClock&,bool finish,std::string&);
     bool sample_camera(double frame,double clock,OrbitCamera&,unsigned width,unsigned height) const;

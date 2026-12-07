@@ -136,7 +136,7 @@ private:
     bool stage_drag_grid(float spacing,float clearance,std::int32_t clock,std::string&);
     bool stage_ordinary_grid(float spacing,float clearance,std::int32_t clock,std::string&);
     bool spawn(unsigned,const std::array<const VehicleState*,4>&,std::uint64_t,std::string&);
-    bool relocate_ordinary(unsigned,std::uint32_t,float,bool,const AiRoadCursor*,std::string&);
+    bool relocate(unsigned,std::uint32_t,float,bool,const AiRoadCursor*,std::string&);
     bool prepare_world(std::string&);
     bool plan(unsigned,std::uint32_t,std::string&);
     bool retire(unsigned,std::string&);

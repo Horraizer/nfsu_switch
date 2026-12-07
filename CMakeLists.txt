@@ -337,6 +337,11 @@ if(NFSU_BUILD_TESTS)
     nfsu_enable_warnings(nfsu_texture_tests)
     add_test(NAME nfsu_texture_tests COMMAND nfsu_texture_tests)
 
+    add_executable(nfsu_car_paint_view_tests tests/car_paint_view_tests.cpp)
+    target_link_libraries(nfsu_car_paint_view_tests PRIVATE nfsu_render)
+    nfsu_enable_warnings(nfsu_car_paint_view_tests)
+    add_test(NAME nfsu_car_paint_view_tests COMMAND nfsu_car_paint_view_tests)
+
     add_executable(nfsu_render_tests
         tests/render_tests.cpp
     )
@@ -1713,6 +1718,34 @@ if(NFSU_BUILD_TESTS)
     nfsu_enable_warnings(nfsu_speed_blur_tests)
     add_test(NAME nfsu_speed_blur_tests COMMAND nfsu_speed_blur_tests)
 
+    # Compile the real Switch gate and image expressions on the host. Watch
+    # the renderer so a CPP-only regression cannot leave generated code stale.
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+        "${CMAKE_CURRENT_SOURCE_DIR}/switch/deko_renderer.cpp")
+    file(READ "${CMAKE_CURRENT_SOURCE_DIR}/switch/deko_renderer.cpp" deko_blur_source)
+    string(REGEX MATCH "\n[ ]*speed_blur_enabled=([^;]+);" deko_blur_match "${deko_blur_source}")
+    set(deko_blur_gate "${CMAKE_MATCH_1}")
+    string(REGEX MATCH "dk::ImageView color_view[{]([^}]+)[}];" deko_blur_match "${deko_blur_source}")
+    set(deko_blur_render "${CMAKE_MATCH_1}")
+    string(REGEX MATCH "full[.]initialize[(]dk::ImageView[{]([^}]+)[}][)];" deko_blur_match "${deko_blur_source}")
+    set(deko_blur_sample "${CMAKE_MATCH_1}")
+    string(REGEX MATCH "pass[(]3,2,([a-z_]+),scene_target[.]width" deko_blur_match "${deko_blur_source}")
+    set(deko_blur_composite "${CMAKE_MATCH_1}")
+    if(deko_blur_composite STREQUAL "composite")
+        string(REGEX MATCH "dk::ImageView composite[{]([^}]+)[}];" deko_blur_match "${deko_blur_source}")
+        set(deko_blur_composite "${CMAKE_MATCH_1}")
+    endif()
+    foreach(part gate render sample composite)
+        if(NOT deko_blur_${part})
+            message(FATAL_ERROR "Switch blur ${part} expression missing")
+        endif()
+    endforeach()
+    configure_file(tests/deko_speed_blur_equations.h.in generated/deko_speed_blur_equations.h @ONLY)
+    add_executable(nfsu_deko_speed_blur_tests tests/deko_speed_blur_tests.cpp)
+    target_include_directories(nfsu_deko_speed_blur_tests PRIVATE include ${CMAKE_CURRENT_BINARY_DIR}/generated)
+    nfsu_enable_warnings(nfsu_deko_speed_blur_tests)
+    add_test(NAME nfsu_deko_speed_blur_tests COMMAND nfsu_deko_speed_blur_tests)
+
     add_executable(nfsu_nitrous_tests tests/nitrous_tests.cpp)
     target_link_libraries(nfsu_nitrous_tests PRIVATE nfsu_drive_controls nfsu_sha256)
     nfsu_enable_warnings(nfsu_nitrous_tests)
@@ -1850,7 +1883,13 @@ if(NFSU_BUILD_TESTS)
     target_link_libraries(nfsu_world_motion_tests PRIVATE nfsu_race_run nfsu_posix_file_system nfsu_arg_path)
     nfsu_enable_warnings(nfsu_world_motion_tests)
     add_test(NAME nfsu_world_motion_tests COMMAND nfsu_world_motion_tests)
+    add_executable(nfsu_world_static_visual_retail_tests tests/world_static_visual_retail_tests.cpp)
+    target_link_libraries(nfsu_world_static_visual_retail_tests PRIVATE nfsu_race_run nfsu_posix_file_system nfsu_arg_path)
+    nfsu_enable_warnings(nfsu_world_static_visual_retail_tests)
     if(NFSU_RETAIL_ROOT)
+        add_test(NAME nfsu_world_static_visual_retail COMMAND nfsu_world_static_visual_retail_tests "${NFSU_RETAIL_ROOT}")
+        set_tests_properties(nfsu_world_static_visual_retail PROPERTIES LABELS retail
+            FIXTURES_REQUIRED nfsu_retail_read_only TIMEOUT 90)
         add_test(NAME nfsu_world_motion_retail COMMAND nfsu_world_motion_tests "${NFSU_RETAIL_ROOT}")
         set_tests_properties(nfsu_world_motion_retail PROPERTIES LABELS retail
             FIXTURES_REQUIRED nfsu_retail_read_only TIMEOUT 90)
@@ -1870,6 +1909,23 @@ if(NFSU_BUILD_TESTS)
     if(NFSU_RETAIL_ROOT)
         add_test(NAME nfsu_race_world_contact_retail COMMAND nfsu_race_world_contact_tests "${NFSU_RETAIL_ROOT}")
         set_tests_properties(nfsu_race_world_contact_retail PROPERTIES LABELS retail
+            FIXTURES_REQUIRED nfsu_retail_read_only TIMEOUT 60)
+    endif()
+    add_executable(nfsu_race_prop_filter_tests tests/race_prop_filter_tests.cpp)
+    target_link_libraries(nfsu_race_prop_filter_tests PRIVATE nfsu_race_run nfsu_posix_file_system)
+    nfsu_enable_warnings(nfsu_race_prop_filter_tests)
+    add_test(NAME nfsu_race_prop_filter_tests COMMAND nfsu_race_prop_filter_tests)
+    if(NFSU_RETAIL_ROOT)
+        add_test(NAME nfsu_race_prop_filter_retail COMMAND nfsu_race_prop_filter_tests "${NFSU_RETAIL_ROOT}")
+        set_tests_properties(nfsu_race_prop_filter_retail PROPERTIES LABELS retail
+            FIXTURES_REQUIRED nfsu_retail_read_only TIMEOUT 60)
+    endif()
+    add_executable(nfsu_race_prop_visibility_tests tests/race_prop_visibility_tests.cpp)
+    target_link_libraries(nfsu_race_prop_visibility_tests PRIVATE nfsu_lan_scene)
+    nfsu_enable_warnings(nfsu_race_prop_visibility_tests)
+    if(NFSU_RETAIL_ROOT)
+        add_test(NAME nfsu_race_prop_visibility_retail COMMAND nfsu_race_prop_visibility_tests "${NFSU_RETAIL_ROOT}")
+        set_tests_properties(nfsu_race_prop_visibility_retail PROPERTIES LABELS retail
             FIXTURES_REQUIRED nfsu_retail_read_only TIMEOUT 60)
     endif()
     add_executable(nfsu_ai_track_tests tests/ai_track_tests.cpp)
@@ -1907,6 +1963,10 @@ if(NFSU_BUILD_TESTS)
     target_link_libraries(nfsu_race_minimap_hud_tests PRIVATE nfsu_race_hud nfsu_image nfsu_arg_path)
     nfsu_enable_warnings(nfsu_race_minimap_hud_tests)
     add_test(NAME nfsu_race_minimap_hud_tests COMMAND nfsu_race_minimap_hud_tests)
+    add_executable(nfsu_race_minimap_rear_tests tests/race_minimap_rear_tests.cpp)
+    target_link_libraries(nfsu_race_minimap_rear_tests PRIVATE nfsu_race_hud nfsu_lan_scene nfsu_image nfsu_arg_path)
+    nfsu_enable_warnings(nfsu_race_minimap_rear_tests)
+    add_test(NAME nfsu_race_minimap_rear_tests COMMAND nfsu_race_minimap_rear_tests)
     add_executable(nfsu_minimap_tests tests/minimap_tests.cpp)
     target_link_libraries(nfsu_minimap_tests PRIVATE nfsu_minimap nfsu_arg_path)
     nfsu_enable_warnings(nfsu_minimap_tests)
@@ -2022,6 +2082,11 @@ if(NFSU_BUILD_TESTS)
         message(FATAL_ERROR "Missing actual particle zero-sample equation")
     endif()
     file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/generated/particle_zero_equation.h" "${particle_equation}\n")
+    add_executable(nfsu_race_particle_tiles_tests tests/race_particle_tiles_tests.cpp)
+    target_include_directories(nfsu_race_particle_tiles_tests PRIVATE include ${CMAKE_CURRENT_BINARY_DIR}/generated)
+    add_dependencies(nfsu_race_particle_tiles_tests nfsu_shader_manifest)
+    nfsu_enable_warnings(nfsu_race_particle_tiles_tests)
+    add_test(NAME nfsu_race_particle_tiles_tests COMMAND nfsu_race_particle_tiles_tests)
     add_executable(nfsu_race_particle_shader_tests tests/race_particle_shader_tests.cpp)
     target_include_directories(nfsu_race_particle_shader_tests PRIVATE include ${CMAKE_CURRENT_BINARY_DIR}/generated)
     add_dependencies(nfsu_race_particle_shader_tests nfsu_shader_manifest)
@@ -2128,7 +2193,13 @@ add_test(NAME nfsu_race_effect_source_tests
     target_link_libraries(nfsu_start_car_wheels_tests PRIVATE nfsu_frontend nfsu_race_run nfsu_posix_file_system)
     nfsu_enable_warnings(nfsu_start_car_wheels_tests)
     add_test(NAME nfsu_start_car_wheels_tests COMMAND nfsu_start_car_wheels_tests)
+    add_executable(nfsu_nis_start_ground_retail_tests tests/nis_start_ground_retail_tests.cpp)
+    target_link_libraries(nfsu_nis_start_ground_retail_tests PRIVATE nfsu_frontend nfsu_race_run nfsu_posix_file_system)
+    nfsu_enable_warnings(nfsu_nis_start_ground_retail_tests)
     add_executable(nfsu_career_tests tests/career_tests.cpp)
+    add_executable(nfsu_vinyl_garage_tests tests/vinyl_garage_tests.cpp)
+    target_link_libraries(nfsu_vinyl_garage_tests PRIVATE nfsu_frontend nfsu_posix_file_system nfsu_track_render)
+    nfsu_enable_warnings(nfsu_vinyl_garage_tests)
     add_executable(nfsu_career_magazine_menu_tests tests/career_magazine_menu_tests.cpp)
     target_link_libraries(nfsu_career_magazine_menu_tests PRIVATE nfsu_frontend nfsu_posix_file_system nfsu_arg_path)
     nfsu_enable_warnings(nfsu_career_magazine_menu_tests)
@@ -2136,6 +2207,9 @@ add_test(NAME nfsu_race_effect_source_tests
         COMMAND ${CMAKE_COMMAND} "-DROOT=${PROJECT_SOURCE_DIR}" -P "${PROJECT_SOURCE_DIR}/tests/career_magazine_app_guards.cmake")
     target_link_libraries(nfsu_career_tests PRIVATE nfsu_frontend nfsu_posix_file_system nfsu_arg_path)
     nfsu_enable_warnings(nfsu_career_tests)
+    add_executable(nfsu_frontend_atlas_residency_tests tests/frontend_atlas_residency_tests.cpp)
+    target_link_libraries(nfsu_frontend_atlas_residency_tests PRIVATE nfsu_frontend nfsu_posix_file_system)
+    nfsu_enable_warnings(nfsu_frontend_atlas_residency_tests)
     add_executable(nfsu_frontend_tests tests/frontend_tests.cpp)
     target_link_libraries(nfsu_frontend_tests PRIVATE nfsu_frontend nfsu_frontend_music nfsu_race_run nfsu_posix_file_system)
     nfsu_enable_warnings(nfsu_frontend_tests)
@@ -2173,11 +2247,17 @@ add_test(NAME nfsu_race_effect_source_tests
     target_link_libraries(nfsu_texture_filter_selection_tests PRIVATE nfsu_race_run nfsu_posix_file_system nfsu_frame_compare nfsu_track_render nfsu_arg_path)
     nfsu_enable_warnings(nfsu_texture_filter_selection_tests)
     add_executable(nfsu_rival_action_retail_tests tests/rival_action_retail_tests.cpp)
+    add_executable(nfsu_human_grid_road_retail_tests tests/human_grid_road_retail_tests.cpp)
+    target_link_libraries(nfsu_human_grid_road_retail_tests PRIVATE nfsu_race_run nfsu_frontend nfsu_posix_file_system nfsu_arg_path)
+    nfsu_enable_warnings(nfsu_human_grid_road_retail_tests)
     target_link_libraries(nfsu_rival_action_retail_tests PRIVATE nfsu_race_run nfsu_frontend nfsu_posix_file_system nfsu_arg_path)
     nfsu_enable_warnings(nfsu_rival_action_retail_tests)
     add_executable(nfsu_drag_steering_retail_tests tests/drag_steering_retail_tests.cpp)
     target_link_libraries(nfsu_drag_steering_retail_tests PRIVATE nfsu_race_run nfsu_frontend nfsu_posix_file_system nfsu_arg_path)
     nfsu_enable_warnings(nfsu_drag_steering_retail_tests)
+    add_executable(nfsu_drag_finish_retail_tests tests/drag_finish_retail_tests.cpp)
+    target_link_libraries(nfsu_drag_finish_retail_tests PRIVATE nfsu_race_run nfsu_frontend nfsu_race_audio nfsu_posix_file_system nfsu_arg_path)
+    nfsu_enable_warnings(nfsu_drag_finish_retail_tests)
     add_executable(nfsu_drag_tournament_paths_retail_tests tests/drag_tournament_paths_retail_tests.cpp)
     target_link_libraries(nfsu_drag_tournament_paths_retail_tests PRIVATE nfsu_race_run nfsu_frontend nfsu_posix_file_system nfsu_arg_path)
     nfsu_enable_warnings(nfsu_drag_tournament_paths_retail_tests)
@@ -2332,6 +2412,13 @@ if(NFSU_BUILD_TESTS)
             message(FATAL_ERROR "NFSU_RETAIL_ROOT is not a directory: ${NFSU_RETAIL_ROOT}")
         endif()
         set(nfsu_retail_work ${CMAKE_CURRENT_BINARY_DIR}/nfsu_retail)
+        if(WIN32)
+            add_test(NAME nfsu_desktop_live_steering_retail
+                COMMAND ${CMAKE_COMMAND} -DRACE=$<TARGET_FILE:nfsu_race> -DROOT=${NFSU_RETAIL_ROOT}
+                    -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/desktop_live_steering.cmake)
+            set_tests_properties(nfsu_desktop_live_steering_retail PROPERTIES LABELS retail
+                FIXTURES_REQUIRED nfsu_retail_read_only TIMEOUT 120)
+        endif()
         add_test(NAME nfsu_circuit1005_retail COMMAND nfsu_circuit1005_tests "${NFSU_RETAIL_ROOT}")
         add_test(NAME nfsu_ordinary_world_retail COMMAND nfsu_ordinary_world_retail_tests "${NFSU_RETAIL_ROOT}")
         add_test(NAME nfsu_route_scenery_retail COMMAND nfsu_route_scenery_retail_tests "${NFSU_RETAIL_ROOT}")
@@ -2347,9 +2434,18 @@ if(NFSU_BUILD_TESTS)
                 FAIL_REGULAR_EXPRESSION "FAIL:")
         endforeach()
         add_test(NAME nfsu_rival_action_ug0_retail COMMAND nfsu_rival_action_retail_tests "${NFSU_RETAIL_ROOT}" 0)
+        add_test(NAME nfsu_human_grid_road_retail COMMAND nfsu_human_grid_road_retail_tests "${NFSU_RETAIL_ROOT}")
+        set_tests_properties(nfsu_human_grid_road_retail PROPERTIES LABELS retail
+            FIXTURES_REQUIRED nfsu_retail_read_only TIMEOUT 120)
         add_test(NAME nfsu_rival_action_event8_retail COMMAND nfsu_rival_action_retail_tests "${NFSU_RETAIL_ROOT}" 8)
+        add_test(NAME nfsu_rival_road_clock_retail COMMAND nfsu_rival_action_retail_tests "${NFSU_RETAIL_ROOT}" 69)
         add_test(NAME nfsu_rival_action_event19_retail COMMAND nfsu_rival_action_retail_tests "${NFSU_RETAIL_ROOT}" 19)
         add_test(NAME nfsu_drag_steering_event4_retail COMMAND nfsu_drag_steering_retail_tests "${NFSU_RETAIL_ROOT}" 4 0)
+        add_test(NAME nfsu_drag_lane_release_retail COMMAND nfsu_drag_steering_retail_tests "${NFSU_RETAIL_ROOT}" 79 0)
+        add_test(NAME nfsu_drag_finish_rsx_retail COMMAND nfsu_drag_finish_retail_tests
+            "${NFSU_RETAIL_ROOT}" "${PROJECT_SOURCE_DIR}/tests/recordings/straight_up_rsx_hard.txt")
+        set_tests_properties(nfsu_drag_finish_rsx_retail PROPERTIES LABELS retail
+            FIXTURES_REQUIRED nfsu_retail_read_only TIMEOUT 120)
         foreach(round RANGE 0 2)
             add_test(NAME nfsu_drag_steering_event9_round${round}_retail COMMAND nfsu_drag_steering_retail_tests "${NFSU_RETAIL_ROOT}" 9 ${round})
             add_test(NAME nfsu_drag_paths_event9_round${round}_retail COMMAND nfsu_drag_tournament_paths_retail_tests "${NFSU_RETAIL_ROOT}" ${round})
@@ -2375,10 +2471,10 @@ if(NFSU_BUILD_TESTS)
         set_tests_properties(nfsu_drag_paths_event9_round0_retail nfsu_drag_paths_event9_round1_retail
             nfsu_drag_paths_event9_round2_retail PROPERTIES LABELS retail
             FIXTURES_REQUIRED nfsu_retail_read_only TIMEOUT 1800)
-        set_tests_properties(nfsu_drag_steering_event4_retail nfsu_drag_steering_event9_round0_retail
+        set_tests_properties(nfsu_drag_lane_release_retail nfsu_drag_steering_event4_retail nfsu_drag_steering_event9_round0_retail
             nfsu_drag_steering_event9_round1_retail nfsu_drag_steering_event9_round2_retail
             PROPERTIES LABELS retail FIXTURES_REQUIRED nfsu_retail_read_only TIMEOUT 1800)
-        set_tests_properties(nfsu_rival_action_ug0_retail nfsu_rival_action_event8_retail nfsu_rival_action_event19_retail PROPERTIES
+        set_tests_properties(nfsu_rival_action_ug0_retail nfsu_rival_action_event8_retail nfsu_rival_action_event19_retail nfsu_rival_road_clock_retail PROPERTIES
             LABELS retail FIXTURES_REQUIRED nfsu_retail_read_only TIMEOUT 1800)
         set_tests_properties(nfsu_ordinary_world_retail PROPERTIES
             LABELS retail FIXTURES_REQUIRED nfsu_retail_read_only TIMEOUT 1800)
@@ -2470,6 +2566,14 @@ if(NFSU_BUILD_TESTS)
         add_test(NAME nfsu_race_water_birth_retail COMMAND nfsu_race_water_birth_tests "${NFSU_RETAIL_ROOT}/Global/GLOBALB.BUN")
         set_tests_properties(nfsu_race_water_birth_retail PROPERTIES
             FIXTURES_REQUIRED nfsu_retail_read_only LABELS retail TIMEOUT 180)
+        add_test(NAME nfsu_race_minimap_rear_retail
+            COMMAND nfsu_race_minimap_rear_tests --retail "${NFSU_RETAIL_ROOT}")
+        set_tests_properties(nfsu_race_minimap_rear_retail PROPERTIES
+            FIXTURES_REQUIRED nfsu_retail_read_only LABELS retail TIMEOUT 180)
+        add_test(NAME nfsu_minimap_rear_native_retail
+            COMMAND ${Python3_EXECUTABLE} -B "${PROJECT_SOURCE_DIR}/tools/minimap_rear_native.py" --root "${NFSU_RETAIL_ROOT}")
+        set_tests_properties(nfsu_minimap_rear_native_retail PROPERTIES
+            FIXTURES_REQUIRED nfsu_retail_read_only LABELS retail TIMEOUT 30)
         add_test(NAME nfsu_minimap_retail COMMAND nfsu_minimap_tests --retail "${NFSU_RETAIL_ROOT}")
         set_tests_properties(nfsu_minimap_retail PROPERTIES
             FIXTURES_REQUIRED nfsu_retail_read_only LABELS retail TIMEOUT 180)
@@ -2488,6 +2592,9 @@ if(NFSU_BUILD_TESTS)
         set_tests_properties(nfsu_quick_rival_visual_retail PROPERTIES LABELS retail FIXTURES_REQUIRED nfsu_retail_read_only)
         add_test(NAME nfsu_quick_race_retail COMMAND nfsu_career_tests "${NFSU_RETAIL_ROOT}" --quick-race)
         add_test(NAME nfsu_kr_vinyl_retail COMMAND nfsu_career_tests "${NFSU_RETAIL_ROOT}" --kr-vinyl)
+        add_test(NAME nfsu_vinyl_garage_retail COMMAND nfsu_vinyl_garage_tests "${NFSU_RETAIL_ROOT}")
+        set_tests_properties(nfsu_vinyl_garage_retail PROPERTIES
+            LABELS retail FIXTURES_REQUIRED nfsu_retail_read_only TIMEOUT 600)
         add_test(NAME nfsu_bonus_cars_retail COMMAND nfsu_career_tests "${NFSU_RETAIL_ROOT}" --bonus-cars)
         set_tests_properties(nfsu_bonus_cars_retail PROPERTIES LABELS retail FIXTURES_REQUIRED nfsu_retail_read_only TIMEOUT 300)
         set_tests_properties(nfsu_kr_vinyl_retail PROPERTIES LABELS retail FIXTURES_REQUIRED nfsu_retail_read_only TIMEOUT 600)
@@ -2495,6 +2602,10 @@ if(NFSU_BUILD_TESTS)
         add_test(NAME nfsu_career_info_retail COMMAND nfsu_career_tests "${NFSU_RETAIL_ROOT}" --info verify)
         set_tests_properties(nfsu_career_info_retail PROPERTIES LABELS retail FIXTURES_REQUIRED nfsu_retail_read_only TIMEOUT 180)
         add_test(NAME nfsu_career_retail COMMAND nfsu_career_tests "${NFSU_RETAIL_ROOT}")
+        add_test(NAME nfsu_frontend_atlas_residency_retail
+            COMMAND nfsu_frontend_atlas_residency_tests "${NFSU_RETAIL_ROOT}")
+        set_tests_properties(nfsu_frontend_atlas_residency_retail PROPERTIES
+            LABELS retail FIXTURES_REQUIRED nfsu_retail_read_only TIMEOUT 180)
         add_test(NAME nfsu_career_magazine_menu_retail COMMAND nfsu_career_magazine_menu_tests "${NFSU_RETAIL_ROOT}")
         add_test(NAME nfsu_career_magazine_camera_return_retail
             COMMAND nfsu_career_magazine_menu_tests "${NFSU_RETAIL_ROOT}" --camera-return)
@@ -2581,6 +2692,9 @@ if(NFSU_BUILD_TESTS)
         set_tests_properties(nfsu_tournament_start_skip_retail PROPERTIES LABELS retail
             FIXTURES_REQUIRED nfsu_retail_read_only TIMEOUT 180)
         add_test(NAME nfsu_race_start_camera_retail COMMAND nfsu_start_crowd_check "${NFSU_RETAIL_ROOT}")
+        add_test(NAME nfsu_nis_start_ground_retail COMMAND nfsu_nis_start_ground_retail_tests "${NFSU_RETAIL_ROOT}")
+        set_tests_properties(nfsu_nis_start_ground_retail PROPERTIES LABELS retail
+            FIXTURES_REQUIRED nfsu_retail_read_only TIMEOUT 180)
         add_test(NAME nfsu_race_finish_hud_retail COMMAND nfsu_race_finish_hud_tests "${NFSU_RETAIL_ROOT}")
         set_tests_properties(nfsu_race_finish_hud_retail PROPERTIES LABELS retail
             FIXTURES_REQUIRED nfsu_retail_read_only TIMEOUT 180)
@@ -2824,7 +2938,7 @@ if(NFSU_BUILD_TESTS)
         set_tests_properties(nfsu_career_fixed_native_retail PROPERTIES
             LABELS retail FIXTURES_REQUIRED nfsu_retail_read_only WORKING_DIRECTORY ${PROJECT_SOURCE_DIR} TIMEOUT 900)
         foreach(nfsu_owner_native ai_driver_wiring race_actor_retirement camera_presentation
-                camera_surge career_unique_reward career_tournament career_magazine career_magazine_tasks frontend_magazine_camera)
+                camera_surge career_unique_reward career_tournament career_magazine career_magazine_tasks frontend_magazine_camera nis_start_ground)
             add_test(NAME nfsu_${nfsu_owner_native}_native_retail
                 COMMAND ${Python3_EXECUTABLE} -B
                     ${PROJECT_SOURCE_DIR}/tests/original_native_audit.py
@@ -2877,6 +2991,11 @@ if(NFSU_BUILD_TESTS)
             COMMAND ${CMAKE_COMMAND} -E env NFSU_CAREER_SCENE_CHECK=1 NFSU_CAREER_SHADOW_SILHOUETTE=1
                 NFSU_CAREER_ZONE_BACKING=1 $<TARGET_FILE:nfsu_career_races_tests> "${NFSU_RETAIL_ROOT}" 2 0)
         set_tests_properties(nfsu_car_shadow_silhouette_retail nfsu_car_shadow_silhouette_sprint_retail PROPERTIES
+            LABELS retail FIXTURES_REQUIRED nfsu_retail_read_only
+            WORKING_DIRECTORY ${PROJECT_SOURCE_DIR} TIMEOUT 180)
+        add_test(NAME nfsu_car_glass_order_retail
+            COMMAND nfsu_career_races_tests "${NFSU_RETAIL_ROOT}" --car-glass-order)
+        set_tests_properties(nfsu_car_glass_order_retail PROPERTIES
             LABELS retail FIXTURES_REQUIRED nfsu_retail_read_only
             WORKING_DIRECTORY ${PROJECT_SOURCE_DIR} TIMEOUT 180)
         add_test(NAME nfsu_career_dry_scene_retail

@@ -25,6 +25,12 @@ struct IntroGridActor {
     std::unique_ptr<CarNeonAsset> neon;
     CarGlowAnchors glow_anchors{};
 };
+// The PC tournament advances its round descriptor while the configured traffic
+// slots remain in RaceParameters. Each track builds new actors and poses.
+struct TournamentTrafficRoster {
+    unsigned event=0;
+    std::vector<int> car_types;
+};
 struct IntroGrid {
     std::shared_ptr<const Event0SetupDescriptor> setup;
     VehicleTrackCourse course;
@@ -41,7 +47,8 @@ bool load_race_grid(const std::filesystem::path& root,unsigned event,const std::
                      const RaceCarDress* owned_dress=nullptr,unsigned race_index=0,
                      GridPlayerVisuals player_visuals=GridPlayerVisuals::prepare,const QuickRaceOptions* quick=nullptr,
                      std::optional<std::uint32_t> traffic_roster_seed=std::nullopt,
-                     std::optional<std::uint32_t> campaign_seed_before_settings=std::nullopt);
+                     std::optional<std::uint32_t> campaign_random=std::nullopt,
+                     TournamentTrafficRoster* tournament_traffic=nullptr);
 bool load_quick_race_traffic(const std::filesystem::path&,const SupportedRaceSelection&,
     unsigned density,std::vector<IntroGridActor>&,std::string& error);
 // Common real roster/session setup; planner and driver own live AI behavior.

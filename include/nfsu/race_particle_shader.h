@@ -5,6 +5,9 @@
 #include <cstring>
 
 namespace nfsu {
+inline bool race_vehicle_smoke_draw(const RecordedDraw& draw) {
+    return draw.name=="race-car/particle/smoke/0";
+}
 // This is the fallback9 world.efx equation only. With this blend contract a
 // zero sampled alpha is a color no-op; no depth or alpha-channel write can be
 // removed. Other shaders and opaque/depth-writing/alpha-tested draws retain
