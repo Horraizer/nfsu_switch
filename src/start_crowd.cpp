@@ -1,5 +1,7 @@
 #include "nfsu/start_crowd.h"
+#include "nfsu/nis_camera_ground.h"
 #include "nfsu/eagl_animation.h"
+#include "nfsu/world_motion.h"
 #include "nfsu/texture_decode.h"
 #include "nfsu/geometry.h"
 #include "nfsu/track.h"
@@ -153,7 +155,9 @@ void sample_release_cars(const CarMotionChannels& cars,RaceStartClock& timing) {
         };
         // 47C580 plays car channels at half speed and holds the last key.
         auto& keys=tracks->slots[i];
-        const auto count=std::min(frames,(timing.release+1)/2+1);
+        // The second native controller starts one second ahead, including
+        // keys beyond release. Retain them for its steering look-ahead.
+        const auto count=frames;
         keys.reserve(count);
         for(unsigned frame=0;frame<count;++frame)keys.push_back(decode_pose(frame));
         const auto m=pose_matrix(sample_car_keys(keys,timing.release*.5F));
@@ -332,10 +336,18 @@ struct StartCrowd::Data {
         std::size_t vertex=0,index=0;
         float speed=1;double sampled=-1;
     };
-    struct Actor {Matrix local;std::size_t clip=0,first_draw=0,draws=0;float speed=1;bool starter=false;};
+    struct Actor {
+        Matrix local;std::size_t clip=0,first_draw=0,draws=0;float speed=1;
+        bool starter=false;unsigned scene=0,identity=0;
+        Matrix placed{};
+        float ground_height=0;double ground_clock=-1;
+    };
     std::vector<Clip> clips;std::vector<Actor> actors;RenderTextureSet textures;RecordedCommands commands;
     std::size_t active=0,upload_base=0;std::uint64_t resident=0;
     Matrix anchor{};bool anchored=false,visible=false;
+    const TrackContactWorld* camera_world=nullptr;
+    TrackGroundCache camera_ground;
+    NisCameraGround camera_height;
     std::uint32_t post_go_frames=0, release_frame=0, go_frame=0;
     unsigned animated_slots=0;
     std::array<RoadStartCarTransform,4> release_cars{};
@@ -345,6 +357,7 @@ struct StartCrowd::Data {
     std::array<std::vector<double>,4> finish_travel;
     unsigned finish_loop_start=0,finish_loop_end=0;
     std::array<std::array<TrackGroundCache,kVehicleWheelCount>,4> finish_ground;
+    std::array<TrackGroundCache,kVehicleWheelCount> start_car_ground;
     // Signed authored root travel, prepared once, sampled by the same clock.
     std::vector<double> car_travel;
     std::vector<std::size_t> camera_cuts;
@@ -408,9 +421,12 @@ bool draw_road_start_scene(FileSystemService& fs,const std::filesystem::path& ro
 
 bool select_race_finish_scene(FileSystemService& fs,const std::filesystem::path& root,
                               unsigned racers,unsigned place,unsigned track,
-                              unsigned variant,unsigned& scene,std::string& error) {
+                              unsigned variant,unsigned& scene,std::string& error,unsigned local_humans) {
     // 47BED0 and 68A7A0..68A7FA. Place means the race result, not
     // the campaign objective or accumulated tournament position.
+    //47BEEE checks the local-player count first. Network participants
+    //each have one local view; the shared local split uses scene2322.
+    if(local_humans==2) {scene=2322;error.clear();return true;}
     if(racers==1 || track==1104) {
         scene=place==1?2322:racers==1?2326:2323;
         error.clear();return true;
@@ -431,6 +447,7 @@ bool StartCrowd::load_finish_camera(FileSystemService& fs,const std::filesystem:
         if(!load_camera_clip(fs,root,scene,region,unused,true,error))return false;
         data_->anchor=anchor;
         data_->anchored=true;
+        data_->camera_world=&course.world;
         return true;
     }catch(const std::exception& e) {error=e.what();return false;}
 }
@@ -557,25 +574,47 @@ bool StartCrowd::load_camera_clip(FileSystemService& fs,const std::filesystem::p
     }catch(const std::exception& e){error=e.what();return false;}
 }
 bool StartCrowd::load(FileSystemService& fs,const std::filesystem::path& root,std::string& error,unsigned scene,unsigned track_number,const std::string& requested_region) {
+    return load_models(fs,root,error,scene,track_number,requested_region,false);
+}
+bool StartCrowd::load_scene_models(FileSystemService& fs,const std::filesystem::path& root,
+                                  std::string& error,unsigned track_number,const std::string& region) {
+    return load_models(fs,root,error,0,track_number,region,true);
+}
+bool StartCrowd::scene_model_visible(std::size_t draw,unsigned scene) const {
+    if(!scene)return false;
+    for(const auto& actor:data_->actors)
+        if(draw>=actor.first_draw&&draw-actor.first_draw<actor.draws)return actor.scene==scene;
+    return false;
+}
+bool StartCrowd::load_models(FileSystemService& fs,const std::filesystem::path& root,std::string& error,
+                             unsigned scene,unsigned track_number,const std::string& requested_region,bool scene_models) {
     try {
         const std::string region=track_number==1301 && requested_region=="L1RA"?"L1RB":requested_region;
         need(region.size()==4 && std::all_of(region.begin(),region.end(),[](unsigned char c){return (c>='A'&&c<='Z')||(c>='0'&&c<='9');}),"start crowd region");
         auto next=std::make_unique<Data>();
         auto track=read_crowd_file(fs,root/("Tracks/TRACKB"+std::to_string(track_number)+".LZC"),16*1024*1024);Bytes decoded;std::size_t unused=0;
         need(jdlz_decompress(track.data(),track.size(),16*1024*1024,decoded,unused,error),"crowd TRACKB decode");
-        View tb(decoded);struct Record {Matrix local;std::uint32_t mesh,animation,skeleton;float speed;bool starter;};std::vector<Record> records;
+        View tb(decoded);struct Record {Matrix local;std::uint32_t mesh,animation,skeleton;float speed;bool starter;unsigned scene,identity;};std::vector<Record> records;
         for(auto c:chunks(tb,0,tb.size))if(c.id==0x3b300)for(auto a=align(c.at+8,16);a+160<=c.end;a+=160) {
             const bool starter=tb.u32(a)==0x59eeb6b1;
-            if((tb.u32(a)!=0x4186bfa8 && !starter) || tb.u32(a+12)!=scene)continue;
+            if(scene_models) {
+                const auto animation=tb.u32(a+128)|tb.u32(a+132)|tb.u32(a+136)|tb.u32(a+140);
+                if(!tb.u32(a+12)||!tb.u32(a+144)||
+                   !world_static_model(tb.u32(a),tb.u32(a+8),tb.u32(a+80),animation))continue;
+                need(tb.u32(a+112)==0,"parented static NIS model is unsupported");
+            }else if((tb.u32(a)!=0x4186bfa8 && !starter) || tb.u32(a+12)!=scene)continue;
             Record r{};for(unsigned k=0;k<16;++k)r.local[k]=tb.f32(a+16+4*k);
             r.mesh=tb.u32(a+80);r.animation=tb.u32(a+140);r.skeleton=tb.u32(a+144);r.speed=tb.f32(a+148);
+            r.scene=tb.u32(a+12);r.identity=tb.u32(a+4);
+            if(scene_models)r.speed=1;
             need(r.speed>0 && r.speed<=4,"crowd playback speed");
             // 5799AE: compound skeletal clips use half the 30Hz clock.
             if(starter)r.speed*=.5F;
             r.starter=starter;
             records.push_back(r);
         }
-        need(!records.empty() && records.size()<=64,"start scene actors absent");
+        need(records.size()<=64&&(scene_models||!records.empty()),"start scene actors absent");
+        if(records.empty()){data_=std::move(next);error.clear();return true;}
         Bytes().swap(track);Bytes().swap(decoded);
         auto common=read_crowd_file(fs,root/"Global/INGAMEB.BUN",32*1024*1024);View cb(common);std::map<std::uint32_t,Skeleton> skeletons;
         for(auto c:chunks(cb,0,cb.size))if(c.id==0xe34009) {
@@ -596,10 +635,13 @@ bool StartCrowd::load(FileSystemService& fs,const std::filesystem::path& root,st
             stream.insert(stream.end(),bytes.begin(),bytes.end());
             return position;
         };
+        std::vector<std::uint32_t> available_models;
         for(const auto& c:parts)if(c.id==0x80134010) {
             bool wanted=false;
             for(const auto& h:parts)if(h.id==0x134011 && h.at>=c.at && h.end<=c.end) {
-                wanted=std::any_of(records.begin(),records.end(),[&](const Record& r){return r.mesh==h.mesh_hash;});break;
+                wanted=std::any_of(records.begin(),records.end(),[&](const Record& r){return r.mesh==h.mesh_hash;});
+                if(wanted)available_models.push_back(h.mesh_hash);
+                break;
             }
             if(!wanted)continue;
             const auto header=c.at-8;auto bytes=read_range(fs,stream_path,header,std::size_t(c.end-header));
@@ -610,9 +652,16 @@ bool StartCrowd::load(FileSystemService& fs,const std::filesystem::path& root,st
             const auto m=mesh(View(probe),{c.id,prefix,probe.size()});
             crowd_textures.insert(crowd_textures.end(),m.textures.begin(),m.textures.end());append(header,bytes);
         }
+        if(scene_models) {
+            // Native591E40 has no draw when the model is not resident.
+            records.erase(std::remove_if(records.begin(),records.end(),[&](const Record& r){
+                return std::find(available_models.begin(),available_models.end(),r.mesh)==available_models.end();
+            }),records.end());
+            if(records.empty()){data_=std::move(next);error.clear();return true;}
+        }
         bool in_scene=false;
         std::vector<std::size_t> scene_banks;
-        for(const auto& c:parts)if(c.id==0xe34010 || c.id==0x34035) {
+        for(const auto& c:parts)if(!scene_models&&(c.id==0xe34010 || c.id==0x34035)) {
             const auto header=c.at-8;auto bytes=read_range(fs,stream_path,header,std::size_t(c.end-header));
             if(c.id==0x34035) {
                 in_scene=bytes.size()>=16&&View(bytes).u32(12)==scene;
@@ -650,7 +699,7 @@ bool StartCrowd::load(FileSystemService& fs,const std::filesystem::path& root,st
         bool scene_timing_found=false;
         CarMotionChannels car_channels;
         std::vector<std::uint32_t> camera_hashes;
-        for(auto c:chunks(sb,0,sb.size,true))if(c.id==0x34035 && c.end-c.at>=0x84 && sb.u32(c.at+12)==scene) {
+        for(auto c:chunks(sb,0,sb.size,true))if(!scene_models&&c.id==0x34035 && c.end-c.at>=0x84 && sb.u32(c.at+12)==scene) {
             const auto a=c.at+8;
             if(sb.u32(a+0x6c)) {
                 const auto count=sb.u32(a+8);need(count && count<=5,"drift start camera count");
@@ -660,7 +709,7 @@ bool StartCrowd::load(FileSystemService& fs,const std::filesystem::path& root,st
         for(auto c:chunks(sb,0,sb.size,true)) {
             // 47B890 binds 34035 payload directly; 47F0AC reads end (+64)
             // and countdown end (+68). Scene 2338 is the UG0 DDay start.
-            if(c.id==0x34035 && c.end-c.at>=0x84 && sb.u32(c.at+12)==scene) {
+            if(!scene_models&&c.id==0x34035 && c.end-c.at>=0x84 && sb.u32(c.at+12)==scene) {
                 need(!scene_timing_found,"duplicate crowd scene timing");
                 const auto end=sb.u32(c.at+8+0x64),go=sb.u32(c.at+8+0x68);
                 need(end>=go && end<=0x7fffffffU,"invalid crowd scene timing");
@@ -672,7 +721,7 @@ bool StartCrowd::load(FileSystemService& fs,const std::filesystem::path& root,st
                     if(std::any_of(records.begin(),records.end(),[&](const Record& r){return r.mesh==id;}))meshes.emplace(id,c);
                 }
             }
-            if(c.id==0xe34010) {
+            if(!scene_models&&c.id==0xe34010) {
                 const auto at=align(c.at+8,16);Elf e(View(sb.p+at,c.end-at));
                 for(const auto& s:e.symbols)if(s.first=="__AnimationBank:::bank") {
                     const auto n=e.data.u32(s.second+4),ptr=e.data.u32(s.second+12),names=e.data.u32(s.second+16);need(n<1024,"crowd bank size");
@@ -687,7 +736,7 @@ bool StartCrowd::load(FileSystemService& fs,const std::filesystem::path& root,st
                 }
             }
         }
-        need(scene_timing_found,"crowd scene timing absent");
+        need(scene_models||scene_timing_found,"crowd scene timing absent");
         if(next->release_frame) {
             RaceStartClock timing;
             timing.release=next->release_frame;
@@ -729,20 +778,29 @@ bool StartCrowd::load(FileSystemService& fs,const std::filesystem::path& root,st
             next->camera_cuts.push_back(next->camera_poses.size());
             }
         }
-        std::map<std::tuple<std::uint32_t,std::uint32_t,float>,std::size_t> clips;std::vector<std::uint32_t> wanted;
+        std::map<std::tuple<std::uint32_t,std::uint32_t,std::uint32_t,float>,std::size_t> clips;std::vector<std::uint32_t> wanted;
         for(const auto& r:records) {
-            need(meshes.count(r.mesh) && anim_index.count(r.animation) && skeletons.count(r.skeleton),"crowd actor resource missing");
-            auto key=std::make_tuple(r.mesh,r.animation,r.speed);auto found=clips.find(key);std::size_t index;
+            need(meshes.count(r.mesh) && (scene_models||anim_index.count(r.animation)) && skeletons.count(r.skeleton),"crowd actor resource missing");
+            auto key=std::make_tuple(r.mesh,r.animation,r.skeleton,r.speed);auto found=clips.find(key);std::size_t index;
             if(found==clips.end()) {
                 index=next->clips.size();clips[key]=index;Data::Clip c;c.mesh=mesh(sb,meshes.at(r.mesh));
+                c.skeleton=skeletons.at(r.skeleton);c.speed=r.speed;
+                if(scene_models) {
+                    // No mover is authored. Preserve the model reference pose,
+                    // using the same metre conversion as its inverse binds.
+                    auto pose=c.skeleton.pose;
+                    for(auto& bone:pose)for(unsigned k=8;k<11;++k)bone[k]*=.01F;
+                    c.frames.push_back(std::move(pose));
+                }else {
                 const auto& anim=animations.at(anim_index.at(r.animation));const auto frames=anim.first.data.word(anim.second+10);
                 need(frames && frames<=1024,"crowd clip frame count");
-                c.skeleton=skeletons.at(r.skeleton);c.speed=r.speed;c.frames.reserve(frames);
+                c.frames.reserve(frames);
                 for(unsigned f=0;f<frames;++f) {
                     auto pose=c.skeleton.pose;const auto count=anim.first.data.word(anim.second+8);
                     need(count==3,"crowd compound channel count");
                     for(unsigned k=0;k<count;++k)channel(anim.first.data,anim.first.data.u32(anim.second+12+4*k),f,pose);
                     c.frames.push_back(std::move(pose));
+                }
                 }
                 c.pose=c.frames.front();c.world.resize(c.pose.size());c.skin.resize(c.pose.size());
                 c.vertices.reserve(c.mesh.vertices.size());skin_pose(c.pose,c.skeleton,c.world,c.skin);
@@ -750,7 +808,7 @@ bool StartCrowd::load(FileSystemService& fs,const std::filesystem::path& root,st
                 for(auto h:c.mesh.textures)wanted.push_back(h);
                 next->clips.push_back(std::move(c));
             }else index=found->second;
-            next->actors.push_back({r.local,index,0,0,r.speed,r.starter});
+            next->actors.push_back({r.local,index,0,0,r.speed,r.starter,r.scene,r.identity});
         }
         std::sort(wanted.begin(),wanted.end());wanted.erase(std::unique(wanted.begin(),wanted.end()),wanted.end());
         const auto packs=parse_texture_pack_set(stream.data(),stream.size());RenderTextureSource source;source.bytes=&stream;source.wanted=&wanted;
@@ -768,7 +826,7 @@ bool StartCrowd::load(FileSystemService& fs,const std::filesystem::path& root,st
         // duplicate whole-mesh poses or per-frame allocation is required.
         for(auto& c:next->clips) {
             c.vertex=table.resources.size();UploadResource r;r.name="crowd/current-pose";
-            r.kind=UploadResourceKind::vertex_buffer;r.memory=UploadMemory::buffer;r.streamed_vertices=true;
+            r.kind=UploadResourceKind::vertex_buffer;r.memory=UploadMemory::buffer;r.streamed_vertices=!scene_models;
             r.data=reinterpret_cast<const unsigned char*>(c.vertices.data());r.bytes=c.vertices.size()*sizeof(MeshVertex);
             r.element_bytes=sizeof(MeshVertex);r.elements=c.vertices.size();r.alignment=alignof(MeshVertex);
             table.resources.push_back(r);++table.totals.vertex_buffers;table.totals.vertex_bytes+=r.bytes;
@@ -790,7 +848,8 @@ bool StartCrowd::load(FileSystemService& fs,const std::filesystem::path& root,st
         for(auto& a:next->actors) {
             const auto& c=next->clips[a.clip];a.first_draw=next->commands.owning_draws().size();
             for(const auto& m:c.mesh.materials) {
-                RecordedDraw d;d.name="start-crowd/actor";d.vertex_resource=c.vertex;d.index_resource=c.index;
+                RecordedDraw d;d.name=scene_models?"scene-world/"+std::to_string(a.identity):"start-crowd/actor";d.vertex_resource=c.vertex;d.index_resource=c.index;
+                if(scene_models)std::copy(a.local.begin(),a.local.end(),d.placement.rows);
                 const auto h=c.mesh.textures[m.texture_slot];need(texture_resources.count(h)!=0,"crowd texture unresolved");d.texture_resource=texture_resources.at(h);
                 d.vertex_count=std::uint32_t(c.vertices.size());d.first_index=m.first_index;d.index_count=m.index_count;
                 for(const auto& p:shader_manifest::kPrograms)if(std::strcmp(p.name,"car_textured")==0) {d.program=&p;for(std::size_t i=0;i<p.variant_count;++i)if(std::strcmp(p.variants[i].name,"opaque")==0)d.pipeline=p.variants[i];}
@@ -798,6 +857,7 @@ bool StartCrowd::load(FileSystemService& fs,const std::filesystem::path& root,st
                 next->commands.owning_draws().push_back(d);++a.draws;
             }
         }
+        if(scene_models)next->active=next->commands.owning_draws().size();
         data_=std::move(next);error.clear();return true;
     }catch(const std::exception& e) {error=e.what();return false;}
 }
@@ -819,21 +879,18 @@ void StartCrowd::frame(const RaceSession& session) {
     if(!data_->active && data_->camera_poses.empty())return;
     if(!data_->anchored) {
         // 47CAC0 selects ForwardStartLine(0), not the player's grid slot.
-        // 47CB50 aligns its plane with the road and adds the scene rotation.
+        // 47CB50 supplies yaw and translation; 579A3D..579ABB then queries
+        // the road separately for every compound skeletal actor, including
+        // the starter. A distant root need not share the line's height.
         data_->anchor=start_anchor(session.course());
-        for(const auto& actor:data_->actors) {
+        data_->camera_world=&session.course().world;
+        for(auto& actor:data_->actors) {
             auto world=multiply(actor.local,data_->anchor);
-            if(!actor.starter) {
-                const float authored_height=actor.local[14]*data_->anchor[10];
-                const float plane_z=world[14]-authored_height;
-                TrackGroundCache cache;
-                TrackContact floor;
-                // The anchor plane is only tangent at the start line. Keep
-                // authored offsets and avoid snapping to another road deck.
-                if(query_track_ground(session.course().world,{world[12],world[13],plane_z},cache,floor) &&
-                   std::abs(floor.point[2]-plane_z)<1.F)
-                    world[14]=floor.point[2]+authored_height;
-            }
+            TrackGroundCache cache;
+            TrackContact floor;
+            if(query_track_ground(session.course().world,{world[12],world[13],world[14]},cache,floor))
+                world[14]=floor.point[2];
+            actor.placed=world;actor.ground_height=world[14];actor.ground_clock=-1;
             for(std::size_t i=0;i<actor.draws;++i)
                 std::copy(world.begin(),world.end(),data_->commands.owning_draws()[actor.first_draw+i].placement.rows);
         }
@@ -849,6 +906,36 @@ void StartCrowd::frame(const RaceSession& session) {
             need(eagl::blend_pose(c.frames[first][i],c.frames[second][i],fraction,c.pose[i]),"crowd interpolated quaternion invalid");
         skin_pose(c.pose,c.skeleton,c.world,c.skin);skin_mesh(c.mesh,c.skin,c.vertices);c.sampled=phase;
     }
+    if(data_->visible)for(auto& actor:data_->actors)if(actor.starter) {
+        // NISFlagGirl57BD3E enables579C7B's animated-root ground follower.
+        // The cinematic mover's +24 predicate returns true (577FD0).
+        // Chase489600 requests the .75m offset only for the forward bumper
+        // view; the normal chase views retain the authored scene position.
+        auto world=actor.placed;
+        if(!session.start_cinematic()&&session.camera().pov==2&&!session.camera().look_back) {
+            world[12]+=.75F*data_->anchor[4];
+            world[13]+=.75F*data_->anchor[5];
+        }
+        const auto point=multiply(data_->clips[actor.clip].world.front(),world);
+        const double clock=double(session.start_scene_ticks());
+        if(clock<actor.ground_clock) {
+            actor.ground_height=actor.placed[14];actor.ground_clock=-1;
+        }
+        if(clock!=actor.ground_clock) {
+            TrackGroundCache cache;
+            TrackContact floor;
+            if(query_track_ground(session.course().world,{point[12],point[13],point[14]},cache,floor)) {
+                // 579D87..579DAA retains half the preceding world height.
+                const float retained=.5F*actor.ground_height;
+                const float incoming=.5F*floor.point[2];
+                actor.ground_height=retained+incoming;
+            }
+            actor.ground_clock=clock;
+        }
+        world[14]=actor.ground_height;
+        for(std::size_t i=0;i<actor.draws;++i)
+            std::copy(world.begin(),world.end(),data_->commands.owning_draws()[actor.first_draw+i].placement.rows);
+    }
 }
 namespace {
 class AuthoredStartCarMotion final : public RaceStartCarMotion {
@@ -856,12 +943,49 @@ public:
     AuthoredStartCarMotion(const VehicleTrackCourse& course,std::shared_ptr<const RoadStartCarKeys> keys)
         : course_(course),keys_(std::move(keys)),anchor_(start_anchor(course)) {}
     bool sample(unsigned slot,float seconds,const VehicleSpec& spec,VehicleVec3& position,
-                PlayerRigidMatrix& axes,std::string& error) override {
+                PlayerRigidMatrix& axes,std::string& error,
+                CarAnimationState* animation,double* steering) override {
         try {
-            need(slot<keys_->slots.size()&&!keys_->slots[slot].empty()&&std::isfinite(seconds),
+            need(slot<keys_->slots.size()&&!keys_->slots[slot].empty()&&std::isfinite(seconds)&&seconds>=0,
                  "unbound start NIS car or invalid time");
-            const auto pose=sample_car_keys(keys_->slots[slot],seconds*15.F);
-            ground_scene_car(multiply(pose_matrix(pose),anchor_),course_,spec,ground_[slot],position,axes);
+            const auto& keys=keys_->slots[slot];
+            if(seconds<previous_seconds_[slot]) {
+                clocks_[slot]={};sampled_[slot]=false;previous_seconds_[slot]=0;
+            }
+            const float dt=seconds-previous_seconds_[slot];
+            auto& clock=clocks_[slot];
+            // GetLength (GC802113BC) returns the key count, not last index.
+            // UpdateAnimatedCars checks cursor/30*speed + dt before advancing
+            // a controller. On its finishing update it snaps to the end and
+            // suppresses wheel distance (GC800875A8..80087650).
+            const auto advance=[&](float& cursor) {
+                return advance_road_start_car(cursor,dt,unsigned(keys.size()));
+            };
+            const bool finished=advance(clock.current);
+            advance(clock.future);
+            const float frame=clock.current;
+            const auto world=multiply(pose_matrix(sample_car_keys(keys,frame)),anchor_);
+            ground_scene_car(world,course_,spec,ground_[slot],position,axes);
+            if(steering) {
+                // PC47C47A / GC800873DC advances the second controller by1s.
+                const auto future=multiply(pose_matrix(sample_car_keys(keys,clock.future)),anchor_);
+                const auto word=std::uint16_t(track_angle(future[0],future[1])-track_angle(world[0],world[1]));
+                const int signed_word=word>=0x8000U?int(word)-65536:int(word);
+                *steering=double(signed_word)*(6.28318530717958647692/65536.0);
+            }
+            // PC47C854..47C8E5 / GC8008795C..80087A64: first placement,
+            // zero time and held final keys add no wheel travel. The distance
+            // is planar and unsigned, independent of the published0.1m/s.
+            float distance=0;
+            if(sampled_[slot]&&dt>0&&!finished) {
+                const float x=world[12]-previous_xy_[slot][0],y=world[13]-previous_xy_[slot][1];
+                distance=std::sqrt(x*x+y*y);
+            }
+            if(animation&&distance>0)for(unsigned w=0;w<kVehicleWheelCount;++w)
+                animation->wheel_phase[w]=road_start_wheel_phase(float(animation->wheel_phase[w]),distance,
+                    float(spec.handling.wheels[w].radius));
+            previous_xy_[slot]={{world[12],world[13]}};
+            previous_seconds_[slot]=seconds;sampled_[slot]=true;
             return true;
         }catch(const std::exception& e){error=e.what();return false;}
     }
@@ -869,8 +993,31 @@ private:
     const VehicleTrackCourse& course_;
     std::shared_ptr<const RoadStartCarKeys> keys_;
     Matrix anchor_;
+    struct Clock {float current=0,future=15;};
+    std::array<Clock,4> clocks_{};
     std::array<std::array<TrackGroundCache,kVehicleWheelCount>,4> ground_{};
+    std::array<std::array<float,2>,4> previous_xy_{};
+    std::array<float,4> previous_seconds_{};
+    std::array<bool,4> sampled_{};
 };
+}
+float road_start_wheel_phase(float previous,float distance,float radius) noexcept {
+    if(!(radius>0)||distance==0)return previous;
+    // GC80087A40..80087A64; preserve its single-precision order and final FMA.
+    // This equals distance/radius mathematically, without dropping the old
+    // per-wheel phase or replacing genuine rolling/spinning live animation.
+    constexpr float pi=3.141590118408203125F;
+    const float circumference=(radius+radius)*pi;
+    const float turns=distance/circumference;
+    // Use the double overload before the binary32 store, as in car_shadow:
+    // the host MinGW fmaf routine does not preserve the fused result.
+    return float(std::fma(double(turns+turns),double(pi),double(previous)));
+}
+bool advance_road_start_car(float& frame,float seconds,unsigned key_count) noexcept {
+    const float end=float(key_count);
+    const bool finished=float(std::fma(double(frame/30.F),.5,double(seconds)))>(end/30.F)*.5F;
+    frame=finished?end:frame+(.5F*seconds)*30.F;
+    return finished;
 }
 std::unique_ptr<RaceStartCarMotion> make_road_start_motion(const VehicleTrackCourse& course,
         std::shared_ptr<const RoadStartCarKeys> keys,std::string& error) {
@@ -911,8 +1058,7 @@ bool StartCrowd::car(const RaceSession& session,VehicleState& out,CarAnimationSt
     const float f=float(frame-double(a));
     Pose pose;
     if(!eagl::blend_pose(data_->car_poses[a],data_->car_poses[b],f,pose))return false;
-    const auto m=multiply(pose_matrix(pose),data_->anchor),last=multiply(pose_matrix(data_->car_poses.back()),data_->anchor);
-    const double heading=std::atan2(m[1],m[0]);
+    const auto m=multiply(pose_matrix(pose),data_->anchor);
     if(animation) {
         const double travel=data_->car_travel[a]+double(f)*(data_->car_travel[b]-data_->car_travel[a]);
         for(unsigned w=0;w<kVehicleWheelCount;++w) {
@@ -920,13 +1066,18 @@ bool StartCrowd::car(const RaceSession& session,VehicleState& out,CarAnimationSt
             if(radius>0)animation->wheel_phase[w]=std::remainder(session.animation().wheel_phase[w]+travel/radius,6.28318530717958647692);
         }
     }
-    out=session.car();out.position.x+=m[12]-last[12];out.position.y+=m[13]-last[13];
-    out.orientation={std::cos(heading*.5),0,0,std::sin(heading*.5)};
+    // 47C71B resets each animated car at its current authored world pose.
+    // Share the native four-wheel placement used by road and ending NIS;
+    // the final physics pose cannot supply height/tilt for earlier keys.
+    out=session.car();PlayerRigidMatrix axes;
+    ground_scene_car(m,session.course(),session.spec(),data_->start_car_ground,out.position,axes);
+    out.orientation=vehicle_orientation_from_axes(axes);
     return true;
 }
 bool StartCrowd::camera(const RaceSession& session,OrbitCamera& out,unsigned width,unsigned height) const {
     if(!data_->anchored || data_->camera_poses.empty() || !session.start_cinematic())return false;
-    return sample_camera(double(session.start_scene_ticks())*30/kRaceTicksPerSecond,out,width,height);
+    const double frame=double(session.start_scene_ticks())*30/kRaceTicksPerSecond;
+    return sample_camera(frame,frame,out,width,height);
 }
 bool StartCrowd::finish_camera(double seconds,OrbitCamera& out,unsigned width,unsigned height) const {
     if(!data_->anchored||!data_->finish_loop_end||!std::isfinite(seconds))return false;
@@ -935,7 +1086,7 @@ bool StartCrowd::finish_camera(double seconds,OrbitCamera& out,unsigned width,un
         const auto span=data_->finish_loop_end-data_->finish_loop_start;
         frame=data_->finish_loop_start+(span?std::fmod(frame-data_->finish_loop_start,span):0);
     }
-    return sample_camera(frame,out,width,height);
+    return sample_camera(frame,std::max(0.0,seconds*30),out,width,height);
 }
 bool StartCrowd::finish_car(unsigned slot,double seconds,const VehicleTrackCourse& course,
                              const VehicleSpec& spec,VehicleState& out,CarAnimationState& animation) const {
@@ -964,7 +1115,7 @@ bool StartCrowd::finish_car(unsigned slot,double seconds,const VehicleTrackCours
     }
     return true;
 }
-bool StartCrowd::sample_camera(double frame,OrbitCamera& out,unsigned width,unsigned height) const {
+bool StartCrowd::sample_camera(double frame,double clock,OrbitCamera& out,unsigned width,unsigned height) const {
     frame=std::clamp(frame,0.,double(data_->camera_poses.size()-1));
     const auto a=std::min(std::size_t(frame),data_->camera_poses.size()-1);
     auto b=std::min(a+1,data_->camera_poses.size()-1);
@@ -972,7 +1123,17 @@ bool StartCrowd::sample_camera(double frame,OrbitCamera& out,unsigned width,unsi
     const float fraction=float(frame-std::floor(frame));Pose pose{};
     for(unsigned k=0;k<12;++k)pose[k]=data_->camera_poses[a][k]+fraction*(data_->camera_poses[b][k]-data_->camera_poses[a][k]);
     const auto focal=pose[0];pose[0]=pose[1]=pose[2]=pose[3]=1;
-    const auto m=multiply(pose_matrix(pose),data_->anchor);
+    const auto local=pose_matrix(pose);
+    auto m=multiply(local,data_->anchor);
+    // 48E534 queries beneath the animated eye.48E58B adds the authored
+    // local height to that mover's filtered terrain, replacing anchor Z.
+    // A fixed start-line height sinks low ending shots into a rising road.
+    if(data_->camera_world) {
+        TrackContact contact;
+        const bool found=query_track_ground(*data_->camera_world,{m[12],m[13],m[14]},data_->camera_ground,contact);
+        const float ground=found?contact.point[2]:m[14]; //440C36 retains input Z on a miss.
+        m[14]=local[14]+data_->camera_height.sample(ground,clock);
+    }
     // Native 48E490 uses ROOT0 matrix: eye=row3, target=eye-row2,
     // up=row1. World (x,y,z) becomes renderer (x,z,-y).
     const Vec3 eye{m[12],m[14],-m[13]},back{m[8],m[10],-m[9]};
@@ -991,6 +1152,7 @@ bool StartCrowd::sample_camera(double frame,OrbitCamera& out,unsigned width,unsi
     if(!drive_render_camera(lens,ChaseFovMode::retail,width,height,projection,error))return false;
     out.fov_y_deg=projection.fov_y_deg;
     out.focal_x_override=projection.focal_x_override;out.focal_y_override=projection.focal_y_override;
+    out.native_fov=projection.native_fov;
     const double yaw=out.yaw_deg/degrees,pitch=out.pitch_deg/degrees;
     const Vec3 right{std::sin(yaw),0,-std::cos(yaw)};
     const Vec3 up{-std::sin(pitch)*std::cos(yaw),std::cos(pitch),-std::sin(pitch)*std::sin(yaw)};

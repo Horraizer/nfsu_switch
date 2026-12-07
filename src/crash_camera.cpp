@@ -109,7 +109,7 @@ bool crash_camera_view(const CrashCameraShot& shot,unsigned event,const VehicleS
     out.up={up[0],up[1],up[2]};out.pivot=car.position;out.fov=fov;out.near_plane=.5;out.far_plane=10000;
     out.heading=chase_angle(forward[0],forward[1]);out.target=out.heading;out.lag=0;
     out.pitch=chase_angle(vehicle_sqrt(double(forward[0])*forward[0]+double(forward[1])*forward[1]),-forward[2]);
-    out.reach=1;
+    out.reach=1;out.look_back=false;
     result=out;return true;
 }
 bool crash_camera_predict(const VehicleState& car,const VehicleHandling& h,float horizon,

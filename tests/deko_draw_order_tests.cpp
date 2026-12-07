@@ -2,6 +2,7 @@
 #include "nfsu/deko_gpfifo_budget.h"
 
 #include <array>
+#include <algorithm>
 #include <cstddef>
 #include <iostream>
 #include <vector>
@@ -34,6 +35,25 @@ int main() {
         !nfsu::deko_draw_in_opaque_pass(false, false, false, true, true) ||
         nfsu::deko_draw_in_opaque_pass(false, true, false, false, true)) {
         std::cerr << "opaque pass admitted or lost a draw\n";
+        return 1;
+    }
+    // Two actors, with their own depth-writing transparent window overlays.
+    // The rival body must be present before the first glass blend. Moving
+    // only glass late leaves an alpha-zero decal in front of its own glass.
+    struct ActorLayer {bool blend,intact_window,window_layer,additive_effect;};
+    const ActorLayer layers[]={{false,false,false,false},{true,true,false,false},
+        {true,false,true,false},{true,false,true,false},{false,false,false,false},
+        {true,true,true,false},{true,false,true,false},{true,false,false,true},
+        {false,false,false,false}};
+    std::vector<std::size_t> actor_order{0,1,2,3,4,5,6,7,8};
+    std::stable_partition(actor_order.begin(),actor_order.end(),[&](auto i) {
+        const auto& layer=layers[i];
+        return nfsu::deko_actor_before_glass(layer.blend,layer.intact_window,layer.window_layer,layer.additive_effect);
+    });
+    if(actor_order!=std::vector<std::size_t>{0,4,8,1,2,3,5,6,7} ||
+       !nfsu::deko_actor_before_glass(true,false,false,false) ||
+       !nfsu::deko_actor_before_glass(false,true,false,true)) {
+        std::cerr<<"actor glass/decal order lost rival visibility or transparent banner depth\n";
         return 1;
     }
     constexpr std::array<bool, 8> opaque{{false, true, false, true, true, false, true, false}};

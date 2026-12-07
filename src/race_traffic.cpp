@@ -113,12 +113,13 @@ bool publish(RaceTrafficActor& a,const VehicleTrackSession& session,float refere
 #include "race_traffic_actions.inc"
 bool RaceTraffic::load(const std::filesystem::path& root,const VehicleTrackCourse& course,
                        const std::vector<RaceTrafficSetup>& setup,std::string& error,unsigned density,std::uint32_t* random,bool drag) {
-    if(course_||setup.empty()||setup.size()>kRaceTrafficCapacity){error="invalid traffic pool";return false;}
+    if(course_||setup.size()>kRaceTrafficCapacity){error="invalid traffic pool";return false;}
     if(density<1||density>3){error="invalid traffic density selector";return false;}
     density_=density;world_random_=random;drag_=drag;
+    recycle_seconds_=drag_?.3F:1.F;
     std::vector<unsigned char> image;
     const auto track=load_race_route_track(root/"Tracks"/course.name,image);
-    if(!track.ok()||!parse_racing_line_image(image.data(),image.size(),{},lines_)) {
+    if(!track.ok()||(!setup.empty()&&!parse_racing_line_image(image.data(),image.size(),{},lines_))) {
         error="traffic road data unavailable";return false;
     }
     try {
@@ -133,7 +134,7 @@ bool RaceTraffic::load(const std::filesystem::path& root,const VehicleTrackCours
     for(std::size_t p=0;p+8<=image.size();) {
         const auto id=u32(image.data()+p),n=u32(image.data()+p+4);p+=8;
         if(n>image.size()-p){error="traffic road chunks truncated";return false;}
-        if(id==0x34122) {
+        if(id==0x34122&&!setup.empty()) {
             if(!ai_road_events(image.data()+p,n,events_)){error="traffic road events invalid";return false;}
 
         }else if(id==0x34123) {
@@ -192,6 +193,9 @@ bool RaceTraffic::load(const std::filesystem::path& root,const VehicleTrackCours
         p+=n;
     }
     has_spawn_table_=spawn_count!=0;
+    if(setup.empty()) {
+        course_=&course;world_seed=placement_seed;error.clear();return true;
+    }
     if(!ai_road_initialize(course.track,lines_,events_,error))return false;
     backward_lines_=lines_;
     if(!ai_road_orient(backward_lines_,1)){error="traffic reverse roads refused";return false;}
@@ -380,6 +384,7 @@ bool RaceTraffic::stage_grid(const std::array<const VehicleState*,4>& racers,
         error="invalid traffic grid";return false;
     }
     racers_=racers;racer_shapes_=shapes;world_clock_=clock;
+    if(actors_.empty()){grid_staged_=true;return true;}
     if(!prepare_world(error))return false;
     if(!(drag_?stage_drag_grid(spacing,clearance,clock,error):
                stage_ordinary_grid(spacing,clearance,clock,error)))return false;
@@ -552,7 +557,7 @@ bool RaceTraffic::spawn(unsigned index,const std::array<const VehicleState*,4>& 
     }
     return false;
 }
-bool RaceTraffic::relocate_ordinary(unsigned index,std::uint32_t clock,float spacing,bool wrong_way,
+bool RaceTraffic::relocate(unsigned index,std::uint32_t clock,float spacing,bool wrong_way,
                                     const AiRoadCursor* human_road,std::string& error) {
     auto& random=world_random_?*world_random_:rng_;
     // 59B370 draws a reference from the human list even with one entry.
@@ -621,6 +626,21 @@ bool RaceTraffic::relocate_ordinary(unsigned index,std::uint32_t clock,float spa
     }
 
     const bool lane_forward=(traffic_random_unit(random)<.5F)!=reverse;
+    if(drag_) {
+        const float xy[]={float(player.position.x),float(player.position.y)};
+        const auto cursor=ai_traffic_drag_grid_point(lines_,race.spline,reverse,250.F,lane_forward,reference,xy);
+        if(cursor.route<0)return retire(index,error);
+        const auto& road=*lines_.find(cursor.route);
+        const int lane=traffic_grid_lane(road,lane_forward,random);
+        if(lane<0)return retire(index,error);
+        const auto& point=road.points[cursor.point];
+        const float gap=ahead(point.path_distance);
+        if(std::abs(gap)<250.F)return retire(index,error);
+        for(unsigned j=0;j<actors_.size();++j)if(j!=index&&actors_[j].active&&
+            ai_traffic_spawn_gap_blocked(path_difference(ahead(actors_[j].progress),gap,race.spline),spacing,true))
+            return retire(index,error);
+        return place(cursor,unsigned(lane),kOrdinaryTrafficSpeedCap,float(point.speed[11+lane]),0.F);
+    }
     AiRoadSelectionInput selection;
     selection.position={float(player.position.x),float(player.position.y),float(player.position.z)};
     selection.progress=reverse?length-reference:reference;selection.maximum_distance=999999.F;
@@ -718,7 +738,15 @@ bool RaceTraffic::prepare_contact(unsigned index,std::string& error,bool& activa
     //leaves the shared component interval at zero.
     //426110 constructs the new rigid component from published mover V/W;
     //the kinematic placeholder has no retained physical angular momentum.
-    actor.car.rigid_body_ready=false;
+    VehicleInput controls;
+    controls.world_frame_seconds=frame_seconds_;
+    controls.world_clock_valid=world_clock_>=0;controls.world_clock=world_clock_;
+    controls.throttle=actor.driver.pedals.throttle;controls.brake=actor.driver.pedals.brake;
+    controls.road_steering=true;controls.road_angle_word_valid=true;
+    controls.road_angle_word=actor.driver.steering.word;
+    if(!impact_sessions_[index]->construct_ai_body(actor.car,controls,actor.driver.gear_request)) {
+        error="traffic component construction refused: "+impact_sessions_[index]->error();return false;
+    }
     const auto published=actor.car;
     if(!refresh_contact(index,actor.car,error,&published,0))return false;
     actor.impacted=true;activated=true;return true;
@@ -768,8 +796,9 @@ bool RaceTraffic::recycle_before_controllers(const std::array<const VehicleState
     for(auto& table:intersections_)if(!ai_traffic_intersection_step(table)){
         error="traffic intersection phase refused";return false;
     }
-    if(drag_||!grid_staged_||grid_held||(recycle_seconds_-=dt)>0.F)return true;
-    recycle_seconds_=1.F;
+    // 59867C..598692 bypasses the sweep when no role-3 cars are registered.
+    if(actors_.empty()||!grid_staged_||grid_held||(recycle_seconds_-=dt)>0.F)return true;
+    recycle_seconds_=drag_?.3F:1.F;
     racers_=racers;racer_shapes_=shapes;racer_ghosts_=ghosts;
     if(!prepare_world(error))return false;
     const auto& spline=course_->route.spline;
@@ -791,7 +820,8 @@ bool RaceTraffic::recycle_before_controllers(const std::array<const VehicleState
     auto& random=world_random_?*world_random_:rng_;
     float spacing;
     if(!ai_traffic_spawn_spacing(zone,density_,stopped,random,spacing))return false;
-    for(unsigned probes=0;probes<actors_.size();++probes) {
+    unsigned budget=drag_?22U:1U;
+    for(unsigned probes=0;probes<actors_.size()&&budget;++probes) {
         recycle_=(recycle_+1)%actors_.size();
         const auto& actor=actors_[recycle_];
         if(!actor.relocation_pending) {
@@ -813,8 +843,8 @@ bool RaceTraffic::recycle_before_controllers(const std::array<const VehicleState
                 if(near_human||!eligible)continue;
             }
         }
-        if(!relocate_ordinary(recycle_,std::uint32_t(clock>=0?clock:tick*4000/60),spacing,wrong_way,human_road,error))return false;
-        break;
+        if(!relocate(recycle_,std::uint32_t(clock>=0?clock:tick*4000/60),spacing,wrong_way,human_road,error))return false;
+        --budget;
     }
     return true;
 }
@@ -827,7 +857,8 @@ bool RaceTraffic::prepare_frame(const std::array<const VehicleState*,4>& racers,
     error.clear();racers_=racers;racer_shapes_=racer_shapes;racer_ghosts_=ghosts;
     for(auto& a:actors_){a.previous_pose=race_contact_pose(a.car);a.previous_valid=a.active;}
     if(!recycle_before_controllers(racers,racer_shapes,ghosts,tick,world_clock,dt,grid_held,false,nullptr,error))return false;
-    if(tick%60==0&&(!grid_staged_||(drag_&&!grid_held))) {
+    if(actors_.empty()){frame_prepared_=true;return true;}
+    if(tick%60==0&&!grid_staged_) {
         auto& a=actors_[recycle_];bool near=false;
         for(const auto* r:racers)if(r&&distance2(a.car.position,r->position)<250.F*250.F)near=true;
         if(a.active&&!near&&!retire(recycle_,error))return false;

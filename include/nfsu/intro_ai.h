@@ -1,6 +1,6 @@
 #pragma once
 #include "nfsu/race_session.h"
-#include "nfsu/ai_road.h"
+#include "nfsu/race_human_road.h"
 #include <memory>
 namespace nfsu {
 struct AiPathCollisionWorld;
@@ -39,11 +39,18 @@ public:
               int decision_start=0);
     bool camera_road(const AiRoadContextInput&,const AiRoadPolicyInput&,AiRoadContext&)const;
     bool drag_human_snapshot(IntroDragSnapshot&)const;
+    VehicleRoadResetSource human_reset_source();
     bool human_road_cursor(AiRoadCursor&)const noexcept;
+    const AiRoadContext* human_road_context()const noexcept;
     bool rail_snapshot(unsigned rival,IntroRailSnapshot&)const;
-    bool observe_human(const RaceSession&);
+    bool prepare_frame(const RaceSession&);
+    bool prepare_held_grid(const RaceSession&);
+    // One sample-timer step after this frame's controllers and physics.
+    bool sample_human_history(const RaceSession&,float dt);
     bool plan(RaceSession&,RaceRivalPlans&,int held_lane=0,const RaceSession* obstacle_world=nullptr);
     bool plan(RaceSession&,RaceRivalPlans&,int held_lane,const RaceSession*,IntroAiWorldObserver);
+    bool plan(RaceSession&,RaceRivalPlans&,const DragLaneEvents&,const RaceSession* obstacle_world=nullptr,
+              IntroAiWorldObserver observer={});
     // Diagnostic controller on a read-only world; never advances its solvers.
     bool inspect_plan(const RaceSession&,RaceRivalPlans&,int held_lane=0,
                       const RaceSession* obstacle_world=nullptr,IntroAiWorldObserver observer={});

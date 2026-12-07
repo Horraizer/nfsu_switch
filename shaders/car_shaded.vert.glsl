@@ -97,7 +97,7 @@ void main()
     vec3 refl=2.0*v*n-view;
     float diffuse=0.42+0.58*max(0.0,dot(n,frame.light.xyz));
     float spec=positivePower(max(0.0,dot(refl,frame.light.xyz)),material.surface_specular_min.w);
-    float sv=positivePower(v,material.surface_specular_min.w);
+    float materialView=v;
     float ev=positivePower(v,material.surface_specular_range.w);
     float sky=clamp(refl.y*0.5+0.5,0.0,1.0);
     float horizon=max(0.0,1.0-abs(refl.y)*5.0);
@@ -112,14 +112,17 @@ void main()
         vec3 lv=localEye-slot;lv=dot(lv,lv)>0.0?normalize(lv):vec3(0);
         vec3 ln=vec3(inNormal.x,inNormal.z,inNormal.y);
         float nv=max(.01,dot(lv,ln));vec3 lr=2.0*nv*ln-lv;
+        // Original car.efx shares this vdotn across material and cube terms.
+        materialView=nv;
         vec3 wr=lr.x*r0+lr.y*r1+lr.z*r2;wr=vec3(wr.x,wr.z,-wr.y);
         outCubeDirection=vec3(dot(frame.right.xyz,wr),-dot(frame.up.xyz,wr),dot(frame.forward.xyz,wr));
         outEnvironmentPower=positivePower(nv,material.surface_specular_range.w);
         environment=vec3(0);
     }
-    float alpha=material.surface_gates.y*(material.surface_diffuse_min.w+v*material.surface_diffuse_range.w);
+    float sv=positivePower(materialView,material.surface_specular_min.w);
+    float alpha=material.surface_gates.y*(material.surface_diffuse_min.w+materialView*material.surface_diffuse_range.w);
     outAlphaScale=alpha;
-    outDiffuse=material.surface_gates.y*diffuse*(material.surface_diffuse_min.rgb+v*material.surface_diffuse_range.rgb);
+    outDiffuse=material.surface_gates.y*diffuse*(material.surface_diffuse_min.rgb+materialView*material.surface_diffuse_range.rgb);
     outAdditive=alpha*(material.surface_gates.y*spec*(material.surface_specular_min.rgb+sv*material.surface_specular_range.rgb)+
         4.0*material.surface_gates.z*environment*(material.surface_environment_min.rgb+ev*material.surface_environment_range.rgb));
 }

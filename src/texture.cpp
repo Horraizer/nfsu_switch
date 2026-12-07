@@ -81,6 +81,17 @@ bool align_up(std::uint64_t value, std::uint64_t alignment, std::uint64_t& out) 
     return checked_add(value, alignment - remainder, out);
 }
 
+// Compressed P8 packs can store the palette directly after the full mip
+// chain or after its 128-byte alignment. The declared relative address and
+// exact decompressed size must agree; neither layout may overlap indices.
+bool jdlz_p8_palette_offset(const TextureRecord& texture, std::uint64_t& offset) {
+    if (texture.virtual_end < texture.virtual_offset) return false;
+    offset = std::uint64_t{texture.virtual_end} - texture.virtual_offset;
+    std::uint64_t aligned = 0;
+    return align_up(texture.data_size, kTextureDataAlignment, aligned) &&
+        (offset == texture.data_size || offset == aligned);
+}
+
 void put_u32(unsigned char* out, std::uint32_t value) {
     for (unsigned int i = 0; i < 4; ++i) {
         out[i] = static_cast<unsigned char>((value >> (8U * i)) & 0xFFU);
@@ -658,25 +669,21 @@ private:
         texture.jdlz_decompressed_size = read_u32_le(blob + 8);
         const std::uint32_t compressed = read_u32_le(blob + 12);
         std::uint64_t expected = texture.data_size;
-        if (texture.format == PixelFormat::p8 &&
-            (!align_up(expected, kTextureDataAlignment, expected) ||
-             !checked_add(expected, texture.palette_size, expected))) {
-            return reject(texture, texture.blob_offset + 8,
-                          "P8 JDLZ decompressed size overflows");
-        }
         if (texture.format == PixelFormat::p8) {
             std::uint64_t palette_offset = 0;
-            std::uint64_t virtual_palette = 0;
-            if (!align_up(texture.data_size, kTextureDataAlignment,
-                          palette_offset) ||
-                !checked_add(texture.virtual_offset, palette_offset,
-                             virtual_palette) ||
-                virtual_palette != texture.virtual_end) {
+            if (!jdlz_p8_palette_offset(texture,palette_offset)) {
+                std::uint64_t aligned=0,virtual_palette=0;
+                if(!align_up(texture.data_size,kTextureDataAlignment,aligned)||
+                   !checked_add(texture.virtual_offset,aligned,virtual_palette))
+                    return reject(texture,texture.info_offset+52,"P8 palette virtual offset overflows");
                 text << "P8 palette virtual offset at info +52 is "
-                     << texture.virtual_end << "; expected "
-                     << virtual_palette;
+                     << texture.virtual_end << "; expected " << virtual_palette
+                     << " (aligned) or " << std::uint64_t{texture.virtual_offset}+texture.data_size
+                     << " (packed)";
                 return reject(texture, texture.info_offset + 52, text.str());
             }
+            if(!checked_add(palette_offset,texture.palette_size,expected))
+                return reject(texture,texture.blob_offset+8,"P8 JDLZ decompressed size overflows");
         }
         if (expected > limits_.max_decompressed_size) {
             text << "JDLZ decompressed size " << expected
@@ -1639,13 +1646,14 @@ bool texture_payload(
         return true;
     }
     std::uint64_t decompressed_size = texture.data_size;
-    if (texture.format == PixelFormat::p8 &&
-        (!align_up(decompressed_size, kTextureDataAlignment,
-                   decompressed_size) ||
-         !checked_add(decompressed_size, kP8PaletteSize,
-                      decompressed_size))) {
-        error = "P8 JDLZ decompressed size overflows";
-        return false;
+    std::uint64_t palette_offset = 0;
+    if (texture.format == PixelFormat::p8) {
+        if(!jdlz_p8_palette_offset(texture,palette_offset)) {
+            error="P8 JDLZ palette virtual offset is invalid";return false;
+        }
+        if(!checked_add(palette_offset,kP8PaletteSize,decompressed_size)) {
+            error = "P8 JDLZ decompressed size overflows";return false;
+        }
     }
     if (decompressed_size > std::numeric_limits<std::size_t>::max() ||
         !jdlz_decompress(data + texture.blob_offset, texture.blob_size,
@@ -1654,10 +1662,7 @@ bool texture_payload(
         return false;
     }
     if (texture.format == PixelFormat::p8) {
-        std::uint64_t palette_offset = 0;
-        if (!align_up(texture.data_size, kTextureDataAlignment,
-                      palette_offset) ||
-            palette_offset > payload.size() ||
+        if (palette_offset > payload.size() ||
             kP8PaletteSize > payload.size() - palette_offset) {
             error = "P8 JDLZ palette layout is outside the decompressed data";
             payload.clear();

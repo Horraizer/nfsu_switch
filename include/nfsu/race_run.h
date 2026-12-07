@@ -65,6 +65,8 @@ public:
                const RoadSceneLoader* road_scene = nullptr);
     bool simulate(const GamepadFrame& pad, std::string& error,
                   RaceSimulationProfile* profile=nullptr,TimingService* timer=nullptr);
+    bool simulate_frame(const GamepadFrame& pad,double real_seconds,std::string& error,
+                        RaceSimulationProfile* profile=nullptr,TimingService* timer=nullptr);
     bool commit(std::string& error);
     bool skip_start_cinematic();
     bool arm_finish_probe(std::string& error);
@@ -82,6 +84,9 @@ public:
     std::vector<std::string> result_lines() const;
     void set_recovery_trace(bool value) {intro_ai_.set_recovery_trace(value);}
     std::string difficulty_line() const {return intro_ai_.difficulty_line();}
+    bool drag_human_snapshot(IntroDragSnapshot& out)const{return intro_ai_.drag_human_snapshot(out);}
+    bool human_road_cursor(AiRoadCursor& road)const noexcept{return intro_ai_.human_road_cursor(road);}
+    const AiRoadContext* human_road_context()const noexcept{return intro_ai_.human_road_context();}
     std::uint64_t persistent_bytes() const { return course_.world.memory.resident_bytes; }
     std::size_t resident_count() const { return resident_.size(); }
 private:
@@ -125,6 +130,8 @@ private:
     unsigned player_grid_=1;
     std::array<int,3> rival_contexts_{};
     IntroAiPlanner intro_ai_;
+    std::unique_ptr<RaceControllerRoads> solo_roads_;
+    std::unique_ptr<HumanRaceRoad> solo_driver_;
     RaceCrashRoad crash_road_;
     unsigned crash_intensity_=0;
     int initial_camera_pov_=0;
@@ -148,7 +155,21 @@ private:
     std::uint64_t tick_ = 0;
 };
 
-// Clock debt is never discarded during normal frames: at most eight fixed
+// PC 585B82..585D63: pace a short display frame, then quantize its world interval.
+class RaceLiveClock {
+public:
+    static constexpr unsigned display_hz=60;
+    static constexpr std::uint64_t wait_ns(std::uint64_t elapsed_ns) {
+        constexpr auto period_ns=1000000000ULL/display_hz;
+        return elapsed_ns<period_ns?period_ns-elapsed_ns:0;
+    }
+    double advance(std::uint64_t microseconds);
+    void reset() { remainder_=0; }
+private:
+    float remainder_=0;
+};
+
+// Fixed-tick recordings and lockstep diagnostics retain their clock debt: at most eight fixed
 // steps are consumed per display, leaving excess debt for the next one.
 // Suspended applications reset explicitly; a frame rate is never a dt.
 class RaceTickDebt {

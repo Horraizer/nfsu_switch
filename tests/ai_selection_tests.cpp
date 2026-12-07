@@ -34,14 +34,24 @@ int main(int argc,char** argv) {
     if(!jdlz_decompress(stored.data(),stored.size(),64U*1024U*1024U,image,used,error)||
        !parse_racing_line_image(image.data(),image.size(),{},track)){std::cerr<<"FAIL: retail road parse "<<error<<'\n';return 1;}
     unsigned failed=0,index=0;
-    for(const auto& c:selections){
-        bool found=false;AiRoadCursor selected;
-        if(!ai_road_select(track,c.input,found,selected)||found!=c.found||
-           (found&&(selected.route!=c.selected.route||selected.point!=c.selected.point))){
-            ++failed;std::cerr<<"FAIL: original spatial selection "<<index<<" got "<<found<<' '<<selected.route<<'/'<<selected.point
-                <<" expected "<<c.found<<' '<<c.selected.route<<'/'<<c.selected.point<<'\n';
+    // 442690 and 44AF7A use the authored basis and widths in either view.
+    // Lane availability, when requested, uses the active direction's group.
+    auto reversed=track;
+    if(!ai_road_orient(reversed,1))return 1;
+    for(int orientation : {0,1}) {
+        const auto& roads=orientation?reversed:track;
+        for(const auto& c:selections) {
+            auto input=c.input;
+            if(orientation)input.direction=1-input.direction;
+            bool found=false;AiRoadCursor selected;
+            if(!ai_road_select(roads,input,found,selected)||found!=c.found||
+               (found&&(selected.route!=c.selected.route||selected.point!=c.selected.point))){
+                ++failed;std::cerr<<"FAIL: original spatial selection "<<index<<" orientation "<<orientation
+                    <<" got "<<found<<' '<<selected.route<<'/'<<selected.point
+                    <<" expected "<<c.found<<' '<<c.selected.route<<'/'<<c.selected.point<<'\n';
+            }
+            ++index;
         }
-        ++index;
     }
     std::cout<<"Original spatial selection "<<index<<" cases, failures "<<failed<<'\n';
     // The original loader permutes event IDs; retain its paired records and

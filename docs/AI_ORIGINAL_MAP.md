@@ -131,7 +131,7 @@ different input from its upstream producer.
 | 476D6C, 476E0D, 46D760 | Full physics gearboxes redraw on the original gear state transitions using shared RNG. Drag takes shift error bounds from the context. Ordinary races use the standard bounds. | [player_powertrain.cpp](../src/player_powertrain.cpp), [race_session.cpp](../src/race_session.cpp), [drag_world_rng_native.py](../tools/drag_world_rng_native.py). Initial seed and global call schedule remain open. |
 | 4B3B20, 57D000, 57CFA0, 564A80, 4B3B7D | Build the traffic model roster from weighted authored models, duplicate retry and one additional skin draw on the global generator. | [traffic_model.cpp](../src/traffic_model.cpp), [intro_grid.cpp](../src/intro_grid.cpp), [TRAFFIC_MODEL_SELECTION.md](TRAFFIC_MODEL_SELECTION.md). The original draws match at equal supplied seed. The port's initial seed and caller lifetime differ. |
 | 5992F0, 59A7C0, 59B5D0, 59B590, 57D100, 4216B0, 57D120 | Traffic construction and successful relocation both select an appearance on the shared world RNG. The relocation draws even if the result equals the current appearance. A zero variant count bypasses the draw. | [race_traffic.cpp](../src/race_traffic.cpp) restores the draw after successful placement. The selected variant is retained with the live traffic actor. The current renderer still uses its preloaded traffic appearance. |
-| 598600, 59AE60, 5988C0, 599830 | Manager starts ordinary/drag relocation sweeps at 1.0/0.3 s with up to 1/22 admissions. It scans eligible actors and branches on drag for placement. Intersections and controller actions have separate owners. | [race_traffic.cpp](../src/race_traffic.cpp), [race_traffic_actions.inc](../src/race_traffic_actions.inc). Production drag continuation still uses one slot at 60-step intervals. Authored drag start placement is a separate boundary. |
+| 598600, 59AE60, 5988C0, 599830 | Manager starts ordinary/drag relocation sweeps at 1.0/0.3 s with up to 1/22 admissions. It scans eligible actors and branches on drag for placement. Intersections and controller actions have separate owners. | [race_traffic.cpp](../src/race_traffic.cpp), [race_traffic_actions.inc](../src/race_traffic_actions.inc). Drag continuation runs the timed admission sweep and checks authored cross-traffic roads before the forward fallback. Authored drag start placement is a separate boundary. |
 | 434A80, 4333C0, 4338C0, 435570, 4350D0 | Register race status rows, write progress, sort previous order, assign places, finish/retire racers. Lifecycle affects subsequent neighbors, actions and tournament rank. | [race_timing.cpp](../src/race_timing.cpp), [race_session.cpp](../src/race_session.cpp). 435730/435740 remove a racer in knockout. The remaining actors use ordinary controllers with a shrinking active roster. |
 | 43DD40, 43E04C, 43EB00, 42AC60 | Drift entrants initialize RNG factors and normalized performance factor. Type-6 zone visits use highest lap, course direction, first/later lap table, vehicle grade and event scalar. | [race_drift.cpp](../src/race_drift.cpp), [DRIFT_SCORING.md](DRIFT_SCORING.md), [original_feedback_native.py](../tools/original_feedback_native.py). The port uses supplied human acceleration rating for the performance scale. Native builds the active actor standings first and keeps the lowest category and highest normalized acceleration rating from that scan. It then creates virtual opponents using that minimum category; their display models do not contribute ratings to the first scan. The ordinary one-human case therefore reduces to that human's values. The port owns the initial seed. |
 
@@ -719,6 +719,31 @@ its own timed speed. Velocity publication takes the resized-displacement
 branch at the exact dt cutoff as well as below it. A stationary zero-vector
 and zero requested speed is explicitly kept finite in the port; original
 masked x87 produces NaN for this degenerate input.
+
+### Checking yaw, traffic projection and steering recovery
+
+The path-body publisher takes a positive time step. Its race caller,
+`VehicleTrackSession::step_rival_path`, rejects zero, negative and nonfinite
+steps before passing control to the publisher. The small-step branch above
+changes how displacement becomes velocity. Yaw still uses the elapsed time.
+A direct call outside the positive-step contract can return a nonfinite yaw.
+
+For traffic probes, run `tools/traffic_physical_native.py <retail-root>`
+and `nfsu_ai_path_tests`. The former executes PC 1.4 routine 44F1B0 with
+supplied positions, velocities and box bounds. The latter passes the same
+inputs to the port and compares both distance and time by their float bits.
+Keep the scalar column projection when working with the temporary matrix in
+`ai_physical_obstacle`. Changing it to row products reverses the answer for
+some headings. This adapter supplies the physical probe for civilian traffic.
+
+For steering recovery, `tools/ai_reverse_vectors.py` executes the original
+45E650 reset and 45E970 drive step. The port checks the subsequent steering
+words and pedals in `nfsu_ai_driver_tests`. Resetting an error history seeds
+its samples and sum, clears its count and retains its cursor and cached
+average. The first subsequent derivative average can consequently be large.
+The steering calculation clamps the blended histories and limits the rate
+of change of the steering word. To investigate a maneuver, compare the
+published steering word together with the history and the reset trigger.
 
 427C50 reconstructs selector4 from the placed actor's heading, magnitude
 and yaw only after placement succeeds. A failed resolver retains the old

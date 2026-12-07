@@ -1,6 +1,7 @@
 #pragma once
 
 #include "nfsu/input.h"
+#include "nfsu/drag_lane_input.h"
 #include "nfsu/vehicle.h"
 
 #include <array>
@@ -289,6 +290,7 @@ public:
 
     // Reads one controller frame.
     void update(const GamepadFrame& frame);
+    DragLaneEvents update_drag_lane(const GamepadFrame& frame,double frame_seconds=1./60);
     const DriveFrameState& frame_state() const noexcept { return frame_; }
 
     // The input for the next vehicle step. `forward_speed` is the car's
@@ -316,9 +318,17 @@ private:
     bool pending_up_ = false;
     bool pending_down_ = false;
     double steer_ = 0.0;
+    std::array<bool,2> drag_buttons_{};
+    std::array<int,2> drag_axis_levels_{-64,-63};
+    std::array<std::uint64_t,2> drag_repeat_at_{};
+    double drag_input_ticks_=0;
     std::uint32_t reverse_count_ = 0;
     bool reverse_brake_latched_ = false;
 };
+
+// PC drag scanner 574590 consumes a centered unsigned byte. At either
+// threshold the preceding direction survives until the sample crosses it.
+int drag_stick_direction(std::int32_t raw,int previous) noexcept;
 
 // The value of one axis after its calibration, -1..1. Exposed for tests.
 double drive_axis_value(const DriveAxisCalibration& calibration, std::int32_t raw) noexcept;

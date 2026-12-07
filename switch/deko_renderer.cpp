@@ -1,6 +1,9 @@
 #include "nfsu/deko_overlay_upload.h"
 #include "nfsu/frontend_glow_fast.h"
 #include "nfsu/race_effect_fast.h"
+#include "nfsu/race_particle_shader.h"
+#include "nfsu/race_particle_flat.h"
+#include "nfsu/race_particle_tiles.h"
 #include "deko_renderer.h"
 #include "frontend_startup_trace.h"
 #include "nfsu/frontend.h"
@@ -12,6 +15,7 @@
 #include "nfsu/deko_draw_order.h"
 #include "nfsu/deko_draw_bindings.h"
 #include "nfsu/deko_texture_layout.h"
+#include "nfsu/deko_speed_blur.h"
 #if defined(NFSU_SPEED_BLUR_PROBE)
 #include "nfsu/speed_blur_reference.h"
 #endif
@@ -70,8 +74,29 @@ struct DekoRenderer::Impl {
     dk::MemBlock streamed_memory;
     std::vector<std::pair<std::size_t,std::uint64_t>> streamed_resources;
     std::vector<std::uint64_t> streamed_offsets;
+    std::vector<unsigned char> flat_color_watch,flat_color_valid;
+    struct FlatParticleMaterial {const RecordedDraw* definition=nullptr;bool unit_alpha=false;};
+    std::array<FlatParticleMaterial,128> flat_particle_materials{};
+    std::size_t flat_particle_material_count=0;
     std::uint64_t streamed_stride=0;
     std::size_t streamed_slot=0;
+    const RecordedDraw* water_draw=nullptr;
+    const RecordedDraw* smoke_draw=nullptr;
+    std::unique_ptr<RaceParticleTiles> water_tiles;
+    std::array<dk::UniqueCmdBuf,2> water_commands;
+    DkCmdList water_list=0;
+    dk::Shader span_vertex;
+    static constexpr unsigned water_width=960,water_height=540;
+    static constexpr unsigned water_command_bytes=16*1024;
+    dk::Image water_background,water_color,water_depth;
+    dk::MemBlock water_descriptors,water_recording_memory;
+    std::array<dk::UniqueCmdBuf,2> water_recorders;
+    dk::Shader water_fullscreen,water_seed,water_resolve,water_accumulate;
+    bool water_ready=false,water_accumulating=false,heavy_water=false;
+    bool allocating_water=false,water_allocation_failed=false;
+    bool spans_enabled=false,water_span_list=false;
+    unsigned span_fixed_bytes=0;
+    std::array<unsigned,RaceParticleSpans::viewport_count+1> span_group_bytes{};
     struct AbGpuRow { DekoSceneFrame frame; double total; std::array<double,7> stages; bool valid; };
     std::vector<AbGpuRow> ab_rows;
     bool ab_passes=true;
@@ -244,7 +269,7 @@ struct DekoRenderer::Impl {
     dk::MemBlock fxaa_descriptors;
     std::array<dk::Image,2> fxaa_colors;
     dk::Shader shadow_vertex, shadow_fragment, headlight_vertex;
-    dk::Shader vertex, textured, textured_opaque, race_world, fallback, frontend_vertex, frontend_fragment;
+    dk::Shader vertex, textured, textured_opaque, race_particle, race_particle_flat_vertex, race_particle_flat_fragment, race_world, fallback, frontend_vertex, frontend_fragment;
     bool race_world_available = false;
     dk::Shader frontend_car_vertex, frontend_car_fragment;
 #if defined(NFSU_FRONTEND_PREFLIGHT)
@@ -280,6 +305,12 @@ struct DekoRenderer::Impl {
     static void debug(void* owner, const char* context, DkResult result, const char* message) {
         if (result == DkResult_Success) return;
         auto& self = *static_cast<Impl*>(owner);
+        // An optional allocation can report OOM through the SDK debug callback
+        // as well as by returning a null handle. Keep other driver faults fatal.
+        if (result==DkResult_OutOfMemory && self.allocating_water) {
+            self.water_allocation_failed=true;
+            return;
+        }
         // Preserve the initiating fault instead of a later cascade.
         if(self.diagnostic[0])return;
         // No allocation, exception or UI operation from a driver callback.
@@ -300,6 +331,46 @@ struct DekoRenderer::Impl {
     }
 
     std::uint64_t gpu_limit() const { return kGpuBudgetPlaceholder + msaa_budget_extra + mip_budget_extra; }
+    dk::ImageLayout render_layout(DkImageFormat format, unsigned width, unsigned height,
+                                  std::uint32_t flags=DkImageFlags_UsageRender,
+                                  DkMsMode samples=DkMsMode_1x) {
+        dk::ImageLayoutMaker maker{device};
+        maker.setFormat(format).setDimensions(width,height).setFlags(flags)
+            .setType(samples==DkMsMode_1x?DkImageType_2D:DkImageType_2DMS).setMsMode(samples);
+        dk::ImageLayout layout;
+        maker.initialize(layout);
+        return layout;
+    }
+
+    dk::ImageLayout compress_layout(const char* name, const dk::ImageLayout& ordinary,
+                                    DkImageFormat format, unsigned width, unsigned height,
+                                    std::uint32_t flags=DkImageFlags_UsageRender,
+                                    DkMsMode samples=DkMsMode_1x, unsigned slots=1) {
+        const auto ordinary_bytes=align_up(ordinary.getSize(),DK_MEMBLOCK_ALIGNMENT);
+        auto layout=render_layout(format,width,height,flags|DkImageFlags_HwCompression,samples);
+        if (align_up(layout.getSize(),DK_MEMBLOCK_ALIGNMENT)>ordinary_bytes) {
+            // A shorter tile can reclaim edge padding before the SDK's
+            // 64 KiB rounding. Never take space from a later scene/UI load.
+            dk::ImageLayoutMaker maker{device};
+            maker.setFormat(format).setDimensions(width,height)
+                .setFlags(flags|DkImageFlags_HwCompression|DkImageFlags_CustomTileSize)
+                .setType(samples==DkMsMode_1x?DkImageType_2D:DkImageType_2DMS).setMsMode(samples);
+            for (const auto tile : {DkTileSize_EightGobs,DkTileSize_FourGobs,DkTileSize_TwoGobs,DkTileSize_OneGob}) {
+                maker.setTileSize(tile).initialize(layout);
+                if (align_up(layout.getSize(),DK_MEMBLOCK_ALIGNMENT)<=ordinary_bytes) break;
+            }
+        }
+        if (align_up(layout.getSize(),DK_MEMBLOCK_ALIGNMENT)>ordinary_bytes) return ordinary;
+        std::printf("GPU_TARGET_HWCOMPRESSION resource=%s size=%ux%u samples_log2=%u bytes=%llu align=%u slots=%u\n",
+            name,width,height,unsigned(samples),(unsigned long long)layout.getSize(),layout.getAlignment(),slots);
+        return layout;
+    }
+
+    dk::ImageLayout compressed_target(const char* name, DkImageFormat format, unsigned width,
+                                      unsigned height, unsigned slots=1) {
+        return compress_layout(name,render_layout(format,width,height),format,width,height,
+                               DkImageFlags_UsageRender,DkMsMode_1x,slots);
+    }
 
     bool block(std::uint64_t bytes, std::uint32_t flags, const char* name,
                dk::MemBlock& out, std::string& error) {
@@ -394,7 +465,12 @@ struct DekoRenderer::Impl {
         return healthy(error);
     }
 
-    bool shader(const char* name, DkStage stage, dk::Shader& out, std::string& error) {
+    struct ShaderTail {
+        dk::MemBlock block;
+        unsigned next=0;
+    };
+    bool shader(const char* name, DkStage stage, dk::Shader& out, std::string& error,
+                ShaderTail* tail=nullptr) {
         const std::string path = std::string("romfs:/shaders/") + name + ".dksh";
         std::ifstream stream(path, std::ios::binary | std::ios::ate);
         if (!stream) { error = path + ": failed to open offline shader"; return false; }
@@ -418,16 +494,211 @@ struct DekoRenderer::Impl {
         dk::MemBlock code;
         // The SDK reserves the final 0x400 bytes of every code block. Page
         // alignment alone does not guarantee this tail for every shader size.
-        if (!block(std::uint64_t{header[3]} + DK_SHADER_CODE_UNUSABLE_SIZE,
-                   kDataFlags | DkMemBlockFlags_Code, name, code, error)) return false;
-        std::memset(code.getCpuAddr(),0,code.getSize());
-        std::memcpy(code.getCpuAddr(), blob.data() + header[2], header[3]);
-        dk::ShaderMaker{code, 0}.setControl(blob.data()).initialize(out);
+        unsigned offset=0;
+        if (tail && tail->block) {
+            // The optional viewport variant fits in the same aligned code page.
+            // If either shader grows, retain the ordinary stage and tiled draw.
+            code=tail->block;
+            offset=tail->next;
+            if (std::uint64_t(offset)+header[3]+DK_SHADER_CODE_UNUSABLE_SIZE>code.getSize()) return false;
+        } else {
+            if (!block(std::uint64_t{header[3]} + DK_SHADER_CODE_UNUSABLE_SIZE,
+                       kDataFlags | DkMemBlockFlags_Code, name, code, error)) return false;
+            std::memset(code.getCpuAddr(),0,code.getSize());
+        }
+        std::memcpy(static_cast<unsigned char*>(code.getCpuAddr())+offset,blob.data()+header[2],header[3]);
+        dk::ShaderMaker{code,offset}.setControl(blob.data()).initialize(out);
         if (!healthy(error) || !out.isValid() || out.getStage() != stage) {
             if (error.empty()) error = path + ": invalid shader or wrong stage";
             return false;
         }
+        if (tail) {
+            tail->block=code;
+            tail->next=static_cast<unsigned>(align_up(offset+header[3],DK_SHADER_CODE_ALIGNMENT));
+        }
         return true;
+    }
+
+    bool dense_vehicle_smoke(const RecordedDraw& draw) const {
+        // Vehicle alpha billboards start at quad zero. Sparks follow them in
+        // the same vertex stream and must not contribute to the coverage.
+        if(draw.first_index || draw.first_vertex || draw.index_count%6 || draw.index_count<24)return false;
+        const auto& stream=commands->resource_table().resources[draw.vertex_resource];
+        const auto count=draw.index_count/6;
+        if(!stream.streamed_elements || 4ULL*count>*stream.streamed_elements || *stream.streamed_elements>stream.elements)return false;
+        const auto* vertices=reinterpret_cast<const MeshVertex*>(stream.data);
+        const auto& frame=commands->frame;
+        float coverage=0;
+        for(unsigned i=0;i<count;++i) {
+            // Opposite corners of a camera-facing quad bound its screen rectangle.
+            float x[2],y[2];
+            for(unsigned c=0;c<2;++c) {
+                const auto& v=vertices[4*i+2*c];
+                const float dx=v.px-frame.eye[0],dy=v.py-frame.eye[1],dz=-v.pz-frame.eye[2];
+                const auto dot=[&](const float* axis){return dx*axis[0]+dy*axis[1]+dz*axis[2];};
+                const float z=dot(frame.forward);
+                if(!(z>0))return false;
+                x[c]=std::clamp(dot(frame.right)*frame.projection[0]/z,-1.F,1.F);
+                y[c]=std::clamp(dot(frame.up)*frame.projection[1]/z,-1.F,1.F);
+            }
+            coverage+=std::abs((x[1]-x[0])*(y[1]-y[0]));
+            if(coverage>=16.F)return true; // Four viewport areas in clip coordinates.
+        }
+        return false;
+    }
+
+    bool allocate_water_pass(std::string& error) {
+        const auto color=render_layout(DkImageFormat_RGBA8_Unorm,water_width,water_height);
+        const auto layer=compressed_target("compact water",DkImageFormat_RGBA8_Unorm,water_width,water_height);
+        const auto depth=render_layout(DkImageFormat_ZF32,water_width,water_height);
+        if (!shader("water_seed.frag",DkStage_Fragment,water_seed,error) ||
+            !shader("water_resolve.frag",DkStage_Fragment,water_resolve,error) ||
+            !shader("water_accumulate.frag",DkStage_Fragment,water_accumulate,error) ||
+            !shader("fxaa.vert",DkStage_Vertex,water_fullscreen,error)) return false;
+        const auto image=[&](dk::Image& dst,const dk::ImageLayout& layout,const char* name) {
+            dk::MemBlock memory;
+            if (!block(layout.getSize(),kImageFlags,name,memory,error)) return false;
+            dst.initialize(layout,memory,0);
+            return healthy(error);
+        };
+        if (!image(water_background,color,"water background") || !image(water_color,layer,"water color") ||
+            !image(water_depth,depth,"water depth") ||
+            !block(7*kDrawDescriptorBytes,kDataFlags,"water descriptors",water_descriptors,error) ||
+            !block(2*water_command_bytes,kDataFlags,"water commands",water_recording_memory,error)) return false;
+        for (auto& recorder:water_recorders) {
+            recorder=dk::CmdBufMaker{device}.create();
+            if (!recorder) return false;
+        }
+        const dk::Image* images[]={&depths[0],&depths[1],&colors[0],&colors[1],&water_background,&water_color};
+        auto* dst=static_cast<unsigned char*>(water_descriptors.getCpuAddr());
+        for (unsigned i=0;i<6;++i) {
+            dk::ImageDescriptor desc;
+            desc.initialize(dk::ImageView{*images[i]});
+            std::memcpy(dst+i*kDrawDescriptorBytes,&desc,sizeof desc);
+        }
+        dk::Sampler sampler;
+        sampler.setFilter(DkFilter_Linear,DkFilter_Linear,DkMipFilter_None)
+            .setWrapMode(DkWrapMode_ClampToEdge,DkWrapMode_ClampToEdge,DkWrapMode_ClampToEdge);
+        dk::SamplerDescriptor desc;
+        desc.initialize(sampler);
+        std::memcpy(dst+6*kDrawDescriptorBytes,&desc,sizeof desc);
+        // Materialize both slots' control storage at open. These lists are never
+        // submitted. The first live batch will rerecord into the fenced slot.
+        for (unsigned slot=0;slot<water_recorders.size();++slot) {
+            const auto base=uniforms.getGpuAddr()+slot*uniform_stride;
+            const dk::ImageView color_view{colors[slot]},depth_view{depths[slot]};
+            const auto& material=water_draw?*water_draw:*smoke_draw;
+            if (!record_water_pass(material,slot,base,base+256,base+512,color_view,depth_view) ||
+                water_allocation_failed) return false;
+        }
+        return healthy(error);
+    }
+
+    void prepare_optional_water_pass(const FrontendUiAtlas* pause) {
+        if ((!smoke_draw && !(water_draw && spans_enabled)) || split_screen || fxaa_enabled || msaa_enabled ||
+            scene_target.upscale || scene_target.width!=1920 || scene_target.height!=1080) return;
+        const auto first=blocks.size(),resident=gpu_bytes;
+        const bool refused=high_resolution_refused;
+        std::string optional;
+        allocating_water=true;
+        try {
+            water_ready=allocate_water_pass(optional) && !water_allocation_failed &&
+                (!pause || replacement_overlay_fits(*pause));
+        } catch (const std::bad_alloc&) {}
+        allocating_water=false;
+        water_accumulating=false;
+        if (!water_ready) {
+            // No list referencing these blocks has been submitted. Keep the mandatory
+            // scene and the pause/results overlay viable even after a partial setup.
+            for (auto& recorder:water_recorders) recorder=nullptr;
+            while (blocks.size()>first) blocks.pop_back();
+            gpu_bytes=resident;
+            high_resolution_refused=refused;
+        }
+    }
+
+    DkCmdList record_water_pass(const RecordedDraw& draw,unsigned slot,DkGpuAddr base,
+                         DkGpuAddr instance,DkGpuAddr material,const dk::ImageView& main_color,
+                         const dk::ImageView& main_depth) {
+        // Both ranges are protected by the existing streamed-frame fences. The main
+        // world command buffer needs only one call, independent of this pass's size.
+        auto& list=water_recorders[slot];
+        list.clear();
+        list.addMemory(water_recording_memory,slot*water_command_bytes,water_command_bytes);
+        dk::ImageView background{water_background},color{water_color},depth{water_depth};
+        const auto barrier=[&] {
+            list.barrier(DkBarrier_Fragments,DkInvalidateFlags_Image);
+        };
+        const auto viewport=[&](unsigned w,unsigned h) {
+            list.setViewports(0,{{0,0,float(w),float(h),0,1}});
+            list.setScissors(0,{{0,0,w,h}});
+        };
+        const auto water_sets=[&] {
+            list.bindImageDescriptorSet(water_descriptors.getGpuAddr(),6);
+            list.bindSamplerDescriptorSet(water_descriptors.getGpuAddr()+6*kDrawDescriptorBytes,1);
+        };
+        const auto world_sets=[&] {
+            list.bindImageDescriptorSet(image_descriptors(slot),unsigned(handles.size()+unsigned(reflection_ready)+unsigned(frontend_cube_ready)));
+            list.bindSamplerDescriptorSet(descriptors.getGpuAddr()+sampler_offset,(reflection_ready||frontend_cube_ready)?3:2);
+            list.bindUniformBuffer(DkStage_Vertex,0,base,sizeof(DrawFrameUniform));
+            list.bindUniformBuffer(DkStage_Fragment,0,base,sizeof(DrawFrameUniform));
+        };
+        const auto fullscreen=[&](dk::Shader& fragment,bool seed) {
+            dk::RasterizerState raster;
+            raster.setCullMode(DkFace_None);
+            list.bindRasterizerState(raster);
+            dk::DepthStencilState z;
+            z.setDepthTestEnable(seed).setDepthWriteEnable(seed).setDepthCompareOp(DkCompareOp_Always);
+            list.bindDepthStencilState(z);
+            dk::ColorState cs;
+            cs.setBlendEnable(0,!seed).setBlendEnable(1,false).setAlphaCompareOp(DkCompareOp_Always);
+            list.bindColorState(cs);
+            dk::ColorWriteState write;
+            write.setMask(0,seed?DkColorMask_RGBA:DkColorMask_RGB);
+            if (seed) write.setMask(1,DkColorMask_RGBA);
+            list.bindColorWriteState(write);
+            if (!seed) {
+                dk::BlendState blend;
+                blend.setFactors(DkBlendFactor_One,DkBlendFactor_InvSrcAlpha,DkBlendFactor_One,DkBlendFactor_Zero);
+                list.bindBlendStates(0,blend);
+            }
+            list.bindShaders(DkStageFlag_GraphicsMask,{&water_fullscreen,&fragment});
+            list.bindVtxAttribState(std::array<DkVtxAttribState,0>{});
+            list.draw(DkPrimitive_Triangles,3,1,0,0);
+        };
+
+        // Seed both half-size targets from the real opaque scene before drawing any
+        // spray. Only the water color accumulates the original ordered particle batch.
+        barrier();
+        list.bindRenderTargets({&color,&background},&depth);
+        viewport(water_width,water_height);
+        water_sets();
+        list.bindTextures(DkStage_Fragment,0,dkMakeTextureHandle(2+slot,0));
+        list.bindTextures(DkStage_Fragment,1,dkMakeTextureHandle(slot,0));
+        fullscreen(water_seed,true);
+        list.bindRenderTargets(&color,&depth);
+        world_sets();
+        water_accumulating=true;
+        emit_draw(list,draw,instance,material,nullptr);
+        water_accumulating=false;
+
+        barrier();
+        list.bindRenderTargets(&main_color,nullptr);
+        viewport(1920,1080);
+        water_sets();
+        list.bindTextures(DkStage_Fragment,0,dkMakeTextureHandle(5,0));
+        list.bindTextures(DkStage_Fragment,1,dkMakeTextureHandle(slot,0));
+        list.bindTextures(DkStage_Fragment,2,dkMakeTextureHandle(4,0));
+        fullscreen(water_resolve,false);
+        world_sets();
+        const bool environment=reflection_ready || frontend_cube_ready;
+        if (environment) list.bindTextures(DkStage_Fragment,1,dkMakeTextureHandle(
+            unsigned(handles.size()+unsigned(reflection_ready&&frontend_cube_ready)),2));
+        else if (first_texture!=kNoHandle) list.bindTextures(DkStage_Fragment,1,dkMakeTextureHandle(unsigned(first_texture),1));
+        if (first_texture!=kNoHandle) list.bindTextures(DkStage_Fragment,2,dkMakeTextureHandle(
+            unsigned(commands->headlight_texture==kNoHandle?first_texture:commands->headlight_texture),environment?2:1));
+        list.bindRenderTargets(&main_color,&main_depth);
+        return list.finishList();
     }
 
     bool replacement_overlay_fits(const FrontendUiAtlas& atlas) {
@@ -584,15 +855,19 @@ struct DekoRenderer::Impl {
             for (std::size_t i = 0; i < dynamic_capacity; ++i)
                 dynamic_submission_order.push_back(i);
             const auto& resources = source.resource_table().resources;
-            // Draw all opaque actors before either layer of vehicle glass.
+            // Draw other actors before native glass layers/window decals,
+            // then retain source-order non-depth-writing additive effects.
             // Keep the original slots for texture aliases and uniform offsets.
             std::stable_partition(dynamic_submission_order.begin(),dynamic_submission_order.end(),
                 [&](std::size_t index) {
                     const auto& draw = *dynamic_definitions[index];
-                    if (!draw.pipeline.blend || draw.texture_resource >= resources.size()) return true;
-                    const auto hash = resources[draw.texture_resource].texture_hash;
-                    return std::find(kIntactCrashWindowHashes.begin(),kIntactCrashWindowHashes.end(),hash)
-                        == kIntactCrashWindowHashes.end();
+                    const bool intact_window=draw.texture_resource<resources.size() &&
+                        std::find(kIntactCrashWindowHashes.begin(),kIntactCrashWindowHashes.end(),
+                            resources[draw.texture_resource].texture_hash)!=kIntactCrashWindowHashes.end();
+                    const auto& p=draw.pipeline;
+                    const bool additive_effect=!p.depth_write && p.blend_op==sm::BlendOp::add &&
+                        p.blend_dst==sm::BlendFactor::one;
+                    return deko_actor_before_glass(p.blend,intact_window || draw.window_slot>=0,draw.vehicle_window_layer,additive_effect);
                 });
         } else dynamic_capacity = draw_capacity;
         // Prepared static draws are child lists, not repeated root commands.
@@ -704,6 +979,45 @@ struct DekoRenderer::Impl {
             streamed_stride=(streamed_stride+r.bytes+255)&~UINT64_C(255);
         }
         if(streamed_stride&&!block(streamed_stride*2,kDataFlags,"streamed vertices",streamed_memory,error))return false;
+        flat_color_watch.assign(handles.size(),0);flat_color_valid.assign(handles.size(),0);
+        flat_particle_material_count=0;
+        for(const auto* definition:dynamic_definitions) {
+            const auto& draw=*definition;
+            if(!race_particle_zero_alpha_shader(draw) || draw.vertex_resource>=uploaded.resources.size() ||
+               draw.index_resource>=uploaded.resources.size() || draw.first_vertex%4 || draw.first_index%3 ||
+               draw.program->buffers[0].stride!=sizeof(MeshVertex))continue;
+            const auto& vertices=uploaded.resources[draw.vertex_resource];
+            const auto& indices=uploaded.resources[draw.index_resource];
+            if(!vertices.streamed_vertices || vertices.element_bytes!=sizeof(MeshVertex) ||
+               indices.kind!=UploadResourceKind::index_buffer || indices.element_bytes!=2 ||
+               !race_particle_flat_indices(indices.data,static_cast<std::size_t>(indices.bytes)))continue;
+            if(flat_particle_material_count==flat_particle_materials.size())break;
+            flat_particle_materials[flat_particle_material_count++]={definition,false};
+            flat_color_watch[draw.vertex_resource]=1;
+        }
+        if(presentation && source.race_environment && !split_screen) {
+            for(std::size_t i=0;i<flat_particle_material_count;++i) {
+                const auto* draw=flat_particle_materials[i].definition;
+                if(race_vehicle_smoke_draw(*draw)) {smoke_draw=draw;break;}
+            }
+            for(const auto* draw:dynamic_definitions) {
+                if(draw->name.find("particle/water/")==std::string::npos || !race_particle_zero_alpha_shader(*draw))
+                    continue;
+                const auto& vb=uploaded.resources[draw->vertex_resource];
+                if(!vb.streamed_vertices || !vb.streamed_elements || vb.element_bytes!=sizeof(MeshVertex))
+                    continue;
+                try {
+                    auto tiles=std::make_unique<RaceParticleTiles>();
+                    if(!tiles->initialize(uploaded.resources[draw->texture_resource],
+                                          uploaded.resources[draw->index_resource],vb.elements))break;
+                    for(auto& part:water_commands)part=dk::CmdBufMaker{device}.create();
+                    if(water_commands[0]&&water_commands[1]) {
+                        water_tiles=std::move(tiles);water_draw=draw;
+                    }
+                } catch(const std::bad_alloc&) {}
+                break;
+            }
+        }
         textures.resize(handles.size()); records.resize(handles.size());
         begin();
         for (std::size_t i = 0; i < handles.size(); ++i) {
@@ -800,11 +1114,8 @@ struct DekoRenderer::Impl {
         if (!block(2*(1+2*reflection_limit)*256, kDataFlags, "reflection uniforms", reflection_uniforms, error)) return false;
         reflection_width = (source.frame.options[2]&8U)?320U:std::min(160U,source.width);
         reflection_height = (source.frame.options[2]&8U)?240U:std::max(1U,reflection_width*source.height/source.width);
-        dk::ImageLayout reflected_color_layout, reflected_depth_layout;
-        dk::ImageLayoutMaker{device}.setFlags(DkImageFlags_UsageRender)
-            .setFormat(DkImageFormat_RGBA8_Unorm).setDimensions(reflection_width, reflection_height).initialize(reflected_color_layout);
-        dk::ImageLayoutMaker{device}.setFlags(DkImageFlags_UsageRender)
-            .setFormat(DkImageFormat_ZF32).setDimensions(reflection_width, reflection_height).initialize(reflected_depth_layout);
+        const auto reflected_color_layout=compressed_target("reflection color",DkImageFormat_RGBA8_Unorm,reflection_width,reflection_height);
+        const auto reflected_depth_layout=compressed_target("reflection depth",DkImageFormat_ZF32,reflection_width,reflection_height);
         if (!block(reflected_color_layout.getSize(), kImageFlags, "reflection color", reflected_color_memory, error) ||
             !block(reflected_depth_layout.getSize(), kImageFlags, "reflection depth", reflected_depth_memory, error)) return false;
         reflection_color.initialize(reflected_color_layout, reflected_color_memory, 0);
@@ -820,11 +1131,8 @@ struct DekoRenderer::Impl {
             if((source.frame.options[2]&2U)!=0 && !source.race_environment){error="frontend cube and race reflection targets cannot share a frame";return false;}
             frontend_cube_capacity=source.race_environment ? kRaceCubeDrawLimit : source.frontend_cube_draws.size();
             if(!block(2*(6+2*frontend_cube_capacity)*256,kDataFlags,"frontend cube uniforms",frontend_cube_uniforms,error))return false;
-            dk::ImageLayout color_layout,z_layout;
-            dk::ImageLayoutMaker{device}.setFlags(DkImageFlags_UsageRender)
-                .setFormat(DkImageFormat_RGBA8_Unorm).setDimensions(384,256).initialize(color_layout);
-            dk::ImageLayoutMaker{device}.setFlags(DkImageFlags_UsageRender)
-                .setFormat(DkImageFormat_ZF32).setDimensions(384,256).initialize(z_layout);
+            const auto color_layout=compressed_target("cube color",DkImageFormat_RGBA8_Unorm,384,256);
+            const auto z_layout=compressed_target("cube depth",DkImageFormat_ZF32,384,256);
             if(!block(color_layout.getSize(),kImageFlags,"frontend cube faces",cube_color_memory,error) ||
                !block(z_layout.getSize(),kImageFlags,"frontend cube depth",cube_depth_memory,error))return false;
             frontend_cube_color.initialize(color_layout,cube_color_memory,0);
@@ -845,6 +1153,7 @@ struct DekoRenderer::Impl {
         if(!reuse_frontend) {
         if (!shader("frontend_car.vert",DkStage_Vertex,frontend_car_vertex,error) ||
             !shader("frontend_car.frag",DkStage_Fragment,frontend_car_fragment,error))return false;
+        ShaderTail flat_vertex_tail{};
         if (!shader("car_shaded.vert", DkStage_Vertex, car_vertex, error) ||
             !shader("car_shaded.frag", DkStage_Fragment, car_fragment, error) ||
             !shader("sky.vert", DkStage_Vertex, sky_vertex, error) ||
@@ -855,10 +1164,21 @@ struct DekoRenderer::Impl {
             !shader("car_shadow.frag", DkStage_Fragment, shadow_fragment, error) ||
             !shader("textured.frag", DkStage_Fragment, textured, error) ||
             !shader("textured_opaque.frag", DkStage_Fragment, textured_opaque, error) ||
+            !shader("race_particle.frag", DkStage_Fragment, race_particle, error) ||
+            !shader("race_particle_flat.vert", DkStage_Vertex, race_particle_flat_vertex, error,&flat_vertex_tail) ||
+            !shader("race_particle_flat.frag", DkStage_Fragment, race_particle_flat_fragment, error) ||
             !shader("frontend_ui.vert", DkStage_Vertex, frontend_vertex, error) ||
             !shader("frontend_ui.frag", DkStage_Fragment, frontend_fragment, error) ||
             !shader("fallback.frag", DkStage_Fragment, fallback, error)) return false;
 #if defined(NFSU_RACE_WORLD_SHADER)
+        if (water_tiles && presentation && !msaa_enabled && !fxaa_enabled && !split_screen &&
+            !scene_target.upscale && scene_target.width==1920 && scene_target.height==1080) {
+            spans_enabled=nfsu::try_load_water_span_shader([&](std::string& optional_error) {
+                return shader("water_spans.vert",DkStage_Vertex,span_vertex,optional_error,&flat_vertex_tail);
+            });
+            if (!healthy(error)) return false;
+            if (spans_enabled) measure_span_commands();
+        }
         if (package && !static_definitions.empty()) {
             if (!shader("race_world.frag", DkStage_Fragment, race_world, error)) return false;
             race_world_available = true;
@@ -876,9 +1196,8 @@ struct DekoRenderer::Impl {
                !shader("streak_fade.frag",DkStage_Fragment,streak_fade_fragment,error) ||
                !shader("streak_copy.frag",DkStage_Fragment,streak_copy_fragment,error) ||
                !block(2*kDrawDescriptorBytes,kDataFlags,"light streak descriptors",streak_descriptors,error))return false;
-            dk::ImageLayout layout;
-            dk::ImageLayoutMaker{device}.setFlags(DkImageFlags_UsageRender)
-                .setFormat(DkImageFormat_RGBA8_Unorm).setDimensions(scene_target.width,scene_target.height).initialize(layout);
+            const auto layout=compressed_target("light streak history",DkImageFormat_RGBA8_Unorm,
+                                                scene_target.width,scene_target.height);
             if(!block(layout.getSize(),kImageFlags,"light streak history",streak_memory,error))return false;
             streak_color.initialize(layout,streak_memory,0);
             dk::ImageDescriptor image;image.initialize(dk::ImageView{streak_color});
@@ -902,24 +1221,37 @@ struct DekoRenderer::Impl {
         }
         if(!reuse_frontend) {
         dk::ImageLayout color_layout, depth_layout, scene_layout;
-        const auto transfer_flags = (scene_target.upscale || msaa_enabled) ? DkImageFlags_Usage2DEngine : 0;
-        dk::ImageLayoutMaker{device}.setFlags(DkImageFlags_UsageRender | transfer_flags |
-                                            (presentation ? DkImageFlags_UsagePresent : 0))
-            .setFormat(DkImageFormat_RGBA8_Unorm)
-            .setDimensions(scene_target.output_width, scene_target.output_height).initialize(color_layout);
-        dk::ImageLayoutMaker{device}.setFlags(DkImageFlags_UsageRender)
-            .setType(msaa_enabled?DkImageType_2DMS:DkImageType_2D)
-            .setMsMode(msaa_enabled?msaa_mode:DkMsMode_1x)
-            .setFormat(DkImageFormat_ZF32).setDimensions(scene_target.width, scene_target.height).initialize(depth_layout);
+        const bool offscreen_scene=scene_target.upscale || fxaa_enabled;
+#if defined(NFSU_SPEED_BLUR_PROBE)
+        constexpr bool scene_cpu_copy=true;
+#else
+        constexpr bool scene_cpu_copy=false;
+#endif
+        const auto transfer_flags = (scene_target.upscale || msaa_enabled || scene_cpu_copy) ? DkImageFlags_Usage2DEngine : 0;
+        const auto output_flags=DkImageFlags_UsageRender|transfer_flags|
+            (presentation?DkImageFlags_UsagePresent:0);
+        const unsigned color_slots=presentation?2U:1U;
+        const unsigned depth_slots=presentation&&!msaa_enabled?2U:1U;
+        const auto samples=msaa_enabled?msaa_mode:DkMsMode_1x;
+        color_layout=render_layout(DkImageFormat_RGBA8_Unorm,scene_target.output_width,
+                                   scene_target.output_height,output_flags);
+        // Compress a swap image when it receives the primary 3D pass.
+        // Final-only output stays Generic to avoid a present-time
+        // decompress after the scene has already been resolved or filtered.
+        if (presentation && !offscreen_scene && !msaa_enabled && !scene_cpu_copy)
+            color_layout=compress_layout("present image",color_layout,DkImageFormat_RGBA8_Unorm,
+                scene_target.output_width,scene_target.output_height,output_flags,DkMsMode_1x,color_slots);
+        const auto ordinary_depth=render_layout(DkImageFormat_ZF32,scene_target.width,scene_target.height,
+                                                DkImageFlags_UsageRender,samples);
+        depth_layout=compress_layout("depth image",ordinary_depth,DkImageFormat_ZF32,
+            scene_target.width,scene_target.height,DkImageFlags_UsageRender,samples,depth_slots);
+        constexpr auto scene_flags=DkImageFlags_UsageRender|DkImageFlags_Usage2DEngine;
         if(msaa_enabled) {
             // One queue completes each resolve before the next clear. These
             // GPU-only color/depth targets can be shared across frame slots,
             // as in the SDK multisampling example; resolved images stay per slot.
-            dk::ImageLayout msaa_layout;
-            dk::ImageLayoutMaker{device}.setFlags(DkImageFlags_UsageRender|DkImageFlags_Usage2DEngine)
-                .setType(DkImageType_2DMS).setMsMode(msaa_mode)
-                .setFormat(DkImageFormat_RGBA8_Unorm)
-                .setDimensions(scene_target.width,scene_target.height).initialize(msaa_layout);
+            const auto ordinary_msaa=render_layout(DkImageFormat_RGBA8_Unorm,scene_target.width,
+                                                    scene_target.height,scene_flags,msaa_mode);
             if(msaa_samples==8) {
                 // The opt-in 8x comparison reserves only the measured extra
                 // color/depth allocation over the tested 2x configuration.
@@ -933,8 +1265,8 @@ struct DekoRenderer::Impl {
                     .setType(DkImageType_2DMS).setMsMode(DkMsMode_2x)
                     .setFormat(DkImageFormat_ZF32)
                     .setDimensions(scene_target.width,scene_target.height).initialize(base_depth);
-                const auto actual=align_up(msaa_layout.getSize(),DK_MEMBLOCK_ALIGNMENT)+
-                                  align_up(depth_layout.getSize(),DK_MEMBLOCK_ALIGNMENT);
+                const auto actual=align_up(ordinary_msaa.getSize(),DK_MEMBLOCK_ALIGNMENT)+
+                                  align_up(ordinary_depth.getSize(),DK_MEMBLOCK_ALIGNMENT);
                 const auto baseline=align_up(base_color.getSize(),DK_MEMBLOCK_ALIGNMENT)+
                                     align_up(base_depth.getSize(),DK_MEMBLOCK_ALIGNMENT);
                 if(actual<baseline){error="MSAA allocation size order invalid";return false;}
@@ -943,22 +1275,34 @@ struct DekoRenderer::Impl {
                     (unsigned long long)msaa_budget_extra,
                     (unsigned long long)(kGpuBudgetPlaceholder+msaa_budget_extra));
             }
+            // The SDK resolves a compressed MSAA source into a Generic
+            // framebuffer with the 2D engine.
+            const auto msaa_layout=compress_layout("MSAA scene color",ordinary_msaa,DkImageFormat_RGBA8_Unorm,
+                scene_target.width,scene_target.height,scene_flags,msaa_mode);
             dk::MemBlock memory;
             if(!block(msaa_layout.getSize(),kImageFlags,"MSAA scene color",memory,error))return false;
             msaa_color.initialize(msaa_layout,memory,0);
         }
-        if (scene_target.upscale || fxaa_enabled)
-            dk::ImageLayoutMaker{device}.setFlags(DkImageFlags_UsageRender | DkImageFlags_Usage2DEngine)
-                .setFormat(DkImageFormat_RGBA8_Unorm).setDimensions(scene_target.width, scene_target.height)
-                .initialize(scene_layout);
-        for (std::size_t i = 0; i < (presentation ? 2U : 1U); ++i) {
+        dk::ImageLayout aa_layout;
+        if (offscreen_scene) {
+            const auto ordinary_scene=render_layout(DkImageFormat_RGBA8_Unorm,scene_target.width,
+                                                     scene_target.height,scene_flags);
+            scene_layout=ordinary_scene;
+            if (!msaa_enabled && !scene_cpu_copy)
+                scene_layout=compress_layout("scene image",ordinary_scene,DkImageFormat_RGBA8_Unorm,
+                    scene_target.width,scene_target.height,scene_flags,DkMsMode_1x,color_slots);
+            if (scene_target.upscale && fxaa_enabled)
+                aa_layout=compress_layout("FXAA scene output",ordinary_scene,DkImageFormat_RGBA8_Unorm,
+                    scene_target.width,scene_target.height,scene_flags,DkMsMode_1x,color_slots);
+        }
+        for (std::size_t i = 0; i < color_slots; ++i) {
             auto& color = colors[i];
             dk::MemBlock memory;
             if (!block(color_layout.getSize(), kImageFlags, "present image", memory, error)) return false;
             if(!trace("image.initialize.before",error,"present image",color_layout.getSize()))return false;
             color.initialize(color_layout, memory, 0);
             if(!trace("image.initialize.after",error,"present image",color_layout.getSize()))return false;
-            if (scene_target.upscale || fxaa_enabled) {
+            if (offscreen_scene) {
                 dk::MemBlock scene_memory;
                 if (!block(scene_layout.getSize(), kImageFlags, "scene image", scene_memory, error)) return false;
                 if(!trace("image.initialize.before",error,"scene image",scene_layout.getSize()))return false;
@@ -970,16 +1314,16 @@ struct DekoRenderer::Impl {
                                 &descriptor,sizeof descriptor);
                     if(scene_target.upscale) {
                         dk::MemBlock aa_memory;
-                        if(!block(scene_layout.getSize(),kImageFlags,"FXAA scene output",aa_memory,error))return false;
-                        fxaa_colors[i].initialize(scene_layout,aa_memory,0);
+                        if(!block(aa_layout.getSize(),kImageFlags,"FXAA scene output",aa_memory,error))return false;
+                        fxaa_colors[i].initialize(aa_layout,aa_memory,0);
                     }
                 }
             }
         }
         // Two half-resolution images are shared by the single ordered queue.
         // Constants have four distinct pass slots per fenced presentation slot.
-        speed_blur_enabled=presentation && source.race_environment && !msaa_enabled && !split_screen && source.borrowed() &&
-            (scene_target.upscale || fxaa_enabled);
+        speed_blur_enabled=deko_speed_blur_enabled(presentation,source.race_environment,
+            msaa_enabled,split_screen,source.borrowed());
         if(speed_blur_enabled) {
             if(!shader("speed_blur.vert",DkStage_Vertex,speed_blur_vertex,error) ||
                !shader("speed_blur.frag",DkStage_Fragment,speed_blur_fragment,error) ||
@@ -1001,15 +1345,14 @@ struct DekoRenderer::Impl {
             std::memset(speed_blur_probe.getCpuAddr(),0xCD,blur_probe_total);
 #endif
             auto* data=static_cast<unsigned char*>(speed_blur_descriptors.getCpuAddr());
-            dk::ImageLayout layout;
-            dk::ImageLayoutMaker{device}.setFlags(DkImageFlags_UsageRender)
-                .setFormat(DkImageFormat_RGBA8_Unorm)
-                .setDimensions(scene_target.width/2,scene_target.height/2).initialize(layout);
+            const auto half_width=scene_target.width/2, half_height=scene_target.height/2;
+            const auto layout=scene_cpu_copy?render_layout(DkImageFormat_RGBA8_Unorm,half_width,half_height):
+                compressed_target("speed blur half image",DkImageFormat_RGBA8_Unorm,half_width,half_height,2);
             for(unsigned i=0;i<2;++i) {
                 if(!block(layout.getSize(),kImageFlags,"speed blur half image",speed_blur_memory[i],error))return false;
                 speed_blur_colors[i].initialize(layout,speed_blur_memory[i],0);
                 dk::ImageDescriptor full,half;
-                full.initialize(dk::ImageView{scene_colors[i]});
+                full.initialize(dk::ImageView{deko_single_sample_color(scene_target.upscale,fxaa_enabled,scene_colors[i],colors[i])});
                 half.initialize(dk::ImageView{speed_blur_colors[i]});
                 std::memcpy(data+i*kDrawDescriptorBytes,&full,sizeof full);
                 std::memcpy(data+(i+2)*kDrawDescriptorBytes,&half,sizeof half);
@@ -1024,7 +1367,7 @@ struct DekoRenderer::Impl {
         }
         if(fxaa_enabled)std::printf("RACE AA FXAA source=%ux%u search=8 subpixel=0.5 before_upscale_and_HUD=1\n",scene_target.width,scene_target.height);
         if(msaa_enabled)std::printf("RACE AA MSAA%u source=%ux%u samples=%u FXAA=off before_upscale_and_HUD=1\n",msaa_samples,scene_target.width,scene_target.height,msaa_samples);
-        for (std::size_t i = 0; i < (presentation && !msaa_enabled ? 2U : 1U); ++i) {
+        for (std::size_t i = 0; i < depth_slots; ++i) {
             dk::MemBlock depth_memory;
             if (!block(depth_layout.getSize(), kImageFlags, "depth image", depth_memory, error)) return false;
             if(!trace("image.initialize.before",error,"depth image",depth_layout.getSize()))return false;
@@ -1128,7 +1471,116 @@ struct DekoRenderer::Impl {
         }
     }
 
+    static constexpr unsigned span_viewports=RaceParticleSpans::viewport_count;
+    static_assert(span_viewports==DK_NUM_VIEWPORTS);
+    static void set_span_viewports(dk::CmdBuf& list) {
+        std::array<DkViewport,span_viewports> views;
+        views.fill({0,0,1920,1080,0,1});
+        list.setViewports(0,views);
+    }
+    static void reset_span_scissors(dk::CmdBuf& list) {
+        std::array<DkScissor,span_viewports> scissors;
+        scissors.fill({0,0,1920,1080});
+        list.setScissors(0,scissors);
+    }
+    void measure_span_commands() {
+        // Use this SDK's encoded sizes. The viewport/scissor values and first
+        // index are data words; the number of instances/scissors selects the size.
+        std::array<std::uint32_t,1024> scratch{};
+        cmd.beginCaptureCmds(scratch.data(),scratch.size());
+        set_span_viewports(cmd);
+        reset_span_scissors(cmd);
+        span_fixed_bytes=4*cmd.endCaptureCmds()+256; // same list tail allowance as tiles
+        std::array<DkScissor,span_viewports> scissors;
+        scissors.fill({0,0,1920,1080});
+        for (unsigned n=1;n<=span_viewports;++n) {
+            cmd.beginCaptureCmds(scratch.data(),scratch.size());
+            cmd.setScissors(0,{n,scissors.data()});
+            cmd.drawIndexed(DkPrimitive_Triangles,6,n,6,0,0);
+            span_group_bytes[n]=4*cmd.endCaptureCmds();
+        }
+    }
+
+    bool prepare_water_spans(const DrawFrameUniform& frame,const UploadResource& vb,unsigned count,
+                             unsigned slot,unsigned offset,std::size_t spare,bool* dense_fallback) {
+        const RaceParticleSpans::CommandBudget budget{spare,span_fixed_bytes,span_group_bytes};
+        if (!water_tiles->prepare_spans(frame,reinterpret_cast<const MeshVertex*>(vb.data),
+                                        count/4,scene_target.width,scene_target.height,&budget,dense_fallback)) return false;
+        const auto& plan=water_tiles->spans();
+        const auto bytes=plan.command_bytes(span_fixed_bytes,span_group_bytes);
+        if (bytes>spare) return false;
+        auto& list=water_commands[slot];
+        list.clear();
+        list.addMemory(streamed_memory,offset,static_cast<unsigned>(bytes));
+        set_span_viewports(list);
+        std::array<DkScissor,span_viewports> scissors;
+        for (const auto& group:plan.groups()) {
+            for (unsigned k=0;k<group.count;++k) {
+                const auto& r=plan.boxes()[group.first+k];
+                scissors[k]={unsigned(r.x),unsigned(r.y),unsigned(r.right-r.x),unsigned(r.bottom-r.y)};
+            }
+            list.setScissors(0,{group.count,scissors.data()});
+            list.drawIndexed(DkPrimitive_Triangles,6,group.count,6*group.quad,0,0);
+        }
+        reset_span_scissors(list);
+        water_list=list.finishList();
+        water_span_list=water_list!=0;
+        heavy_water=water_ready && water_span_list && plan.kept_pixels()>=14000000;
+        return water_span_list;
+    }
+
+    void prepare_water_tiles(const RecordedCommands& source,const RecordedDrawView& view,std::size_t slot) {
+        const auto& draw=view.definition;
+        const DrawInstanceUniform identity;
+        if(split_screen || source.frontend_light_enabled || !view.submit || view.material.alpha[0]!=1 ||
+           !race_particle_flat_frame(source.frame.options[0],source.frame.options[2]) ||
+           std::memcmp(view.placement.rows,identity.rows,sizeof identity.rows)!=0 ||
+           draw.first_index || draw.first_vertex || draw.index_count%6)return;
+        const auto& vb=source.resource_table().resources[draw.vertex_resource];
+        const auto count=*vb.streamed_elements;
+        if(count!=4ULL*(draw.index_count/6) || count>vb.elements)return;
+        const auto used=count*sizeof(MeshVertex);
+        const auto spare=vb.bytes-used;
+        const auto offset=slot*streamed_stride+streamed_offsets[draw.vertex_resource]+used;
+        if (spans_enabled && draw.pipeline.blend_dst==sm::BlendFactor::one_minus_src_alpha &&
+            draw.pipeline.depth_test==sm::CompareOp::less_equal &&
+            particle_flat_enabled(draw,race_particle_zero_alpha_shader(draw))) {
+            try {
+                const bool compatible=water_ready && !draw.pipeline.depth_write &&
+                    draw.pipeline.blend_src==sm::BlendFactor::src_alpha;
+                if (prepare_water_spans(source.frame,vb,static_cast<unsigned>(count),static_cast<unsigned>(slot),
+                                        static_cast<unsigned>(offset),spare,compatible?&heavy_water:nullptr) ||
+                    heavy_water) return;
+            } catch (const std::bad_alloc&) {
+                spans_enabled=false;
+                heavy_water=false;
+            }
+        }
+        // The unused tail of this frame's fenced vertex stream holds both
+        // the re-indexed tile lists and their small Deko command list.
+        // Fully occupied streams retain their ordinary single draw.
+        constexpr auto cmd_bytes=RaceParticleTiles::command_bytes;
+        if(spare<cmd_bytes || !water_tiles->prepare(source.frame,reinterpret_cast<const MeshVertex*>(vb.data),
+            draw.index_count/6,scene_target.width,scene_target.height,spare-cmd_bytes))return;
+        const auto& ix=water_tiles->indices();
+        const auto index_bytes=ix.size()*sizeof(RaceParticleTiles::Indices);
+        if(!index_bytes)return;
+        std::memcpy(static_cast<unsigned char*>(streamed_memory.getCpuAddr())+offset,ix.data(),index_bytes);
+        auto& list=water_commands[slot];
+        list.clear();list.addMemory(streamed_memory,std::uint32_t(offset+index_bytes),cmd_bytes);
+        list.bindIdxBuffer(DkIdxFormat_Uint16,streamed_memory.getGpuAddr()+offset);
+        for(unsigned i=0;i<water_tiles->tile_count();++i) {
+            const auto& tile=water_tiles->tiles()[i];
+            list.setScissors(0,{{tile.x,tile.y,tile.width,tile.height}});
+            list.drawIndexed(DkPrimitive_Triangles,tile.count,1,tile.first,0,0);
+        }
+        list.setScissors(0,{{0,0,scene_target.width,scene_target.height}});
+        list.bindIdxBuffer(DkIdxFormat_Uint16,buffers.getGpuAddr()+records[draw.index_resource].placement.offset);
+        water_list=list.finishList();
+    }
+
     bool write_uniforms(const RecordedCommands& source, std::size_t slot, std::string& error) {
+        water_list=0;water_span_list=false;heavy_water=false;
         streamed_slot=slot;
         // The caller has waited for this frame slot's fence before writing.
         for(const auto& item:streamed_resources) {
@@ -1139,6 +1591,8 @@ struct DekoRenderer::Impl {
                 if(count>r.elements){error="live vertex stream exceeds its allocation";return false;}
                 bytes=count*r.element_bytes;
             }
+            if(flat_color_watch[item.first])
+                flat_color_valid[item.first]=race_particle_flat_colors(r.data,static_cast<std::size_t>(bytes),sizeof(MeshVertex),offsetof(MeshVertex,color));
             if(!bytes)continue;
             std::memcpy(static_cast<unsigned char*>(streamed_memory.getCpuAddr())+slot*streamed_stride+item.second,
                 r.data,static_cast<std::size_t>(bytes));
@@ -1189,15 +1643,30 @@ struct DekoRenderer::Impl {
                 material.fallback[3]=3;
             else if(!source.frontend_light_enabled)
                 material=race_effect_gpu_material(view.definition,view.material);
+            if(view.definition.material.fallback[3]==9.F)
+                for(std::size_t k=0;k<flat_particle_material_count;++k)if(flat_particle_materials[k].definition==&view.definition) {
+                    flat_particle_materials[k].unit_alpha=race_particle_flat_material(material.fallback[3],material.alpha[0],material.alpha[3]);
+                    break;
+                }
+            if(&view.definition==water_draw)prepare_water_tiles(source,view,slot);
             std::memcpy(data + (2+2*index)*256, &material, sizeof(DrawMaterialUniform));
         }
         return true;
     }
 
+    bool particle_flat_enabled(const RecordedDraw& draw,bool particle) const {
+        if(!particle || !race_particle_flat_frame(commands->frame.options[0],commands->frame.options[2]) ||
+           draw.first_vertex%4 || draw.first_index%3 || draw.vertex_resource>=flat_color_valid.size() ||
+           !flat_color_valid[draw.vertex_resource])return false;
+        for(std::size_t k=0;k<flat_particle_material_count;++k)
+            if(flat_particle_materials[k].definition==&draw)return flat_particle_materials[k].unit_alpha;
+        return false;
+    }
+
     template<class Recorder>
     void emit_draw(Recorder& out, const RecordedDraw& draw,
                    std::uint64_t instance_addr, std::uint64_t material_addr,
-                   const RecordedDraw* previous = nullptr,dk::Shader* fragment_override=nullptr) {
+                   const RecordedDraw* previous = nullptr,dk::Shader* fragment_override=nullptr,bool main_water=false) {
         const auto bindings = deko_draw_bindings(draw,previous);
         const auto& state = draw.pipeline;
         const bool has_texture = draw.texture_resource != kNoHandle;
@@ -1208,13 +1677,22 @@ struct DekoRenderer::Impl {
         const bool shaded = frontend || std::strcmp(draw.program->name, "car_shaded_textured") == 0 ||
                             std::strcmp(draw.program->name, "car_shaded_linear_textured") == 0;
         const bool sky = std::strcmp(draw.program->name, "sky_textured") == 0;
-        dk::Shader* fragment = shadow ? &shadow_fragment : frontend ? &frontend_car_fragment : shaded ? &car_fragment : sky ? &sky_fragment :
+        const bool particle=race_particle_zero_alpha_shader(draw);
+        const bool flat_particle=!fragment_override && particle_flat_enabled(draw,particle);
+        dk::Shader* fragment = flat_particle ? &race_particle_flat_fragment : particle ? &race_particle : shadow ? &shadow_fragment : frontend ? &frontend_car_fragment : shaded ? &car_fragment : sky ? &sky_fragment :
             !has_texture ? &fallback :
             cutout ? &textured : &textured_opaque;
         if(fragment_override)fragment=fragment_override;
-        if (bindings.shaders)
+        if (water_accumulating) fragment=&water_accumulate;
+        bool shader_changed=bindings.shaders;
+        if(!shader_changed) {
+            const bool previous_particle=previous && race_particle_zero_alpha_shader(*previous);
+            const bool previous_flat=previous && !fragment_override && particle_flat_enabled(*previous,previous_particle);
+            shader_changed=race_particle_stage_changed(particle,flat_particle,previous_particle,previous_flat);
+        }
+        if (shader_changed)
             out.bindShaders(DkStageFlag_GraphicsMask,
-                            {shadow ? &shadow_vertex : frontend ? &frontend_car_vertex : shaded ? &car_vertex : sky ? &sky_vertex : has_texture ? &headlight_vertex : &vertex, fragment});
+                            {flat_particle ? &race_particle_flat_vertex : shadow ? &shadow_vertex : frontend ? &frontend_car_vertex : shaded ? &car_vertex : sky ? &sky_vertex : has_texture ? &headlight_vertex : &vertex, fragment});
         if (instance_addr)
             out.bindUniformBuffer(DkStage_Vertex, 1, instance_addr, sizeof(DrawInstanceUniform));
         out.bindUniformBuffer(DkStage_Fragment, 2, material_addr, sizeof(DrawMaterialUniform));
@@ -1266,6 +1744,20 @@ struct DekoRenderer::Impl {
                 streamed_memory.getGpuAddr()+streamed_slot*streamed_stride+streamed_offsets[draw.vertex_resource],
             static_cast<std::uint32_t>(v.size));
         if (bindings.index) out.bindIdxBuffer(DkIdxFormat_Uint16, buffers.getGpuAddr()+records[draw.index_resource].placement.offset);
+        if (main_water && water_list && (!water_span_list || flat_particle)) {
+            if (water_span_list)
+                out.bindShaders(DkStageFlag_GraphicsMask,{&span_vertex,&race_particle_flat_fragment});
+            out.callList(water_list);
+            if (water_span_list)
+                out.bindShaders(DkStageFlag_GraphicsMask,{&race_particle_flat_vertex,&race_particle_flat_fragment});
+            return;
+        }
+        if (water_accumulating) {
+            dk::ColorWriteState mask;mask.setMask(0,DkColorMask_RGBA);out.bindColorWriteState(mask);
+            dk::BlendState blend;blend.setFactors(DkBlendFactor_SrcAlpha,DkBlendFactor_InvSrcAlpha,
+                DkBlendFactor_One,DkBlendFactor_InvSrcAlpha);
+            out.bindBlendStates(0,blend);
+        }
         out.drawIndexed(DkPrimitive_Triangles, draw.index_count, 1, draw.first_index,
                         static_cast<std::int32_t>(draw.first_vertex), 0);
     }
@@ -1404,7 +1896,8 @@ struct DekoRenderer::Impl {
             const bool side=split_screen&&split_layout==SplitLayout::side_by_side;
             vertices[i].px=input[i].px*(side?2.F:1.F)-source_width()*0.5F;
             vertices[i].py=input[i].py*(split_screen&&!side?2.F:1.F)-source_height()*0.5F;
-            vertices[i].pz=additive?input[i].pz:(input[i].pz>0?input[i].pz:-1.0F);
+            const float z=input[i].pz;
+            vertices[i].pz=additive || z>0 || z==kRaceHudModulate2xVertexZ ? z : -1.0F;
         }
         cmd.bindShaders(DkStageFlag_GraphicsMask,{additive?&frontend_vertex:&vertex,additive?&frontend_fragment:&textured_opaque});
         const auto base=hud_uniforms.getGpuAddr();
@@ -1694,7 +2187,7 @@ struct DekoRenderer::Impl {
         if(!msaa_checkpoint("single-sample reflections"))return false;
         if (reflection_ready) cmd.bindTextures(DkStage_Fragment, 1,
             dkMakeTextureHandle(static_cast<std::uint32_t>(handles.size()+(frontend_cube_ready?1:0)), 2));
-        dk::ImageView color_view{msaa_enabled?msaa_color:((scene_target.upscale || fxaa_enabled)?scene_colors[slot]:target)};
+        dk::ImageView color_view{msaa_enabled?msaa_color:deko_single_sample_color(scene_target.upscale,fxaa_enabled,scene_colors[slot],target)};
         dk::ImageView depth_view{depths[msaa_enabled?0:slot]};
         cmd.bindRenderTargets(&color_view, &depth_view);
         if(msaa_enabled) {
@@ -1774,8 +2267,7 @@ struct DekoRenderer::Impl {
             pass(0,static_cast<unsigned>(slot),a,w,h,0,0,false);
             pass(1,2,b,w,h,1,1,false);
             pass(2,3,a,w,h,1,4,false);
-            dk::ImageView composite{scene_colors[slot]};
-            pass(3,2,composite,scene_target.width,scene_target.height,2,0,true);
+            pass(3,2,color_view,scene_target.width,scene_target.height,2,0,true);
 #if defined(NFSU_SPEED_BLUR_PROBE)
             if(speed_blur_probe_enabled&&!speed_blur_probe_recorded&&speed_blur_frame.alpha>=240) {
                 speed_blur_probe_recorded=true;speed_blur_probe_slot=int(slot);
@@ -1832,9 +2324,34 @@ struct DekoRenderer::Impl {
                     environment_is_car=car;
                 }
             }
+            // One fenced recording slot is available per frame. Prefer the already
+            // priced water batch if both effects are dense in the same frame.
+            const bool dense_smoke=water_ready && !heavy_water && &view.definition==smoke_draw &&
+                dense_vehicle_smoke(view.definition);
+            if(((heavy_water && &view.definition==water_draw) || dense_smoke) &&
+               !view.definition.pipeline.depth_write &&
+               view.definition.pipeline.depth_test==sm::CompareOp::less_equal &&
+               view.definition.pipeline.blend_dst==sm::BlendFactor::one_minus_src_alpha &&
+               view.definition.pipeline.blend_src==sm::BlendFactor::src_alpha &&
+               particle_flat_enabled(view.definition,race_particle_zero_alpha_shader(view.definition))) {
+                const auto record=[&] {
+                    return record_water_pass(view.definition,slot,base,base+(1+2*index)*256,
+                                             base+(2+2*index)*256,color_view,depth_view);
+                };
+                if (try_submit_water_pass(allocating_water,water_allocation_failed,record,
+                                          [&](DkCmdList list){cmd.callList(list);})) {
+                    previous_dynamic=nullptr;
+                    continue;
+                }
+                // The main buffer has seen no auxiliary commands. Its cached
+                // bindings and the native water list are valid for this draw.
+                water_accumulating=false;
+                water_ready=false;
+                heavy_water=false;
+            }
             emit_draw(cmd, view.definition, base+(1+2*index)*256,
                       base+(2+2*index)*256,
-                      previous_dynamic);
+                      previous_dynamic,nullptr,&view.definition==water_draw);
             previous_dynamic = &view.definition;
         }
         cmd.barrier(DkBarrier_Fragments, 0);
@@ -2032,7 +2549,6 @@ struct DekoRenderer::Impl {
         stage=timing?armGetSystemTick():0;
         queue.signalFence(frame_fences[image]);
         queue.presentImage(swapchain,image);
-        queue.flush();
         frame_in_flight[image]=true;
         if(timing)timing->queue_ms=elapsed_ms(stage);
         ++fence_number;
@@ -2101,9 +2617,6 @@ struct DekoRenderer::Impl {
         if(!trace("present.queue.before",error))return false;
         queue.presentImage(swapchain, slot);
         if(!trace("present.queue.after",error))return false;
-        if(!trace("present.flush.before",error))return false;
-        queue.flush();
-        if(!trace("present.flush.after",error))return false;
         frame_in_flight[slot] = true;
         query_pending[slot] = query_recording;
         frontend_query_pending[slot]=frontend && frontend_profile_passes;
@@ -2260,7 +2773,10 @@ bool DekoRenderer::open_race_target(const RecordedCommands& commands, std::strin
                                    const FrontendUiAtlas* pause_atlas) {
     impl_->split_screen=split_screen;
     if (open(commands,error,true,capacity,profile_frame,true,sky_with_opaque,scene_height,atlas)) {
-        if (scene_height!=1080 || !pause_atlas || impl_->replacement_overlay_fits(*pause_atlas)) return true;
+        if (scene_height!=1080 || !pause_atlas || impl_->replacement_overlay_fits(*pause_atlas)) {
+            if(scene_height==1080)impl_->prepare_optional_water_pass(pause_atlas);
+            return impl_->healthy(error);
+        }
         impl_->high_resolution_refused=true;
         error="Not enough GPU memory for the race pause and results atlas";
     }
@@ -2342,6 +2858,13 @@ bool DekoRenderer::set_frontend_overlay(const FrontendUiAtlas& atlas,std::string
        !retire(impl_->hud_uniforms,"race HUD uniforms") ||
        !retire(impl_->hud_descriptors,"race HUD descriptors"))return false;
     return impl_->init_overlay(atlas.rgba,atlas.width,atlas.height,kFrontendUiMaxQuads,error);
+}
+bool DekoRenderer::finish_split_presentation(std::string& error) {
+    if(!impl_->queue||!impl_->commands){error="split finish needs an open renderer";return false;}
+    impl_->queue.waitIdle();impl_->cmd.clear();
+    // Split only changed viewports, scissor rectangles and overlay mapping.
+    // Retain its full-sized images and resident assets for the joint ending.
+    impl_->split_screen=false;error.clear();return true;
 }
 bool DekoRenderer::restore_race_overlay(const RaceHudAtlas& atlas,std::string& error) {
     // Replace only the temporary UI allocation. Effect history/world resources

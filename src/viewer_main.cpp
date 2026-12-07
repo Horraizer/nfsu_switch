@@ -1203,6 +1203,7 @@ int main(int argc, char** argv) {
 
     nfsu::GeometryReport geometry = nfsu::load_geometry_file(geometry_path);
     if (stock.enabled) {
+        nfsu::alias_stock_driver_textures(geometry);
         nfsu::alias_stock_window_textures(geometry);
     }
     for (const nfsu::GeometryIssue& issue : geometry.issues) {
@@ -1220,6 +1221,7 @@ int main(int argc, char** argv) {
         stock_geometry.reserve(stock.geometry.size());
         for (std::size_t i = 0; i < stock.geometry.size(); ++i) {
             stock_geometry.push_back(nfsu::load_geometry_file(stock.geometry[i]));
+            nfsu::alias_stock_driver_textures(stock_geometry.back());
             nfsu::alias_stock_window_textures(stock_geometry.back());
             for (const nfsu::GeometryIssue& issue : stock_geometry.back().issues) {
                 std::cerr << "stock geometry " << (i + 1) << " issue at "

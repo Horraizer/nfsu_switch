@@ -51,6 +51,9 @@ struct OrbitCamera {
     double roll_deg = 0.0;
     double focal_x_override = 0.0;
     double focal_y_override = 0.0;
+    // Original horizontal lens angle used by40DCB0 view-size estimation.
+    // Kept through widescreen focal changes and authored camera replacement.
+    std::uint16_t native_fov = 0;
 };
 
 constexpr double kMinPitch = -89.0;
@@ -278,7 +281,9 @@ std::array<CameraFrame,6> car_environment_cameras(const CameraFrame& primary,
 class Frame;
 // Original 56CA60 uses a separate replacement table for each window layer.
 constexpr std::array<std::uint32_t,2> kIntactCrashWindowHashes{{0x834B8017U,0xECBB8329U}};
-using CarCrashWindows = std::array<RenderTexture,2>;
+constexpr std::array<std::uint32_t,6> kCrashWindowHashes{{
+    0x0A155545U,0x89984A57U,0x0A155546U,0x89984A58U,0x0A155547U,0x89984A59U}};
+using CarCrashWindows = std::array<RenderTexture,kCrashWindowHashes.size()>;
 struct RenderOptions {
     std::int32_t world_ticks=0; // Original world clock; zero keeps static diagnostics unchanged.
     TextureFilterMode texture_filter = TextureFilterMode::legacy;
@@ -290,6 +295,7 @@ struct RenderOptions {
     const Frame* frontend_cube = nullptr; // borrowed diagnostic capture
     const Frame* car_cube = nullptr; // six borrowed 128x128 race environment faces
     const CarCrashWindows* crash_windows = nullptr;
+    std::uint32_t window_damage_parts = 0;
     const WetRoadLamps* wet_lamps = nullptr;
     const HeadlightProjection* headlight = nullptr;
     std::uint32_t width = 1280;
@@ -313,6 +319,9 @@ struct RenderOptions {
     bool wet_road_reflections = false;
     // Internal producer pass; never combines with wet_road_reflections.
     bool reflection_pass = false;
+    // Retail view4 context low byte. Live races add direction/race-kind bits;
+    // standalone geometry diagnostics retain the common0x50 context.
+    std::uint8_t track_reflection_mask = 0x50U;
     std::uint32_t reflection_width = 160;
     MaterialCoefficients coefficients;
     // Separate track sky, when the prepared scene contains one.

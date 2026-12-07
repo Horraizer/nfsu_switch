@@ -65,6 +65,12 @@ TRACKB offsets refer to decompressed bytes; STREAML1RA offsets are file bytes.
 Names, definition hash `+0x80`, placement model hash `+8` and hull hash are
 different roles, not interchangeable identities.
 
+The placement loader calls `0x0040BD40` at `0x00595468` to orthonormalize
+the three authored axes while retaining the world translation. Initial
+rigid-body placement (`0x00597140`) transforms the local centre of mass
+with that corrected basis. The Market Street bus sign case in
+`nfsu_race_world_contact_retail` checks both the pose and the solver snapshot.
+
 **F1 correction.** `0x005952E2` reads sentinel tail `[0x0073777C]`;
 E7 writes old-tail.next, E9 writes sentinel.prev, F5 writes new.prev, and
 F8 writes new.next to sentinel `0x00737778`. This appends. Lookup starts at
@@ -112,6 +118,43 @@ a contact encounter. [TRACK_WHOLE.md](TRACK_WHOLE.md) describes the surrounding
 request path. The initializer's placement exclusion `0x00595B70` requires
 track 1201 and reverse direction before its model/position filters; it does
 not exclude these candidates for track1003 forward.
+
+## Reverse construction-route admission
+
+PC1.4 USA595B70 and GNDE69 801A8200 omit two scenery model hashes on
+track1201,direction1: XO_CONSTRUCSIGNA_1B_00 and XO_PYLONA_1B_00,inside
+abs(x-660)<=20 and abs(y)<=20. Equality is included; unordered comparisons
+are rejected. The inputs are the spawner model at+8 and its unshifted
+transform translation at+60/+64,not the physics-definition hash or body COM.
+SpawnSmokeables calls this before creating the VirginSmokeable proxy,so
+excluded placements do not select a mass,hull or impulse response.
+
+RaceRun supplies the native track number to the world owner; its route
+supplies direction. The shared local race world supplies the same context.
+RaceProps applies the filter before shape lookup and preserves the original
+unfiltered placement index for each retained proxy. The ordinary start-path
+regression and forward control are nfsu_race_prop_filter_retail. The bounded
+function vectors in nfsu_race_prop_filter_tests come from executing the
+unmodified PC instructions with tools/prop_filter_native.py; this is a
+function oracle,not a live race or a complete contact solver comparison.
+
+Scenery loader445B0D..445B39 sets instance flag10 when no proxy backlink
+exists. GC SetSceneryVisibility801A8C28 consumes the same flag. Excluded
+spawners retain their section/instance identity so the first race frame can
+hide both the raw culling record and the prepared reflection record before
+main,local-player,wet-road and environment-cube selection. The retail test
+records a normal scene frame and checks those native mask inputs. It does
+not claim hardware pixel parity or change the remaining props' definitions.
+
+Missing definitions also leave a null Virgin backlink:595D80..595DD9
+skips their construction before the route filter. These placement identities
+must still reach static scenery binding,which hides them in445B0D..445B39
+and GC SmokeableNotifySceneryLoader801A8420. RaceProps retains them with the
+other unspawned placements. It does not hide a successfully created body's
+separate live model. The original-instance fixture and recorded-pose solo/
+local camera controls are nfsu_race_prop_visibility_retail. The frame control
+initializes a recorded player position without advancing race physics; it
+checks real command submission and does not claim hardware pixel parity.
 
 ## State fields: writers and consumers
 

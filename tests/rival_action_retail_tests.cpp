@@ -5,6 +5,7 @@
 #include "nfsu/posix_file_system.h"
 #include "nfsu/arg_path.h"
 #include "nfsu/ai_path_choice.h"
+#include <cmath>
 #include <iostream>
 #include <stdexcept>
 using namespace nfsu;
@@ -39,13 +40,14 @@ int main(int argc,char** argv){try {
     const auto root=argument_path(argv[1]);const unsigned event=unsigned(std::stoul(argv[2]));
     IntroGrid grid;std::string error;VehicleUpgradeLevels levels;
     if(event==8){levels.engine_a=levels.gearbox=levels.tyres=1;levels.drive_split_item=true;}
-    const std::string car=event==19?"TIBURON":event?"CIVIC":"INTEGRA";
-    const unsigned difficulty=event==19?2:1;
+    if(event==69)levels={2,2,3,2,2,2,3,3,2,2,2};
+    const std::string car=event==69?"RSX":event==19?"TIBURON":event?"CIVIC":"INTEGRA";
+    const unsigned difficulty=(event==69||event==19)?2:1;
     if(event==19) {
         levels.weight=levels.suspension=levels.engine_a=levels.induction=levels.nitrous=1;
         levels.engine_b=levels.gearbox=levels.tyres=levels.grip=levels.aero_a=levels.aero_b=1;
     }
-    need(load_race_grid(root,event,car,difficulty,grid,error,event==8||event==19?&levels:nullptr),error);
+    need(load_race_grid(root,event,car,difficulty,grid,error,event==8||event==19||event==69?&levels:nullptr),error);
     const IntroGridActor* player=nullptr;std::vector<RaceRivalSetup> rivals;std::array<int,3> contexts{};
     for(const auto& a:grid.actors) {
         if(a.config.role==Event0Role::opponent) {
@@ -63,6 +65,7 @@ int main(int argc,char** argv){try {
     need(run.set_intro_traffic(traffic,error),error);
     need(run.set_steering(RaceSteering::recovered_predicate1,error),error);
     need(run.start(root,track,error),error);
+    if(event==19)need(run.track_number()==1001,"event19 must use Market Street1001, not Stadium1002");
     if(event==8) {
         const std::array<std::int16_t,3> retail_roads{{1,25,24}};
         unsigned rival=0;
@@ -77,7 +80,59 @@ int main(int argc,char** argv){try {
     // moving production actors. It never feeds controls back into RaceRun.
     IntroAiPlanner publication;
     std::array<const VehicleHull*,4> hulls{{&rivals[0].hull,&rivals[1].hull,&rivals[2].hull,&player->hull}};
+    if(event==69) {
+        // Same first-controller world as the National Rail witness. RaceStatus+14
+        // still holds zero while the world clock has advanced by 50 ticks.
+        auto& timing=const_cast<RaceTimingState&>(run.session().timing());
+        timing.stage=RaceStage::racing;
+        timing.race_start_valid=true;
+        timing.race_start_ticks=54200;
+        timing.now_ticks=54250;
+        const auto first_path=[&](int published_ticks) {
+            IntroAiPlanner planner;
+            need(planner.load(root,contexts,hulls,true,run.track_number()),"National Rail planner");
+            *planner.world_random()=1080387658U;
+            timing.race_ticks=published_ticks;
+            RaceRivalPlans plans;
+            need(planner.inspect_plan(run.session(),plans),"National Rail GO decision");
+            const auto& path=plans.cars[0].path;
+            need(path.count>0,"empty National Rail GO path");
+            return path.points[path.count-1];
+        };
+        const auto held=first_path(0),open=first_path(40);
+        // Recorded PC Driver path ends at route 1, point 37.
+        need(std::fabs(held[0]+162.7491F)<.01F&&std::fabs(held[1]+1266.9358F)<.01F,
+            "zero published clock must keep the National Rail main road");
+        need(held!=open,"route gate used current world time instead of published race time");
+        return 0;
+    }
     need(publication.load(root,contexts,hulls,true,run.track_number()),"publication planner load");
+    if(event==19) {
+        // The history consumer reads the last controller road, including when
+        // the car has moved since publication. No new controller update here.
+        IntroAiPlanner history;
+        need(history.load(root,contexts,hulls,true,run.track_number()),"history probe load");
+        RaceRivalPlans plans;
+        need(history.prepare_frame(run.session()),"prepare held-grid probe");
+        need(history.sample_human_history(run.session(),1.F/60),"advance timer before first road");
+        need(history.difficulty_line().find("history_samples=0 ")!=std::string::npos,
+             "an empty controller road must not add a history entry");
+        need(history.inspect_plan(run.session(),plans),"publish history probe road");
+        AiRoadCursor road;
+        need(history.human_road_cursor(road),"expected human road publication");
+        auto& car=const_cast<VehicleState&>(run.session().car());
+        auto& timing=const_cast<RaceTimingState&>(run.session().timing());
+        const auto saved_position=car.position;
+        const auto saved_tick=timing.now_ticks;
+        car.position={10000000,10000000,0};
+        for(unsigned i=0;i<65;++i) {
+            timing.now_ticks+=67;
+            need(history.sample_human_history(run.session(),1.F/60),"sample the retained human road");
+        }
+        car.position=saved_position;timing.now_ticks=saved_tick;
+        need(history.difficulty_line().find("history_samples=1 ")!=std::string::npos,
+             "human road history unexpectedly performed another spatial search");
+    }
     if(event==19) {
         {
             IntroAiPlanner reset_adapter;
@@ -141,7 +196,6 @@ int main(int argc,char** argv){try {
     RaceRouteDriver driver(event?race_event_driving_line(event):RaceDrivingLine::event1_forward);
     for(unsigned frame=0;frame<36000;++frame) {
         if(frame<1800) {
-            need(publication.observe_human(run.session()),"publication human observation");
             RaceRivalPlans planned;
             need(publication.inspect_plan(run.session(),planned,0,nullptr,{&epoch,EpochPaths::observe}),"publication plan refused");
             epoch.commit(planned);
@@ -157,6 +211,9 @@ int main(int argc,char** argv){try {
         if(!run.simulate(driver.sample(run.session()),error)||!run.commit(error)) {
             std::cerr<<"FAIL frame="<<frame<<" "<<error<<'\n';return 1;
         }
+        if(frame<1800)
+            need(publication.sample_human_history(run.session(),float(run.session().world_frame_seconds())),
+                 "publication human observation");
         for(unsigned i=0;i<3;++i) {
             const auto& world=run.session();
             const auto selector=world.rival(i).physical_selector();
@@ -176,9 +233,9 @@ int main(int argc,char** argv){try {
         if(event==19&&frame==6000) {
             need(epoch.witnesses>0,"path epoch needs an earlier changed path and a later reader");
             need((observed_selectors&0x1aU)==0x1aU&&path_exits>0,
-                 "Stadium selector mask="+std::to_string(observed_selectors)+
+                 "Market Street1001 selector mask="+std::to_string(observed_selectors)+
                  " path exits="+std::to_string(path_exits));
-            std::cout<<"PASS Stadium opening, selector mask="<<observed_selectors
+            std::cout<<"PASS Market Street1001 event19 opening, selector mask="<<observed_selectors
                      <<" path_exits="<<path_exits<<'\n';
             return 0;
         }

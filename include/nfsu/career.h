@@ -12,7 +12,7 @@ namespace nfsu {
 constexpr unsigned kCareerLastEvent=113;
 // Port-owned save schema; never reads or overwrites original PC profiles.
 enum class CareerPage : unsigned {
-    intro, intro_short, choose_car, intro_long, map, menu, customize_movie, garage, briefing, unique_reward, magazines
+    intro, intro_short, choose_car, intro_long, map, menu, customize_movie, garage, briefing, unique_reward, magazines, magazine_album
 };
 struct CareerRide {
     std::array<std::uint32_t,120> installed{};
@@ -21,13 +21,16 @@ struct CareerRide {
     //5A0350 fields0..8; aero fields follow the installed visual parts.
     std::array<unsigned,9> performance{};
     std::array<bool,9> unique{}; // Original separate item flags, never package level4.
+    int turbo_brand=-1; // Original customization+0x0c: sound identity, no power change.
 };
+enum class TournamentRoundOutcome { next_race, retry_or_quit, won, lost };
 struct CareerTournament {
     unsigned event=0,round=0;
     //Configuration order: human, then the three authored opponents.
     std::array<std::array<unsigned,4>,kRaceEventRaceSlots> places{};
     std::array<unsigned,4> totals()const noexcept;
     std::array<unsigned,4> order()const noexcept;
+    TournamentRoundOutcome outcome(bool finished_normally)const noexcept;
 };
 struct CareerMagazine {
     unsigned index=0;std::uint32_t seed=0;bool seen=false;
@@ -49,6 +52,8 @@ struct CareerProfile {
     unsigned difficulty=1, selected_event=1;
     std::uint32_t bank=0,style_points=0,style_high_water=0;
     CareerRide ride;
+    // Original profile+0x1260 flags, shared by cars and retained after removal.
+    std::array<bool,kCareerSponsorCount> performance_sponsors{};
     std::vector<CareerMagazine> magazine_covers;
     std::uint32_t magazine_random=0,magazine_pending=0;
     std::string car;
@@ -134,19 +139,22 @@ public:
     bool intro_won(CareerProfile&,std::string& error)const;
     bool begin_event(CareerProfile&,std::string& error)const;
     bool abandon_event(CareerProfile&,std::string& error)const;
-    bool tournament_round_finished(CareerProfile&,const std::array<unsigned,4>& places,std::string& error)const;
+    bool tournament_round_finished(CareerProfile&,const std::array<unsigned,4>& places,std::string& error,bool finished_normally=true)const;
+    const std::string& event_loss_message()const noexcept{return event_loss_message_;}
     bool event_finished(CareerProfile&,unsigned event,unsigned place,std::string& error)const;
     bool award_unique(CareerProfile&,unsigned category,std::uint32_t part_hash,std::string& error)const;
     bool buy(CareerProfile&,std::size_t car,std::string& error)const;
     CareerFinishRewards finish_rewards(const CareerProfile&,bool event_won)const;
     bool refresh_magazines(CareerProfile&,bool capture,std::string& error)const;
     bool dismiss_magazines(CareerProfile&,std::string& error)const;
+    bool enter_magazine_album(CareerProfile&,std::string& error)const;
     bool owns(const CareerProfile&,unsigned category,std::uint32_t key)const noexcept;
     //A purchased paint job permits later unlocked color changes without
     //buying every palette swatch. Access gates remain separate from cost.
     std::uint32_t part_price(const CareerProfile&,const CarPartRecord&)const noexcept;
     bool buy_part(CareerProfile&,unsigned target_slot,std::uint32_t part_hash,std::string& error)const;
     bool buy_performance(CareerProfile&,unsigned field,unsigned level,std::string& error)const;
+    bool buy_performance_package(CareerProfile&,unsigned field,unsigned level,unsigned number,std::string& error)const;
     // Race-confirm movies are withheld until difficulty is accepted.
     std::string pending_movie(const CareerProfile&,bool race_confirmed=false)const;
     bool movie_finished(CareerProfile&,std::string& error)const;
@@ -161,6 +169,8 @@ private:
     std::array<std::array<unsigned char,40>,113> ranking_rosters_{};
     std::array<std::array<int,2>,256> ranking_event_{};
     std::map<unsigned,std::string> info_labels_;
+    std::string event_loss_message_;
+    bool finish_event(CareerProfile&,unsigned event,bool won,std::string& error)const;
     std::map<int,std::uint32_t> statistics_track_masks_;
     CareerTuningCatalog tuning_;
     CareerMagazineCatalog magazines_;
@@ -180,5 +190,5 @@ bool load_career(const std::filesystem::path& base,const CareerCatalog&,
 bool save_career(const std::filesystem::path& base,const CareerCatalog&,
                  const CareerProfile&,std::string& error);
 bool apply_career_race_result(const CareerCatalog&,CareerProfile&,unsigned place,
-    const std::array<unsigned,4>& places,int style,std::string& error);
+    const std::array<unsigned,4>& places,int style,std::string& error,bool finished_normally=true);
 }

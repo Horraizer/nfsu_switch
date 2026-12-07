@@ -29,13 +29,13 @@ struct RaceGpuFrame {
     std::uint64_t triangles = 0, unplaced = 0;
     double far_plane = 0;
 };
-// Environment alpha, environment additive, then vehicle water. Draws share
+// Environment alpha, environment additive, water, then packed vehicle effects. Draws share
 // immutable texture and index storage; each view rewrites only its live quads.
 struct RaceParticleStream {
     std::vector<MeshVertex> vertices;
     std::size_t used = 0;
 };
-using RaceParticleStreams = std::array<RaceParticleStream,3>;
+using RaceParticleStreams = std::array<RaceParticleStream,4>;
 struct RaceFrameProfile {
     double cull_ms = 0, list_ms = 0, car_ms = 0, track_ms = 0, combine_ms = 0;
     // Children of combine_ms, not additional parent costs.
@@ -57,6 +57,7 @@ struct RaceCarDress {
                  const StockSceneRequest& request, std::string& error,
                  void* user) = nullptr;
     void* user = nullptr;
+    int turbo_brand = -1;
 };
 class RaceGpuScene : private PreparedCommandSource {
 public:
@@ -74,7 +75,7 @@ public:
     const RaceParticles& particles() const noexcept { return particles_; }
     void advance_particles(const RaceSession& session) noexcept;
     void set_local_second_player(bool enabled) { if(!ready_)local_second_player_=enabled; }
-    bool set_local_second_car(const CarAssets&,const StockFrame&,std::string&);
+    bool set_local_second_car(const CarAssets&,std::string&);
     // The separate sky pass (issue 184), on by default. Off records no sky
     // draws, for console A/B cost runs. Refused once the scene is loaded.
     bool set_sky(bool enabled) { if (ready_) return false; sky_ = enabled; return true; }
@@ -88,6 +89,9 @@ public:
     }
     std::size_t draw_capacity() const { return original_draw_distance_ ? kDekoPreparedDrawCapacity : kTrackSliceDrawLimit; }
     void set_race_visuals(bool enabled) { if(!ready_)race_visuals_=enabled; }
+    // Live network views use the same lens independently of their FX policy.
+    void set_widescreen_camera(bool enabled) { if(!ready_)widescreen_camera_=enabled; }
+    void bind_damage_layouts(RaceSession&) const;
     void set_crash_windows(bool enabled) { if(!ready_)crash_windows_enabled_=enabled; }
     void set_silhouette_shadows(bool enabled) { if (!ready_) silhouette_shadows_ = enabled; }
     void set_low_car_reflections(bool enabled) noexcept {
@@ -120,7 +124,9 @@ public:
     }
     bool load_finish_scene(FileSystemService&,const std::filesystem::path&,const RaceSession&,
                            const std::string& region,unsigned variant,std::string&);
-    void clear_finish_scene() {finish_scene_.reset();}
+    void clear_finish_scene() {finish_scene_.reset();finish_scene_id_=0;}
+    unsigned finish_scene_id()const noexcept {return finish_scene_id_;}
+    unsigned finish_car_slot(unsigned actor)const {return actor?finish_slots_.at(actor-1):finish_player_slot_;}
     void set_finish_scene_seconds(double seconds) {finish_scene_seconds_=seconds;}
     bool frame(const RaceSession& session, RaceGpuFrame& out, std::string& error,
                RaceFrameProfile* profile = nullptr, bool reference = false,
@@ -131,7 +137,7 @@ public:
     bool add_rival(PreparedCarScene scene,std::vector<PreparedInstance> base,
                    std::size_t skin_source,CarShadowAsset shadow,std::string& error,bool traffic=false,
                    CarGlowAnchors anchors={},const VehicleHull* hull=nullptr,
-                   std::unique_ptr<CarNeonAsset> neon={});
+                   std::unique_ptr<CarNeonAsset> neon={},CarExhaustAnchors exhaust={},CarDamageLayout damage_layout={});
     std::uint64_t car_bytes() const { return car_bytes_; }
     // Conservative metadata/capacity estimate; payloads are borrowed once.
     std::uint64_t cache_bytes() const;
@@ -147,13 +153,15 @@ private:
     std::size_t texture_alias_count() const override {return texture_aliases_.size();}
     DrawTextureAlias texture_alias(std::size_t i) const override {return texture_aliases_.at(i);}
 
-    StartCrowd crowd_;
+    StartCrowd crowd_,scene_models_;
     std::unique_ptr<StartCrowd> finish_scene_;
     std::array<unsigned,3> finish_slots_{};
+    unsigned finish_scene_id_=0,finish_player_slot_=0;
     double finish_scene_seconds_=0;
     unsigned start_scene_=0;
     bool start_scenes_enabled_=true;std::string start_region_;
     bool race_visuals_=false;
+    bool widescreen_camera_=false;
     bool original_draw_distance_ = false;
     TrackZoneReport visibility_zones_;
     std::vector<TrackResidency> zone_residency_;
@@ -161,7 +169,11 @@ private:
     bool crash_windows_enabled_=false;
     CarCrashWindows crash_windows_;
     UploadTable crash_window_uploads_;
-    std::array<std::size_t,2> crash_window_aliases_{{kNoHandle,kNoHandle}};
+    struct WindowDraw { std::size_t index,intact; };
+    CarDamageLayout damage_layout_;
+    std::vector<WindowDraw> window_draws_;
+    void find_window_draws(RecordedCommands&,std::vector<WindowDraw>&) const;
+    void update_window_draws(RecordedCommands&,const std::vector<WindowDraw>&,std::uint32_t) const;
     std::size_t crash_window_resource_=kNoHandle;
     RenderTexture headlight_texture_;
     std::size_t headlight_resource_=kNoHandle;
@@ -194,11 +206,13 @@ private:
     bool prepare_frame_cache(std::string& error);
     bool prepare_glows(std::string& error);
     bool select_track(const TrackCullReport& visible, RaceGpuFrame& out,
-                      std::size_t& entries, std::string& error, bool capture = false);
+                      std::size_t& entries, std::string& error,
+                      std::uint8_t instance_mask, bool capture = false);
     const UploadTable& resource_table() const override { return wet_road_reflections_ ? wet_uploads_ : combined_uploads_; }
     std::size_t selected_draw_count() const override {
         return sky_draws_ + selection_.size() + shadow_templates_.owning_draws().size() +
-               car_templates_.owning_draws().size() + rival_draws_ + glow_count_ + crowd_.draw_count() + world_draws_.size();
+               car_templates_.owning_draws().size() + rival_draws_ + glow_count_ +
+               crowd_.draw_count() + scene_models_.draw_count() + world_draws_.size();
     }
     RecordedDrawView selected_draw(std::size_t i) const override;
     std::uint64_t command_generation() const override { return generation_; }
@@ -218,15 +232,19 @@ private:
     std::vector<std::array<float, 6>> reflection_bounds_;
     std::vector<TrackReflectionCorners> reflection_corners_;
     bool prepare_reflections(std::string& error);
-    bool select_reflections(const CameraFrame& camera, const TrackResidency* residency, std::string& error);
+    bool select_reflections(const CameraFrame& camera, const TrackResidency* residency,
+                            std::string& error,std::uint8_t instance_mask);
     void update_reflection_instance(std::size_t handle);
     PreparedTrackCull culler_;
     UploadTable combined_uploads_, wet_uploads_;
     RecordedCommands car_templates_;
     struct RivalVisual {
+        CarDamageLayout damage_layout;
+        std::vector<WindowDraw> window_draws;
         bool traffic=false,active=false;
         float service_brake=0;
         CarGlowAnchors anchors{};
+        CarExhaustAnchors exhaust{};
         OriginalCarGlows light_sprites;
         PreparedCarScene scene;
         std::vector<PreparedInstance> base;
@@ -246,6 +264,7 @@ private:
     std::unique_ptr<CarShadowSilhouette> shadow_silhouette_;
     CarNeonAsset neon_asset_;
     std::vector<std::size_t> mesh_first_, section_first_;
+    bool prop_visibility_applied_=false;
     std::vector<std::uint32_t> mesh_groups_;
     struct SelectedTrackDraw {
         std::uint32_t instance, draw;
@@ -268,12 +287,10 @@ private:
     std::size_t skin_source_ = kNoHandle;
     std::uint64_t car_bytes_ = 0;
     std::size_t water_draws_ = 0;
-    RaceParticleStreams particle_streams_, second_particle_streams_;
+    RaceParticleStreams particle_streams_;
     std::vector<unsigned char> particle_sheet_;
     RaceParticles particles_;
-    std::unique_ptr<RaceParticles> second_particles_;
     std::unique_ptr<RaceSkidMarks> second_skids_;
-    CarExhaustAnchors second_exhaust_{};
     bool local_second_player_=false;
     RaceParticleTextures particle_textures_;
     std::unique_ptr<RaceSkidMarks> skids_;
@@ -287,8 +304,8 @@ private:
     std::array<std::uint16_t,24> nitrous_indices_{};
     RecordedDraw nitrous_template_,purge_template_;
     std::array<RecordedDraw,5> nitrous_selected_{};
-    std::vector<RecordedDraw> second_flames_;
-    std::size_t second_flame_count_=0;
+    std::vector<RecordedDraw> rival_flames_;
+    std::size_t rival_flame_count_=0;
     std::size_t nitrous_count_=0;
     RenderTexture glow_head_, glow_tail_;
     std::array<RenderTexture,3> original_glow_textures_;

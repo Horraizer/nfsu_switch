@@ -123,7 +123,7 @@ int main(int argc, char** argv) {
             };
             constexpr DetailView views[] = {
                 {"front wheel", -45.0, false, "370A134DC58F2F3FD6FCC50F191AD800F32DA125CB472C5CAA894021D46B9403"},
-                {"rear wheel", 145.0, false, "F136A9150C99EE367DA801228D642F7FF4E3DC801C79EC6B2B3DA6A002A2907F"},
+                {"rear wheel", 145.0, false, "363479E587661D9B6F065132ACE60EC1EDDD3F8E254EADC86CF312723F1C801A"},
                 {"badge closeup", 0.0, true, "A98E6D51AE8B5E22B642ABE958B505CDC50B956759F21CE56E33B1B94DFB19EF"},
             };
             for (const auto& view : views) {
@@ -159,9 +159,9 @@ int main(int argc, char** argv) {
     // F2): the painted stock 240SX now shades with GLOSS_L1_COLOR08's own
     // material instead of the blue swatch surrogate.
     const char* pins[] = {
-        "E9393053240398C35B42A9E2F5E2FA253760C1A9F8D3C082E61F763B6FA2688E", // yaw 35
+        "55F6CA0A659A9DD8F3A547D20EC046F2BECB41CC06C81FA35D0C86550A63B276", // yaw 35
         "D9E5B98EA81BC768F3F3270A889286445513DE67EFF4CC9587053E42BFCF2464", // yaw -45
-        "D3722C968311E6B0D14DCEBF07EF6A1396B49B49E370457591EAADB2C5E0EC17"}; // yaw 145
+        "A7EE77C0A9FB8561FA383FBDE5898ABA46CAB04300FB0481A128CDBB7A3FFF8E"}; // yaw 145
     nfsu::StockFrame shaded;
     if (!nfsu::prepare_stock_frame(inputs,nfsu::stock_240sx_request(),
                                    nfsu::stock_240sx_skin(),shaded,error,true)) {

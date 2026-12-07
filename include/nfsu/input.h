@@ -80,6 +80,9 @@ struct GamepadState {
     // gamepad_button_bit of every button held.
     std::uint32_t buttons = 0;
     std::int32_t axes[kGamepadAxisCount] = {0, 0, 0, 0};
+    // Independent left/right travel in 0..kAxisMax. Zero is a real sample.
+    std::uint16_t trigger_pressure[2]{};
+    bool has_trigger_pressure = false;
 };
 
 // Slots a frame carries. Eight players is the most any supported platform
@@ -275,7 +278,8 @@ private:
 // The first line is the header. Then every line is a time in microseconds,
 // optionally followed by one connected slot: its number, its held buttons
 // as names joined by '+' or '-' for none, and its four axes in GamepadAxis
-// order. Consecutive lines with one time are one frame, and a slot that a
+// order. Analog pads append left and right trigger travel in 0..32767.
+// Consecutive lines with one time are one frame, and a slot that a
 // frame does not name is disconnected in it, so a line with a time alone
 // is a frame in which nothing is connected. Blank lines and lines starting
 // with '#' are ignored; lines end in LF or CR LF.

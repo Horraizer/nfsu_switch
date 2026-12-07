@@ -1,6 +1,7 @@
 #include "drag_input.h"
 #include "gyro_steering.h"
 #include "nfsu/drive_controls.h"
+#include <cmath>
 #include <algorithm>
 #include <iostream>
 #include <stdexcept>
@@ -58,10 +59,14 @@ struct Rig {
     void stick(u64 number,std::int32_t y,bool discard=false) {
         pad.sticks[1].y=y;stick_states({{number,y}},pad.buttons_cur);input.poll(pad,discard);
     }
+    int lane_mode=0;
     int lane() {
-        step();const auto& f=controls.frame_state();
-        const auto value=f.steer_from_button?f.steer_digital:f.steer_analog;
-        return value<0?-1:value>0?1:0;
+        for(auto event:controls.update_drag_lane(input.take(tick++))) {
+            if(event==nfsu::DragLaneEvent::left)lane_mode=-1;
+            if(event==nfsu::DragLaneEvent::right)lane_mode=1;
+            if(event==nfsu::DragLaneEvent::release)lane_mode=0;
+        }
+        return lane_mode;
     }
 };
 }
@@ -88,6 +93,90 @@ std::size_t hidGetNpadStatesJoyLeft(HidNpadIdType i,HidNpadJoyLeftState* s,std::
 std::size_t hidGetNpadStatesJoyRight(HidNpadIdType i,HidNpadJoyRightState* s,std::size_t n){return read(i,s,n,HidNpadStyleTag_NpadJoyRight);}
 
 int main(){try{
+    {
+        Rig r;
+        r.pad.active_handheld=false;
+        r.pad.active_id_mask=1;
+        r.pad.style_set=HidNpadStyleTag_NpadFullKey;
+        r.pad.buttons_cur=gas|HidNpadButton_ZL;
+        DragPadInput solo{PedalMode::solo};
+        solo.poll(r.pad);
+        check(!solo.take(0).pads[0].has_trigger_pressure && stub_mc::opens==0,
+              "missing optional service must not block opening a race");
+        stub_mc::present=true;
+        stub_mc::now=3000000001ULL;
+        solo.poll(r.pad);
+        check(!solo.take(1).pads[0].has_trigger_pressure,"no valid DualSense falls back to HID");
+        stub_mc::now+=200000001ULL;
+        stub_mc::reply[2]=1;
+        for(unsigned value=0;value<=255;++value){
+            stub_mc::reply[0]=static_cast<u8>(255-value);
+            stub_mc::reply[1]=static_cast<u8>(value);
+            states({{value+2,r.pad.buttons_cur}});
+            solo.poll(r.pad);
+            const auto expected=[](unsigned byte) {
+                if(byte<=30)return 0.;
+                if(byte<96)return double(byte*128/96)/255.;
+                if(byte<=160)return 128./255.;
+                return double(128+(byte-160)*127/95)/255.;
+            };
+            for(bool neutral:{false,true}) {
+                const auto frame=solo.take(value+2,neutral);
+                r.controls.update(frame);
+                const auto& pedals=r.controls.frame_state();
+                const double gas_level=neutral?nfsu::drive_retail_throttle_curve(expected(value)):expected(value);
+                check(frame.pads[0].has_trigger_pressure && !pedals.throttle_from_button &&
+                    !pedals.brake_from_button && std::abs(pedals.throttle_analog-gas_level)<0.000016 &&
+                    std::abs(pedals.brake_analog-expected(255-value))<0.000016,
+                    "Xbox trigger response in gear and neutral despite digital clicks");
+            }
+        }
+        const auto reads=stub_mc::reads;
+        r.input.poll(r.pad);
+        check(!r.input.take(0).pads[0].has_trigger_pressure && reads==stub_mc::reads,
+              "multiplayer must not read the global trigger pair");
+        stub_mc::second_pad=true;
+        solo.poll(r.pad);
+        check(!solo.take(258).pads[0].has_trigger_pressure && reads==stub_mc::reads,
+              "ambiguous controller assignment falls back to per-pad HID");
+        stub_mc::second_pad=false;
+        stub_mc::version="0.16.0-official";
+        MissionControlPedals stock;
+        nfsu::GamepadState sample{};
+        check(!stock.read(sample) && reads==stub_mc::reads,"stock MissionControl never receives command 8");
+        states({});
+    }
+    {
+        Rig r;
+        r.pad.active_handheld=false;
+        r.pad.active_id_mask=1;
+        r.pad.style_set=HidNpadStyleTag_NpadGc;
+        for (const auto travel : {0U,8192U,16384U,24576U,32767U}) {
+            r.pad.gc_triggers[1]=travel;
+            r.pad.gc_triggers[0]=32767-travel;
+            r.pad.buttons_cur=gas; // A reported click must not replace analog travel.
+            states({{2+travel,gas}});
+            r.input.poll(r.pad);
+            const auto frame=r.input.take(r.tick++);
+            r.controls.update(frame);
+            const auto& control=r.controls.frame_state();
+            check(!control.throttle_from_button && !control.brake_from_button &&
+                std::abs(control.throttle_analog-travel/32767.0)<1e-8 &&
+                std::abs(control.brake_analog-(32767-travel)/32767.0)<1e-8,
+                "independent GC pedal travel survives drag sampling and bindings");
+            std::vector<nfsu::GamepadFrame> replay;
+            std::string error;
+            check(nfsu::parse_input_recording(nfsu::format_input_recording({frame}),replay,error) &&
+                replay.size()==1 && replay[0].pads[0].has_trigger_pressure &&
+                replay[0].pads[0].trigger_pressure[1]==travel &&
+                replay[0].pads[0].trigger_pressure[0]==32767-travel,"pedal tape round trip");
+        }
+        r.pad.style_set=HidNpadStyleTag_NpadFullKey;
+        r.input.poll(r.pad);auto frame=r.input.take(r.tick++);
+        r.controls.update(frame);
+        check(!frame.pads[0].has_trigger_pressure && r.controls.frame_state().throttle_from_button,
+            "digital pedal restored on controller change");
+    }
     using nfsu::VehicleShift;
     check(nfsu::gamepad_buttons_from_npad(up)==nfsu::gamepad_button_bit(nfsu::GamepadButton::shoulder_right),"R mapping");
     check(switch_race_buttons(down)==nfsu::gamepad_button_bit(nfsu::GamepadButton::face_east),"L maps to drag downshift");
@@ -102,9 +191,49 @@ int main(){try{
     check(nfsu::gamepad_buttons_from_npad(left)==nfsu::gamepad_button_bit(nfsu::GamepadButton::dpad_left),"D-pad left mapping");
     check(nfsu::gamepad_buttons_from_npad(right)==nfsu::gamepad_button_bit(nfsu::GamepadButton::dpad_right),"D-pad right mapping");
     {
-        Rig r;lane_states({{3,0},{2,-16000},{1,0}});r.input.poll(r.pad);
+        // 574590 keeps its previous state at byte 64/191. Check both
+        // approach directions at equality and at the adjacent byte.
+        Rig r;
+        u64 sample=1;
+        for(auto [byte,expected]:std::vector<std::pair<int,int>>{
+                {64,0},{63,-1},{64,-1},{65,0},{191,0},{192,1},{191,1},{190,0}}) {
+            lane_states({{++sample,(byte-128)*256}});
+            r.input.poll(r.pad);
+            check(r.lane()==expected,"native drag axis threshold or equality changed");
+        }
+    }
+    {
+        // 574590 emits a release when leaving the threshold toward center,
+        // even if the stick approached equality from center and never pressed.
+        // That release cancels a held D-pad lane command. Queue both samples
+        // from one HID read, also exercising the overlapping next read.
+        using Event=nfsu::DragLaneEvent;
+        for(int edge:{191,64}) {
+            Rig r;
+            lane_states({{2,0}},left);r.input.poll(r.pad);
+            check(r.lane()==-1,"expected held D-pad left");
+            const int inside=edge==191?190:65;
+            lane_states({{4,(inside-128)*256},{3,(edge-128)*256},{2,0}},left);
+            r.input.poll(r.pad);
+            const auto scan=[&] { return r.controls.update_drag_lane(r.input.take(r.tick++)); };
+            check(scan()==nfsu::DragLaneEvents{},"threshold itself fired an event");
+            r.input.poll(r.pad);
+            nfsu::DragLaneEvents expected{};
+            expected[edge==191?3:2]=Event::release;
+            check(scan()==expected,edge==191?"lost A9 release at 191 -> 190":"lost A8 release at 64 -> 65");
+            check(scan()==nfsu::DragLaneEvents{},"threshold release repeated without a new sample");
+        }
+    }
+    {
+        Rig r;lane_states({{3,0},{2,-20000},{1,0}});r.input.poll(r.pad);
         check(r.lane()==-1&&r.lane()==0,"left flick entirely between display polls survives with its release");
         r.input.poll(r.pad);check(r.lane()==0,"overlapping left-axis history never repeats a flick");
+    }
+    {
+        // A single right gesture with a small opposite rebound must deliver
+        // a release, even when all HID samples arrive in one display poll.
+        Rig r;lane_states({{5,0},{4,-5000},{3,18000},{2,5000},{1,0}});r.input.poll(r.pad);
+        check(r.lane()==1&&r.lane()==0&&r.lane()==0,"partial excursions do not become opposite lane commands");
     }
     {
         Rig r;lane_states({{5,0},{4,20000},{3,0},{2,-20000},{1,0}});r.input.poll(r.pad);
@@ -113,6 +242,32 @@ int main(){try{
     {
         Rig r;states({{5,0},{4,right},{3,0},{2,left},{1,0}});r.input.poll(r.pad);
         check(r.lane()==-1&&r.lane()==0&&r.lane()==1&&r.lane()==0,"D-pad lane taps survive between polls");
+    }
+    {
+        // Both edges of one HID sample reach a single world step, in the
+        // original binding order. The digital scanner has no timed repeat.
+        using Event=nfsu::DragLaneEvent;
+        for(bool stick:{false,true})for(int first:{-1,1}) {
+            Rig r;u64 number=1;
+            const auto poll=[&](int dir) {
+                lane_states({{++number,stick?dir*32767:0}},stick||!dir?0:dir<0?left:right);
+                r.input.poll(r.pad);
+                return r.controls.update_drag_lane(r.input.take(r.tick++));
+            };
+            const unsigned offset=stick?2:0;
+            nfsu::DragLaneEvents expected{};
+            expected[offset+(first>0)]=first>0?Event::right:Event::left;
+            check(poll(first)==expected,"first lane press");
+            expected[offset]=first>0?Event::left:Event::release;
+            expected[offset+1]=first>0?Event::release:Event::right;
+            check(poll(-first)==expected,"same-poll reversal event order");
+            for(unsigned age=1;age<=40;++age) {
+                expected={};
+                if(stick&&(age==26||age==33||age==40))
+                    expected[offset+(first<0)]=first>0?Event::left:Event::right;
+                check(poll(-first)==expected,"held lane scanner repeat deadline");
+            }
+        }
     }
     {
         Rig r;history.clear();

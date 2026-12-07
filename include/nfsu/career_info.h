@@ -42,6 +42,7 @@ struct CareerRaceReport {
     bool started=false,won=false,totalled=false;
     double metres=0;
     std::int64_t style=0;
+    bool finished_normally=false;
 };
 //4AB880 classifies statistics by authored track flags, not selected UI event.
 // This also classifies knockout/time-trial correctly on a circuit/sprint road.

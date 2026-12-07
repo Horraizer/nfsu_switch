@@ -3,6 +3,7 @@
 #include "nfsu/drive_controls.h"
 #include "race_input.h"
 #include <switch.h>
+#include "analog_pedals.h"
 #include <array>
 #include <cstdio>
 
@@ -14,8 +15,19 @@ class DragPadInput {
         nfsu::gamepad_button_bit(nfsu::GamepadButton::face_east)|
         nfsu::gamepad_button_bit(nfsu::GamepadButton::dpad_left)|
         nfsu::gamepad_button_bit(nfsu::GamepadButton::dpad_right);
-    nfsu::DriveButtonQueue queue_{mask,std::size_t(nfsu::GamepadAxis::left_x),nfsu::DriveAxisCalibration{}.inner};
+    static int lane_sample_class(std::int32_t raw,int) noexcept {
+        // 574590 compares consecutive bytes. Exactly 64 or 191 can cause
+        // a release on the next sample, even when approached from center.
+        // At equality only the matching prior direction survives. The sum
+        // distinguishes left, 64, center, 191 and right (-2 through +2).
+        const int from_left=nfsu::drag_stick_direction(raw,-1);
+        const int from_right=nfsu::drag_stick_direction(raw,1);
+        return from_left+from_right;
+    }
+    nfsu::DriveButtonQueue queue_{mask,std::size_t(nfsu::GamepadAxis::left_x),0,lane_sample_class};
     nfsu::GamepadFrame latest_{};
+    PedalMode pedal_mode_ = PedalMode::native;
+    PedalSource pedal_source_ = PedalSource::digital;
     HidNpadIdType source_=HidNpadIdType_Handheld;
     u32 style_=0;
     u64 last_=0,polls_=0,samples_=0,gaps_=0;
@@ -63,6 +75,7 @@ class DragPadInput {
         while(slot<8&&!(mask&(1U<<slot)))++slot;
         if(slot>=8)return 0;
         id=static_cast<HidNpadIdType>(HidNpadIdType_No1+slot);
+        if(pad.style_set&HidNpadStyleTag_NpadGc){style=HidNpadStyleTag_NpadGc;return hidGetNpadStatesFullKey(id,states.data(),states.size());}
         if(pad.style_set&HidNpadStyleTag_NpadFullKey){style=HidNpadStyleTag_NpadFullKey;return hidGetNpadStatesFullKey(id,states.data(),states.size());}
         if(pad.style_set&HidNpadStyleTag_NpadJoyDual){style=HidNpadStyleTag_NpadJoyDual;return hidGetNpadStatesJoyDual(id,states.data(),states.size());}
         if(pad.style_set&HidNpadStyleTag_NpadJoyLeft){style=HidNpadStyleTag_NpadJoyLeft;return hidGetNpadStatesJoyLeft(id,states.data(),states.size());}
@@ -70,11 +83,14 @@ class DragPadInput {
         return 0;
     }
 public:
+    DragPadInput() = default;
+    explicit DragPadInput(PedalMode mode) : pedal_mode_(mode) {}
     void poll(const PadState& pad,bool discard=false,InputMap map=map_default) noexcept {
         ++polls_;
         auto& latest=latest_.pads[0];
         latest=map(padGetStyleSet(&pad),padGetButtons(&pad),padGetStickPos(&pad,0),padGetStickPos(&pad,1));
         latest.connected=padIsConnected(&pad);
+        pedal_source_=sample_race_pedals(latest,pad,pedal_mode_);
         std::array<HidNpadCommonState,17> states{};auto id=source_;u32 style=0;
         const auto count=history(pad,id,style,states);
         // HID may be newer than padUpdate. Its newest lane magnitude is the
@@ -114,8 +130,11 @@ public:
         // The history call may be slightly newer than padUpdate. Do not append
         // padUpdate's older button mask and manufacture an extra release/press.
     }
-    nfsu::GamepadFrame take(std::uint64_t tick) noexcept {
-        auto frame=queue_.take(latest_);frame.time_us=tick*1000000/60;return frame;
+    nfsu::GamepadFrame take(std::uint64_t tick,bool neutral=false) noexcept {
+        auto frame=queue_.take(latest_);
+        apply_xbox_pedals(frame.pads[0],pedal_source_,neutral);
+        frame.time_us=tick*1000000/60;
+        return frame;
     }
     void print() const noexcept {
         std::printf("DRAG_INPUT polls=%llu history_samples=%llu history_gaps=%llu pending=%zu peak=%zu overflows=%llu\n",

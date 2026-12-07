@@ -800,7 +800,7 @@ bool VehicleTrackSession::start(const VehicleState& state) {
     }
     state_ = state;
     ground_.reset_strut_cache();
-    ai_={};ai_started_=false;ai_import_={};
+    ai_={};ai_started_=false;ai_import_={};rival_path_={};
     last_input_={};last_component_interval_=0;last_ai_gear_request_=-1;
     owner_recovery_start_=0;
     last_ghost_overlap_=0;
@@ -869,36 +869,6 @@ bool VehicleTrackSession::ground_under(double x, double y, double& z) const {
     if (query_track_contact_segment(course_->world, from, to, contact) !=
         TrackContactStatus::hit) {
         return false;
-    }
-    z = static_cast<double>(contact.point[2]);
-    return true;
-}
-
-// The ground a reset places a car on: like ground_under, but it walks past
-// each hit that is not a drivable road, so on the multi level spots of the
-// newer circuits the car lands on the road rather than the roof or overpass
-// deck above it (witnessed on track 1006 reverse, node 4: reset to py 57.89
-// on a deck while the road below it is the drivable surface). The bounds
-// check keeps ground_under's any-surface rule.
-bool VehicleTrackSession::ground_under_road(double x, double y, double& z) const {
-    const float from[3] = {static_cast<float>(x), static_cast<float>(y),
-                           static_cast<float>(column_top_)};
-    const float to[3] = {from[0], from[1], static_cast<float>(column_bottom_)};
-    TrackContact contact;
-    if (query_track_contact_segment(course_->world, from, to, contact) !=
-        TrackContactStatus::hit) {
-        return false;
-    }
-    for (int surface = 0; surface < 8; ++surface) {
-        if (contact.kind == TrackContactKind::road && contact.up > 0.5F) break;
-        const float next_from[3] = {from[0], from[1],
-                                    contact.point[2] - 0.05F};
-        if (next_from[2] <= to[2]) break;
-        TrackContact below;
-        if (query_track_contact_segment(course_->world, next_from, to, below) !=
-            TrackContactStatus::hit)
-            break;
-        contact = below;
     }
     z = static_cast<double>(contact.point[2]);
     return true;
@@ -1045,6 +1015,7 @@ bool VehicleTrackSession::resolve_body(VehicleState& s, VehicleTrackTelemetry& t
         if (t.audio_contact_count < t.audio_contacts.size()) {
             audio_contact = &t.audio_contacts[t.audio_contact_count++];
             audio_contact->polygon = static_cast<std::uint32_t>(hit.polygon);
+            audio_contact->event_step=static_cast<std::uint32_t>(steps_+1); // Published after this solve.
             audio_contact->forward = forward; audio_contact->up = up;
             audio_contact->normal = hit.normal;
             const auto audio_tangent = sub(point_velocity, scale(hit.normal, approach));
@@ -1141,7 +1112,7 @@ bool vehicle_placement_ground(const VehicleHandling& h,
     return true;
 }
 
-void VehicleTrackSession::fit_road_pose(std::uint16_t heading, VehicleVec3& position,
+bool VehicleTrackSession::fit_road_pose(std::uint16_t heading, VehicleVec3& position,
     PlayerRigidMatrix& axes, std::array<VehicleTrackCast,kVehicleWheelCount>& casts,
     bool new_placement) const {
     const auto& handling=model_->spec().handling;
@@ -1151,12 +1122,7 @@ void VehicleTrackSession::fit_road_pose(std::uint16_t heading, VehicleVec3& posi
     std::array<VehicleGroundHit,kVehicleWheelCount> hits;
     for(unsigned i=0;i<hits.size();++i)hits[i]=casts[i].hit;
     // A missing wheel retains the supplied position and the authored yaw.
-    vehicle_placement_ground(handling,hubs,hits,position,axes);
-}
-
-void VehicleTrackSession::lead_velocity(VehicleState& s, double speed) noexcept {
-    const Mat3 r = rotation(s.orientation);
-    s.velocity = scale(r.column(0), speed + kVehicleTrackResetSpeedLead);
+    return vehicle_placement_ground(handling,hubs,hits,position,axes);
 }
 
 bool VehicleTrackSession::reset_to_road(VehicleState& s, VehicleTrackReset reason,std::int32_t clock) {
@@ -1168,11 +1134,19 @@ bool VehicleTrackSession::reset_to_road(VehicleState& s, VehicleTrackReset reaso
     const float alignment=std::max(0.F,tangent[1]*forward[1]+tangent[0]*forward[0]);
     const float speed=std::min(8.F,std::max(0.F,s.owner_speeds.forward)*alignment);
     const auto units=track_angle(target.forward[0],target.forward[1]);
+    return place_reset(s,target.position,units,speed,info);
+}
+
+bool VehicleTrackSession::place_reset(VehicleState& s,const VehicleVec3& origin,
+    std::uint16_t units,float speed,VehicleTrackResetInfo info) {
     PlayerRigidMatrix axes;
-    auto position=target.position;
+    auto position=origin;
     std::array<VehicleTrackCast,4> casts;
-    fit_road_pose(units,position,axes,casts,true);
-    VehiclePose pose;pose.ground=target.position;pose.heading=vehicle_track_heading(units);
+    // A fallback node has no authored height: its supplied Z is literally
+    // zero. Keep the current body if the wheel fit cannot establish support.
+    // A real road point retains its authored XYZ on the same native miss.
+    if(!fit_road_pose(units,position,axes,casts,true)&&info.node>=0)return false;
+    VehiclePose pose;pose.ground=origin;pose.heading=vehicle_track_heading(units);
     pose.speed=speed;pose.gearbox=s.gearbox;
     VehicleState next;if(!model_->reset(next,pose))return false;
     next.position=position;next.orientation=vehicle_orientation_from_axes(axes);
@@ -1185,6 +1159,11 @@ bool VehicleTrackSession::reset_to_road(VehicleState& s, VehicleTrackReset reaso
     next.owner_speeds=player_publish_owner_speeds(next.velocity,{axes[0][0],axes[0][1],axes[0][2]});
     next.owner_speeds.forward=speed;
     s=next;
+    if(course_->has_route) {
+        const float xy[]={float(position.x),float(position.y)};
+        update_track_path_coordinate(course_->route.spline,course_->track,progress_.coordinate,xy);
+        progress_.previous_position[0]=xy[0];progress_.previous_position[1]=xy[1];
+    }
     ++resets_;info.performed=true;info.heading_units=units;info.pose=pose;last_reset_=info;
     upside_down_count_=0;stuck_count_=0;
     return true;
@@ -1210,7 +1189,6 @@ bool VehicleTrackSession::reset_to_node(VehicleState& s, VehicleTrackReset reaso
     const float cy = static_cast<float>(s.position.y);
     int best = -1;
     float best_distance = 0.0F;
-    double best_z = 0.0;
     const std::vector<TrackPathNode>& nodes = course_->track.nodes;
     for (std::size_t n = 0; n < nodes.size(); ++n) {
         const float dx = cx - nodes[n].x;
@@ -1220,48 +1198,24 @@ bool VehicleTrackSession::reset_to_node(VehicleState& s, VehicleTrackReset reaso
         if (best >= 0 && !(distance < best_distance)) {
             continue;
         }
-        double z = 0.0;
-        if (!ground_under_road(static_cast<double>(nodes[n].x), static_cast<double>(nodes[n].y), z)) {
+        // 431701 clears the cache for each candidate. 431724 queries the
+        // original height provider with 99999.1015625, accepting only a hit.
+        TrackGroundCache cache;
+        TrackContact hit;
+        if (!query_track_ground(course_->world,{nodes[n].x,nodes[n].y,99999.1015625F},cache,hit)) {
             continue;
         }
         best = static_cast<int>(n);
         best_distance = distance;
-        best_z = z;
     }
     if (best < 0) {
         return false;
     }
     const TrackPathNode& node = nodes[static_cast<std::size_t>(best)];
-    VehiclePose pose;
-    pose.ground = v3(static_cast<double>(node.x), static_cast<double>(node.y), best_z);
-    pose.heading = vehicle_track_heading(units);
-    pose.speed = 0.0;
-    pose.gearbox = s.gearbox;
-    VehicleState next;
-    if (!model_->reset(next, pose)) {
-        return false;
-    }
-    lead_velocity(next, pose.speed);
-    // Actor4C0 is initialized only by4257BE, not by427C50 placement.
-    next.path_powertrain_speed = s.path_powertrain_speed;
-    s = next;
-    // 0x00427C7F: the coordinate follows the car to where it now is. The
-    // replay's stand-in for the car's heading is its last step, which a
-    // reset must not read as a drive across the course.
-    const float xy[2] = {node.x, node.y};
-    update_track_path_coordinate(course_->route.spline, course_->track, progress_.coordinate,
-                                 xy);
-    progress_.previous_position[0] = xy[0];
-    progress_.previous_position[1] = xy[1];
-    ++resets_;
-    info.performed = true;
-    info.node = best;
-    info.heading_units = units;
-    info.pose = pose;
-    last_reset_ = info;
-    upside_down_count_ = 0;
-    stuck_count_ = 0;
-    return true;
+    info.node=best;
+    // 4317AC passes literal zero for placement Z. The earlier single-point
+    // query determined eligibility, not height. 4273D0 fits four wheel hubs.
+    return place_reset(s,{node.x,node.y,0},units,0,info);
 }
 
 bool VehicleTrackSession::reset_to_point(VehicleState& s, int zone_index) {
@@ -1274,36 +1228,7 @@ bool VehicleTrackSession::reset_to_point(VehicleState& s, int zone_index) {
     // 0x00427F01..0x00427F36: the zone's point, facing its direction, at
     // 8.0, through 0x00427E60 and 0x00427C50.
     const std::uint16_t units = track_angle(zone.direction[0], zone.direction[1]);
-    double z = 0.0;
-    if (!ground_under_road(static_cast<double>(zone.point[0]), static_cast<double>(zone.point[1]), z)) {
-        return false;
-    }
-    VehiclePose pose;
-    pose.ground = v3(static_cast<double>(zone.point[0]), static_cast<double>(zone.point[1]), z);
-    pose.heading = vehicle_track_heading(units);
-    pose.speed = kVehicleTrackResetToPointSpeed;
-    pose.gearbox = s.gearbox;
-    VehicleState next;
-    if (!model_->reset(next, pose)) {
-        return false;
-    }
-    lead_velocity(next, pose.speed);
-    // Actor4C0 is initialized only by4257BE, not by427C50 placement.
-    next.path_powertrain_speed = s.path_powertrain_speed;
-    s = next;
-    const float xy[2] = {zone.point[0], zone.point[1]};
-    update_track_path_coordinate(course_->route.spline, course_->track, progress_.coordinate,
-                                 xy);
-    progress_.previous_position[0] = xy[0];
-    progress_.previous_position[1] = xy[1];
-    ++resets_;
-    info.performed = true;
-    info.heading_units = units;
-    info.pose = pose;
-    last_reset_ = info;
-    upside_down_count_ = 0;
-    stuck_count_ = 0;
-    return true;
+    return place_reset(s,{zone.point[0],zone.point[1],0},units,kVehicleTrackResetToPointSpeed,info);
 }
 
 void VehicleTrackSession::run_tick(VehicleState& s, const VehicleInput& input,
@@ -1317,7 +1242,8 @@ void VehicleTrackSession::run_tick(VehicleState& s, const VehicleInput& input,
         s.gear=kVehicleGearNeutral;s.published_gear=kVehicleGearNeutral;
         s.engine_rpm=1000.F;
         if(selector==1) {
-            reconstruct_full_physics(s,world_tick);
+            if(!reconstruct_full_physics(s,world_tick))
+                throw std::runtime_error("full mover construction refused after placement");
             if(input.gearbox_world_random) {
                 player_gear_seed(s.transmission,*input.gearbox_world_random);
                 *input.gearbox_world_random=s.transmission.rng_state;
@@ -1331,11 +1257,6 @@ void VehicleTrackSession::run_tick(VehicleState& s, const VehicleInput& input,
             if(!reconstruct_ai_physics(s,controls,-1,world_tick,t))throw std::runtime_error(error_);
         }
         if(road) {
-            if(course_->has_route) {
-                const float xy[]={float(s.position.x),float(s.position.y)};
-                update_track_path_coordinate(course_->route.spline,course_->track,progress_.coordinate,xy);
-                progress_.previous_position[0]=xy[0];progress_.previous_position[1]=xy[1];
-            }
             if(road_reset_.placed)road_reset_.placed(road_reset_.context,road_reset_.slot,s,progress_,world_tick);
         }
         owner_recovery_start_=world_tick;
@@ -1483,8 +1404,12 @@ void VehicleTrackSession::publish_start_car_speeds(bool animated) noexcept {
 }
 
 void VehicleTrackSession::place_start_car(const VehicleVec3& position,const PlayerRigidMatrix& axes,bool animated) {
+    place_start_car(position,axes,animated,state_.steer_angle);
+}
+void VehicleTrackSession::place_start_car(const VehicleVec3& position,const PlayerRigidMatrix& axes,bool animated,double steering) {
     state_.position=position;
     state_.orientation=vehicle_orientation_from_axes(axes);
+    state_.steer_angle=steering;
     // 427C50 stores its zero speed argument separately from the world vector.
     PlayerRigidVector velocity{};
     if(animated)for(unsigned k=0;k<3;++k)velocity[k]=axes[0][k]*.1F;
@@ -1505,13 +1430,14 @@ void VehicleTrackSession::place_start_car(const VehicleVec3& position,const Play
 
 bool VehicleTrackSession::step_grid_engine(const VehicleInput& input, VehicleTrackTelemetry& telemetry,
                                            double publication_dt, double solver_dt,bool drag,std::int32_t clock,
-                                           bool advance_chassis) {
+                                           bool advance_chassis,bool first_slice) {
     const double throttle=input.throttle;
     if (!valid_ || !started_ || ai_active_ || steps_ != 0 ||
         !finite(throttle) || throttle < 0 || throttle > 1 ||
         !finite(publication_dt) || publication_dt < 0 ||
         !finite(solver_dt) || solver_dt <= 0) return false;
     auto next=state_;
+    if(first_slice&&!advance_chassis)next.bottom_out_impulse={};
     const auto& h=model_->spec().handling;
     // Original stage setter434B50 calls human vfunc1C/20;4616BE requests
     // neutral with the service brake while held. Keep that settled neutral state
@@ -1525,10 +1451,16 @@ bool VehicleTrackSession::step_grid_engine(const VehicleInput& input, VehicleTra
     VehicleTrackTelemetry t;
     VehicleInput grid_input=input;
     grid_input.on_start_grid=true;
+    grid_input.drag_mode=drag;
+    const float outer=input.world_clock_valid&&finite(input.world_frame_seconds)&&input.world_frame_seconds>=0?
+        input.world_frame_seconds:float(publication_dt>0?publication_dt:solver_dt);
     if(advance_chassis) {
-        // 4774A0 keeps integrating the resting body's basis and contact forces.
-        if(!model_->step(next,grid_input,ground_,t.model,publication_dt,solver_dt,false,true))return false;
+        // Keep the held gearbox request neutral. Only the first slice samples
+        // the original outer grip source; inner slices retain those coefficients.
+        if(!model_->step(next,grid_input,ground_,t.model,publication_dt,solver_dt,false,true,
+            false,false,0,outer,VehicleSteeringState::initialized,first_slice))return false;
     } else {
+        if(first_slice)model_->latch_owner_grip(next,grid_input,outer);
         const float crank=player_engine_torque(h,next.engine,next.gear,float(throttle),&input,
                                                model_->spec().nitrous.rate);
         player_engine_integrate(h,next.engine,crank,float(solver_dt));
@@ -1596,7 +1528,18 @@ bool VehicleTrackSession::refresh_contact(VehicleState& sampled,const VehicleSta
         sampled.owner_motion=published_actor->owner_motion;
         sampled.owner_traction=published_actor->owner_traction;
     }
-    if(!model_->step(sampled,last_input_,ground_,telemetry,0,0,false,true,true,true,interval))return false;
+    // 469460 refreshes the existing components. A newly created full mover
+    // receives steering and throttle at 4775F4/477607 and the two brake
+    // commands at 4778B0..4779A0, all inside its first Move.
+    const auto steering=sampled.steering_word_ready?VehicleSteeringState::initialized:
+        VehicleSteeringState::before_first_command;
+    auto input=last_input_;
+    if(steering==VehicleSteeringState::before_first_command) {
+        input.throttle=0;
+        input.brake=0;
+        input.handbrake=false;
+    }
+    if(!model_->step(sampled,input,ground_,telemetry,0,0,false,true,true,true,interval,-1,steering))return false;
     interval=telemetry.component_interval;
     return true;
 }
@@ -1614,7 +1557,10 @@ bool VehicleTrackSession::continue_contact(double seconds,const VehicleState* pu
     //469460 refreshes component forces before the outer4774A0 policy latch.
     //The first resumed derivative consumes those forces even when state1
     //then disables aero. Do not replace them with a new-policy force sample.
-    if(!refreshed&&!model_->step(next,last_input_,recording,t.model,0,0,false,true,true,true))return false;
+    if(!refreshed) {
+        float interval=0;
+        if(!refresh_contact(next,published_actor,interval))return false;
+    }
     update_car_collision_state(next.collision_state,next.collision_support_since,
         next.published_support,next.collision_body_flag,
         double(last_input_.world_clock_valid?last_input_.world_clock:static_cast<std::int32_t>((ticks_*4000)/60))*double(.00025F));
@@ -1627,6 +1573,7 @@ bool VehicleTrackSession::continue_contact(double seconds,const VehicleState* pu
     next.alternate_yaw_active=next.collision_state!=1&&next.published_support!=0;
     //46B5E0 invokes the outer physics even at zero remaining time.
     next.aero_ready=false;
+    next.bottom_out_impulse={}; //Resumed4774A0 reaches the same4777BF outer clear.
     //477D56 uses the original human interval, truncation and an added slice.
     //A caller's last ordinary solver step does not select this schedule.
     const float ratio=float(seconds)/.004399999976158142F;
@@ -1699,6 +1646,7 @@ bool VehicleTrackSession::step(const VehicleInput& input, VehicleTrackTelemetry&
     t.orientation = s.orientation;
     t.velocity = s.velocity;
     t.angular_velocity = s.angular_velocity;
+    t.model.bottom_out_impulse=s.bottom_out_impulse;
     t.model.rigid_body=s.rigid_body;t.model.rigid_body_ready=s.rigid_body_ready;
     t.model.rigid_orientation=s.rigid_orientation;
     t.model.steering_word=s.steering_word;t.model.steering_word_ready=s.steering_word_ready;

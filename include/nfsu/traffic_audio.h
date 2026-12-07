@@ -5,6 +5,9 @@
 #include <cmath>
 #include <cstdint>
 namespace nfsu::audio {
+// Original positional owner +4C, measured about the listener's view direction.
+std::uint16_t listener_relative_pan(const std::array<float,3>& source,
+    const std::array<float,3>& eye,const std::array<float,3>& forward) noexcept;
 struct SceneryAudioPosition {
     int gain=0;
     std::uint16_t pan=0;

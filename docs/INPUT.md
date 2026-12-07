@@ -37,7 +37,13 @@ project's own toolchain, and nothing here has run on a console.
 - `time_us`, microseconds on a monotonic clock, of which only differences
   are used;
 - eight slots, each a `GamepadState`: whether it is connected, which buttons
-  are held, and four axes.
+  are held, four stick axes and optional left/right trigger travel.
+
+Race controls sample trigger travel when libnx reports a GameCube-style
+controller. The right trigger operates the accelerator and the left operates
+the brake. The stick throttle floor does not apply to a physical pedal.
+Joy-Con and Switch Pro Controller supply digital triggers. A Bluetooth
+adapter reporting a Pro Controller can supply only those trigger bits.
 
 Buttons are named by where they sit - `face_south`, `face_east`,
 `face_west`, `face_north`, the two shoulders, the two triggers, `start`,
@@ -195,7 +201,10 @@ nfsu-input 1
 The first line is the header. Every other line is a time in microseconds,
 optionally followed by one connected slot: its number, its held buttons as
 names joined by `+` or `-` for none, and its four axes in the order
-`left_x left_y right_x right_y`. Consecutive lines with one time are one
+`left_x left_y right_x right_y`. A pad with analog triggers appends two
+unsigned values (left, right, 0..32767). A zero pair means both pedals are
+released; omitting both fields selects the ordinary digital triggers.
+Consecutive lines with one time are one
 frame, and a slot a frame does not name is disconnected in it, so a line
 holding a time alone is a frame with nothing connected - which is how a test
 states a disconnect. Blank lines and lines starting with `#` are ignored;

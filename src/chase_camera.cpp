@@ -571,11 +571,19 @@ ChaseCamera::ChaseCamera(const ChaseCameraTable& table,
 
 bool ChaseCamera::set_pov(int pov) noexcept {
     ChaseCameraAnchor anchor;
-    if (!valid_ || !(chase_pov(pov) || pov == 2) || !find_chase_anchor(table_, false, pov, anchor)) {
+    if (!valid_ || !(chase_pov(pov) || pov == 2) || !find_chase_anchor(table_, shared_screen_, pov, anchor)) {
         return false;
     }
     if (retail_race_mover_ && chase_pov(pov_) != chase_pov(pov)) race_pov_cut_ = true;
     pov_ = pov;
+    return true;
+}
+
+bool ChaseCamera::set_shared_screen(bool enabled) noexcept {
+    ChaseCameraAnchor anchor;
+    if(!valid_||!find_chase_anchor(table_,enabled,pov_,anchor))return false;
+    if(shared_screen_!=enabled)race_pov_cut_=true;
+    shared_screen_=enabled;
     return true;
 }
 
@@ -663,6 +671,72 @@ void CameraImpactShake::apply(ChaseCameraView& view) const noexcept {
     const auto tilted=add(scale(view.forward,vehicle_cos(p)),scale(view.up,-vehicle_sin(p)));
     view.up=add(scale(view.up,vehicle_cos(p)),scale(view.forward,vehicle_sin(p)));
     view.forward=add(scale(tilted,vehicle_cos(y)),scale(right,-vehicle_sin(y)));
+    view.heading=chase_angle(view.forward.x,view.forward.y);
+    view.pitch=chase_angle(vehicle_sqrt(view.forward.x*view.forward.x+view.forward.y*view.forward.y),-view.forward.z);
+}
+
+namespace {
+// PC47D6C0/47D780: six octaves of linearly interpolated integer noise.
+float camera_noise_lattice(std::uint32_t index) noexcept {
+    const auto n=(index<<13)^index;
+    const auto hash=(n*(n*n*15731U+789221U)-0x2df722f3U)&0x7fffffffU;
+    return 1.F-float(hash)*(1.F/1073741824.F);
+}
+
+float camera_noise(float phase) noexcept {
+    float value=0.F,weight=1.F;
+    for(unsigned octave=0;octave<6;++octave) {
+        auto cell=static_cast<std::int64_t>(phase);
+        if(float(cell)>phase)--cell;
+        const float fraction=phase-float(cell);
+        const auto index=static_cast<std::uint32_t>(cell);
+        value+=weight*((1.F-fraction)*camera_noise_lattice(index)+fraction*camera_noise_lattice(index+1U));
+        phase*=2.F;
+        weight*=.5F;
+    }
+    return value;
+}
+}
+
+void apply_drag_camera_motion(ChaseCameraView& view,const std::array<float,3>& eye_velocity,
+                              std::int32_t ticks,bool nitrous) noexcept {
+    // 483640 uses the previous published eye velocity. The drag table at
+    // 6B6F08 enables both translation and rotation after the impact pulse.
+    const VehicleVec3 velocity{eye_velocity[0],eye_velocity[1],eye_velocity[2]};
+    const auto speed=float(vehicle_sqrt(dot(velocity,velocity)));
+    constexpr std::array<float,5> speeds{{0,10,40,55,100}}, gains{{0,0,.4F,.8F,.95F}};
+    float gain=gains.back();
+    for(unsigned i=1;i<speeds.size();++i)if(speed<speeds[i]) {
+        gain=gains[i-1]+(speed-speeds[i-1])*(gains[i]-gains[i-1])/(speeds[i]-speeds[i-1]);
+        break;
+    }
+    if(nitrous)gain+=.2F;
+    if(gain<=0.F)return;
+    const auto right=cross(view.forward,view.up);
+    // 5ABDAF transforms as a point, including the view translation.
+    const auto relative=sub(velocity,view.eye);
+    const double x=dot(right,relative),y=-dot(view.up,relative),z=dot(view.forward,relative);
+    const double length=vehicle_sqrt(x*x+y*y+z*z),xy=vehicle_sqrt(x*x+y*y);
+    const float blend=1.F-player_unit_asin(length>0?float(absolute(z)/length):0.F)/16384.F;
+    const float horizontal=1.F+blend*(.5F+float(xy>0?.3*absolute(x)/xy:1));
+    const float vertical=1.F+blend*(.5F+float(xy>0?.3*absolute(y)/xy:0));
+    const float time=float(ticks)*.00025F;
+    const float rate=nitrous?1.8F:1.F;
+    const auto wave=[&](float hz) {return camera_noise(time*(rate*hz));};
+    const float dx=wave(7.5F)*.003F*horizontal*gain;
+    const float dy=wave(6.875F)*.002F*vertical*gain;
+    const float pitch=(wave(6.125F)+.4F*wave(25.F))*vertical*gain;
+    const float yaw=(.3F*wave(5.F)+.2F*wave(22.5F))*horizontal*gain;
+    const auto angle=[&](float degrees) {
+        const auto word=std::uint16_t(int(degrees*65536.F)/360);
+        return std::uint16_t(player_unit_asin(player_angle_sin(word)*player_angle_sin(view.fov>>1)/
+                                              player_angle_sin(0x1555)));
+    };
+    const auto p=angle(pitch),q=angle(yaw);
+    const auto tilted=add(scale(view.forward,player_angle_sin(p+0x4000)),scale(view.up,-player_angle_sin(p)));
+    view.eye=add(view.eye,add(scale(right,-dx),scale(view.up,dy)));
+    view.up=add(scale(view.up,player_angle_sin(p+0x4000)),scale(view.forward,player_angle_sin(p)));
+    view.forward=add(scale(tilted,player_angle_sin(q+0x4000)),scale(right,-player_angle_sin(q)));
     view.heading=chase_angle(view.forward.x,view.forward.y);
     view.pitch=chase_angle(vehicle_sqrt(view.forward.x*view.forward.x+view.forward.y*view.forward.y),-view.forward.z);
 }
@@ -807,6 +881,7 @@ bool ChaseCamera::place_race_chase(const ChaseCameraSubject& subject,
 
     view = {};
     view.pov = anchor.pov;
+    view.look_back = look_back;
     view.eye = eye;
     view.pivot = pivot;
     const auto initial_forward = normalized(sub(aim, wanted), scale(frame, look_back ? -1.0 : 1.0));
@@ -824,7 +899,7 @@ bool ChaseCamera::place_race_chase(const ChaseCameraSubject& subject,
         view.forward = normalized(sub(sub(base, scale(right, dot(to_actor, initial_right) / depth)),
                                       scale(base_up, dot(to_actor, initial_up) / depth)), base);
     }
-    view.up = cross(normalized(cross(vertical, view.forward), left), view.forward);
+    view.up = cross(view.forward, normalized(cross(vertical, view.forward), left));
     view.heading = chase_angle(view.forward.x, view.forward.y);
     view.target = chase_angle(frame.x, frame.y);
     if (look_back) view.target = std::uint16_t(view.target + 0x8000U);
@@ -851,7 +926,7 @@ bool ChaseCamera::place(const ChaseCameraSubject& subject,
         return false;
     }
     ChaseCameraAnchor anchor;
-    if (!find_chase_anchor(table_, false, pov_, anchor)) {
+    if (!find_chase_anchor(table_, shared_screen_, pov_, anchor)) {
         return false;
     }
     if (pov_ == 2) {
@@ -870,10 +945,10 @@ bool ChaseCamera::place(const ChaseCameraSubject& subject,
         // 48B89D supplies the actor's full orientation and +60 position
         // for the fixed view; 48B87A uses +50 only for the chase views.
         const auto& origin = retail_race_mover_ ? subject.centre_of_mass : subject.origin;
-        view={};view.pov=pov_;view.pivot=origin;
+        view={};view.pov=pov_;view.pivot=origin;view.look_back=look_back;
+        if (look_back) {forward=scale(forward,-1);left=scale(left,-1);}
         view.eye=add(add(add(origin,scale(forward,anchor.along)),
             scale(up,anchor.height)),scale(left,anchor.across));
-        if (look_back) {forward=scale(forward,-1);left=scale(left,-1);}
         view.forward=sub(scale(forward,cp),scale(up,sp));
         view.up=add(scale(forward,sp),scale(up,cp));
         view.heading=chase_angle(view.forward.x,view.forward.y);
@@ -956,6 +1031,7 @@ bool ChaseCamera::place(const ChaseCameraSubject& subject,
 
     view = ChaseCameraView{};
     view.pov = pov_;
+    view.look_back = look_back;
     view.eye = eye;
     view.forward = {cp * c, cp * s, -sp};
     view.up = {sp * c, sp * s, cp};

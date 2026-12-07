@@ -122,6 +122,7 @@ bool accumulate_contact_hit(ContactRecord& record, const ContactVector& current,
     record = out;
     return true;
 }
+namespace { float dot(const ContactVector&,const ContactVector&) noexcept; }
 bool apply_car_contact_impulse(ContactBody& body, const ContactVector& impulse,
                               const ContactVector& arm) noexcept {
     if (!valid(body) || !finite(impulse) || !finite(arm)) return false;
@@ -159,6 +160,11 @@ bool apply_car_contact_impulse(ContactBody& body, const ContactVector& impulse,
     const float angular_scale = !body.car_scaling || body.collision_state == 1 ? 1.0F : 0.4F;
     for (unsigned i = 0; i < 3; ++i) out.angular_momentum[i] += torque[i] * angular_scale;
     if (!finite(out.linear_momentum) || !finite(out.angular_momentum)) return false;
+    if(body.car_scaling && body.damage_layout) {
+        // 46A370 transforms the same world-space impulse arm into body axes.
+        out.panel_damage.hit(*body.damage_layout,dot(arm,body.damage_axes[0]),
+            dot(arm,body.damage_axes[1]),magnitude*.013F);
+    }
     body = out;
     return true;
 }

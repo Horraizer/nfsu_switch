@@ -1,4 +1,5 @@
 #include "nfsu/race_hud.h"
+#include "race_particle_batch_checks.h"
 #include "nfsu/race_setup.h"
 #include "nfsu/player_powertrain.h"
 #include "nfsu/freeride_skyline.h"
@@ -39,32 +40,38 @@ void check_nitrous_gpu_package(const std::filesystem::path& root) {
         check(run.set_free_drive(true,error)&&run.set_car("SKYLINE",error)&&
               run.set_performance_levels(dress.performance,error),error);
         check(run.prepare_metadata(root,error)&&run.start(root,gpu.track(),error),error);
+        gpu.bind_damage_layouts(run.session());
         RaceGpuFrame first;check(gpu.frame(run.session(),first,error),error);
         check(validate_recorded_commands(first.commands,error),error);
         const auto* package=first.commands.package_identity();
         if(event==1) {
-            const auto verify_windows=[&](const RecordedCommands& commands,bool damaged) {
+            const auto verify_windows=[&](const RecordedCommands& commands,std::uint32_t parts) {
                 const auto& resources=commands.resource_table().resources;
                 unsigned seen=0;
-                for(std::size_t i=0;i<commands.texture_alias_count();++i) {
-                    const auto alias=commands.texture_alias(i);
-                    const auto hash=resources.at(alias.resource).texture_hash;
-                    for(std::size_t layer=0;layer<kIntactCrashWindowHashes.size();++layer) {
-                        if(hash!=kIntactCrashWindowHashes[layer])continue;
-                        const std::uint32_t damaged_hashes[]{0x0A155547U,0x89984A59U};
-                        check(resources.at(alias.frame).texture_hash==(damaged?damaged_hashes[layer]:hash),
-                              "retail crash glass alias");
-                        ++seen;
-                    }
+                for(auto i=commands.static_track_draw_count();i<commands.draw_count();++i) {
+                    const auto& draw=commands.draw_view(i).definition;
+                    if(draw.window_slot<0) continue;
+                    const unsigned layer=draw.window_slot/6,level=car_window_level(parts,draw.window_slot%6);
+                    const auto expected=level?kCrashWindowHashes[2*(level-1)+layer]:kIntactCrashWindowHashes[layer];
+                    check(resources.at(draw.texture_resource).texture_hash==expected,"individual window texture");
+                    seen|=1u<<(draw.window_slot%6);
                 }
-                check(seen>0,"prepared race package exposes window alias");
+                check((seen&1) && (seen&~1u),"Skyline has front and other glass draws");
             };
             verify_windows(first.commands,false);
+            auto& car=const_cast<VehicleState&>(run.session().car());
+            for(unsigned level:{1u,2u,3u}) {
+                car.panel_damage.parts=level<<16;
+                check(gpu.frame(run.session(),first,error),error);
+                verify_windows(first.commands,level<<16);
+            }
+            car.panel_damage={};
             RaceWorldContactProbe::damage_windows(run.session(),true);
             check(gpu.frame(run.session(),first,error),error);
             check(validate_recorded_commands(first.commands,error)&&first.commands.package_identity()==package,
                   "crash glass keeps prepared package identity");
-            verify_windows(first.commands,true);
+            check((run.session().window_damage_parts()>>16)==0xFFF,"Skyline has six damage markers");
+            verify_windows(first.commands,run.session().window_damage_parts());
             RaceWorldContactProbe::damage_windows(run.session(),false);
             check(gpu.frame(run.session(),first,error),error);
             verify_windows(first.commands,false);
@@ -83,19 +90,12 @@ void check_nitrous_gpu_package(const std::filesystem::path& root) {
             const auto track=c.static_track_draw_count();
             check(c.draw_count()<=gpu.draw_capacity()&&c.draw_count()-track==dynamic.size(),
                   "NOS activation changed prepared dynamic capacity");
-            unsigned flames=0,visible=0,purge_slots=0,purge_visible=0,atlas_puffs=0;
+            unsigned flames=0,visible=0,purge_slots=0,purge_visible=0;
             for(std::size_t i=0;i<dynamic.size();++i) {
                 const auto view=c.draw_view(track+i);
                 check(!view.track_instance && &view.definition==dynamic[i],"NOS changed prepared definition address/order");
                 if(view.definition.name=="race-nitrous/purge") {
                     ++purge_slots;if(view.material.alpha[0]>0)++purge_visible;continue;
-                }
-                if(authored_purge && view.definition.name.find("race-car/particle/smoke/")==0 &&
-                   view.material.alpha[0]>0 &&
-                   c.resource_table().resources.at(view.definition.texture_resource).texture_hash==0x454D2975U) {
-                    check(view.definition.first_index>=6*24 && view.definition.first_index<6*40,
-                          "nitrous purge samples a single SMOKEB_CS cell");
-                    ++atlas_puffs;
                 }
                 if(view.definition.name!="race-nitrous/flame")continue;
                 ++flames;
@@ -106,8 +106,16 @@ void check_nitrous_gpu_package(const std::filesystem::path& root) {
             check(flames==1&&visible==(lit?1U:0U),"one reserved authored pipe follows actual NOS state");
             check(purge_slots==2&&purge_visible==(!authored_purge&&purge_visible_now?2U:0U),
                   "legacy purge smoke slots stay fixed");
-            if(authored_purge)check(purge_visible_now ? atlas_puffs>=8&&atlas_puffs<=kRaceSmokeLimit : atlas_puffs==0,
-                                   "both authored smoke bursts feed the prepared alpha pass");
+            if(authored_purge) {
+                const auto batch=nfsu::test::check_particle_batches(c,gpu.particles());
+                std::size_t purge=0;
+                for(std::size_t i=0;i<gpu.particles().smoke_count();++i) {
+                    const auto effect=gpu.particles().smoke(i).effect;
+                    purge+=effect==RaceParticleEffect::purge_first || effect==RaceParticleEffect::purge_right;
+                }
+                check(purge_visible_now ? purge>=12 && batch.alpha>=12 : purge==0,
+                      "both authored purge descriptors feed the complete packed alpha pass");
+            }
             ++checks;
         };
         validate(false);std::cout<<"initial inactive package PASS\n";
@@ -133,7 +141,7 @@ void check_nitrous_gpu_package(const std::filesystem::path& root) {
         check(grid_view_distance()>.011&&grid_view_distance()<.014,"purge moves the stationary chase view");
         if(authored_purge) {
             const auto& particles=gpu.particles();
-            check(particles.smoke_count()>=2,"both grid purge emitters are active");
+            check(particles.smoke_count()==12,"two frames emit three puffs from both purge descriptors");
             const auto& subject=run.session();
             const auto pose=chase_subject(subject.car(),subject.spec());
             const auto& wheels=subject.spec().handling.wheels;
@@ -146,6 +154,11 @@ void check_nitrous_gpu_package(const std::filesystem::path& root) {
             }
         }
         validate(true,nullptr,true);
+        if(authored_purge) {
+            for(unsigned i=0;i<6;++i)step(purge_button);
+            check(gpu.particles().smoke_count()>16,"authored purge retained the old shared16-slot cap");
+            validate(true,nullptr,true);
+        }
         step(0);validate(false,nullptr,authored_purge);
         check(grid_view_distance()<.001,"released purge restores the chase view");
         while(race_car_held(run.session().timing())&&tick<300)step(0);

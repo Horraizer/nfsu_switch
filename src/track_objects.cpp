@@ -1098,7 +1098,9 @@ bool track_world_models(const std::vector<unsigned char>& track,int direction,
                 const bool fixed=type==0x3e83cbdeU;
                 const auto shape=read_u32_le(b+8),hash=read_u32_le(b+80);
                 const bool decor=world_decor_motion(type,shape,hash,read_u32_le(b+132),read_u32_le(b+144));
-                if(read_u32_le(b+12)||(!decor&&(!shape||(!mover&&!fixed))))continue;
+                const auto animation=read_u32_le(b+128)|read_u32_le(b+132)|read_u32_le(b+136)|read_u32_le(b+140);
+                const bool visual=decor||(world_static_model(type,shape,hash,animation)&&!read_u32_le(b+144));
+                if(read_u32_le(b+12)||(!visual&&(!shape||(!mover&&!fixed))))continue;
                 // 578820 excludes the named track jump in the reverse direction.
                 if(direction==1&&read_u32_le(b+4)==0x6691470dU)continue;
                 if(!hash) {

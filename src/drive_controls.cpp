@@ -150,7 +150,7 @@ double pair_table(const float* pairs, std::size_t count, double x) noexcept {
     return static_cast<double>(pairs[2 * (count - 1) + 1]);
 }
 
-double shape_throttle(const DriveControlsConfig& config, double value) noexcept {
+double shape_throttle(const DriveControlsConfig& config, double value, double floor) noexcept {
     if (!(value > 0.0)) {
         return 0.0;
     }
@@ -158,7 +158,7 @@ double shape_throttle(const DriveControlsConfig& config, double value) noexcept 
     if (config.throttle_curve == DriveThrottleCurve::retail) {
         shaped = drive_retail_throttle_curve(shaped);
     }
-    shaped = config.throttle_floor + (1.0 - config.throttle_floor) * shaped;
+    shaped = floor + (1.0 - floor) * shaped;
     return clamp(shaped, 0.0, 1.0);
 }
 
@@ -795,6 +795,10 @@ bool DriveControls::configure(const DriveControlsConfig& config, std::string& er
 
 void DriveControls::reset() noexcept {
     frame_ = DriveFrameState{};
+    drag_buttons_={};
+    drag_axis_levels_={-64,-63};
+    drag_repeat_at_={};
+    drag_input_ticks_=0;
     for (std::size_t slot = 0; slot < kMaxGamepads; ++slot) {
         connected_[slot] = false;
         latched_[slot] = 0;
@@ -807,9 +811,61 @@ void DriveControls::reset() noexcept {
     reverse_brake_latched_ = false;
 }
 
+int drag_stick_direction(std::int32_t raw,int previous) noexcept {
+    // Same signed-axis / centered-byte representation as race input recordings.
+    const int byte=(std::clamp(raw,kAxisMin,kAxisMax)-kAxisMin)/256;
+    if(byte<64||(byte==64&&previous<0))return -1;
+    if(byte>191||(byte==191&&previous>0))return 1;
+    return 0;
+}
+
+DragLaneEvents DriveControls::update_drag_lane(const GamepadFrame& frame,double frame_seconds) {
+    update(frame);
+    std::array<bool,2> down{};
+    // Signed distance beyond each inclusive threshold; neutral byte is 128.
+    std::array<int,2> levels{-64,-63};
+    for(std::size_t slot=0;slot<kMaxGamepads;++slot) {
+        const auto& pad=frame.pads[slot];
+        if(!pad.connected)continue;
+        const auto live=pad.buttons&~latched_[slot];
+        for(const auto& binding:config_.bindings) {
+            if(binding.action==DriveAction::steer&&binding.control.kind==GamepadControl::Kind::button&&
+               (live&gamepad_button_bit(static_cast<GamepadButton>(binding.control.index))))
+                down[binding.invert?0:1]=true;
+        }
+        const int raw=pad.axes[std::size_t(GamepadAxis::left_x)];
+        const int byte=(std::clamp(raw,kAxisMin,kAxisMax)-kAxisMin)/256;
+        levels[0]=std::max(levels[0],64-byte);
+        levels[1]=std::max(levels[1],byte-191);
+    }
+
+    // Stock USA clock 734560 is in 1/60 s (585FA0). 574590 repeats only
+    // strictly past its deadline. 5744B0 reports digital edges just once.
+    drag_input_ticks_+=frame_seconds*60;
+    const auto tick=static_cast<std::uint64_t>(drag_input_ticks_);
+    DragLaneEvents events{};
+    for(unsigned side=0;side<2;++side) {
+        const auto press=side?DragLaneEvent::right:DragLaneEvent::left;
+        if(down[side]!=drag_buttons_[side])events[side]=down[side]?press:DragLaneEvent::release;
+        const int previous=drag_axis_levels_[side],current=levels[side];
+        if(previous<=0&&current>0) {
+            events[2+side]=press;
+            drag_repeat_at_[side]=tick+25;
+        } else if(previous>=0&&current<0) {
+            events[2+side]=DragLaneEvent::release;
+        } else if(current>0&&tick>drag_repeat_at_[side]) {
+            events[2+side]=press;
+            drag_repeat_at_[side]=tick+6;
+        }
+    }
+    drag_buttons_=down;drag_axis_levels_=levels;
+    return events;
+}
+
 void DriveControls::update(const GamepadFrame& frame) {
     double digital[3] = {0.0, 0.0, 0.0};
     double analog[3] = {0.0, 0.0, 0.0};
+    double pedal_throttle = 0.0;
     bool from_button[3] = {false, false, false};
     std::array<bool, kDriveActionCount> held{};
     bool look_back = false;
@@ -832,6 +888,15 @@ void DriveControls::update(const GamepadFrame& frame) {
             const std::size_t action = static_cast<std::size_t>(binding.action);
             if (binding.control.kind == GamepadControl::Kind::button) {
                 const GamepadButton button = static_cast<GamepadButton>(binding.control.index);
+                if (pad.has_trigger_pressure &&
+                    (binding.action == DriveAction::throttle || binding.action == DriveAction::brake) &&
+                    (button == GamepadButton::trigger_left || button == GamepadButton::trigger_right)) {
+                    const auto pressure = pad.trigger_pressure[button == GamepadButton::trigger_right ? 1 : 0];
+                    const double value = std::min<int>(pressure, kAxisMax) / double(kAxisMax);
+                    auto& contribution = binding.action == DriveAction::throttle ? pedal_throttle : analog[action];
+                    contribution += binding.invert ? -value : value;
+                    continue;
+                }
                 if ((live & gamepad_button_bit(button)) == 0U) {
                     continue;
                 }
@@ -861,7 +926,10 @@ void DriveControls::update(const GamepadFrame& frame) {
     state.throttle_digital = clamp(digital[throttle], 0.0, 1.0);
     state.brake_digital = clamp(digital[brake], 0.0, 1.0);
     state.steer_analog = clamp(analog[steer], -1.0, 1.0);
-    state.throttle_analog = shape_throttle(config_, clamp(analog[throttle], 0.0, 1.0));
+    // The stick's engine-braking compensation would make a small physical
+    // pedal movement jump immediately to the configured stick throttle floor.
+    const double travel = clamp(analog[throttle] + pedal_throttle, 0.0, 1.0);
+    state.throttle_analog = shape_throttle(config_, travel, analog[throttle] > 0.0 ? config_.throttle_floor : 0.0);
     state.brake_analog = clamp(analog[brake], 0.0, 1.0);
     // The digital value decides unless it is centred (0x0046186E,
     // 0x00461957, 0x00461DDE): two steer buttons pushing both ways add to a

@@ -1016,6 +1016,17 @@ void test_left_brake_substitution() {
 } // namespace
 
 int main() {
+    nfsu::GeometryReport drivers;
+    drivers.meshes.resize(2);
+    drivers.meshes[0].texture_hashes={0x5799E60BU,0x834B8017U,0x12345678U};
+    drivers.meshes[1].texture_hashes={0xA244D489U,0x5799E60BU};
+    nfsu::alias_stock_driver_textures(drivers);
+    check(drivers.meshes[0].texture_hashes==std::vector<std::uint32_t>{0xA244D489U,0x834B8017U,0x12345678U}&&
+          drivers.meshes[1].texture_hashes==std::vector<std::uint32_t>{0xA244D489U,0xA244D489U},
+          "native driver alias covers all source meshes and preserves other textures");
+    nfsu::alias_stock_driver_textures(drivers);
+    check(drivers.meshes[1].texture_hashes==std::vector<std::uint32_t>{0xA244D489U,0xA244D489U},
+          "native driver alias is idempotent");
     nfsu::GeometryReport windows;
     windows.meshes.emplace_back();
     windows.meshes.back().texture_hashes = {

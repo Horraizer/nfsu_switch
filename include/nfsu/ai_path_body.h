@@ -42,6 +42,8 @@ void ai_path_body_speed_target(AiPathBodyState&,const VehicleHandling&,
 // finite-difference velocity and Actor3D0, then wheel effects and427A30.
 struct AiPathBodyStep { PlayerRigidVector position{};std::uint16_t heading=0;float speed=0; };
 AiPathBodyStep ai_path_body_step(AiPathBodyState&,const VehicleHandling&,float dt) noexcept;
+// 463630 -> 463E80 publishes spline motion before the replacement mover imports the actor.
+void ai_path_body_release_motion(const AiPathBodyState&,VehicleState&) noexcept;
 // 463D50: nine-step departure forecast using publication-time downforce.
 bool ai_path_body_departure(const AiPathBodyState&,const VehicleHandling&) noexcept;
 struct AiPathBodyMotion {

@@ -8,7 +8,7 @@ struct FrameSpikeRow {
     std::uint64_t frame=0,tick=0,debt=0;
     int node=-1,lap=-1;
     double x=0,y=0,z=0,fraction=0,gpu_ms=-1;
-    unsigned steps=0,draws=0,awake=0,vertices=0;
+    unsigned steps=0,draws=0,awake=0,vertices=0,stage=0;
     // Interval, work, sim, residency, record, update, present, acquire, fence,
     // uniforms, command recording, finish, submit, heap, pre-begin gap,
     // previous post-present tail, unaccounted work.

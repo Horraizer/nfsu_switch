@@ -78,14 +78,21 @@ notice is headed Style Reward, not Race Victory Reward. Continue, Statistics
 and Restart remain available with native confirmations for terminal actions.
 Statistics initially selects the player's actual result-order row.
 
-An ongoing tournament has separate Quit Tournament, Statistics, Restart
+An ongoing tournament after a normal finish has Quit Tournament, Statistics, Restart
 Tournament, Restart Race and Next Race actions. A completed tournament has no
 Next Race action. The confirmations are distinct. Restarting or quitting
 does not commit the current race's completion, style or prize. Restarting the
 tournament discards its intermediate standings and starts its first round.
 Continuing a finished tournament uses the existing cumulative standings and
 campaign reward/progression path; winning an individual round alone is not
-the final tournament reward predicate.
+the final tournament reward predicate. Native 5A2BA0 also requires a normal
+player finish to offer Next Race. After a wreck or blown engine, the player
+can retry the race, restart the tournament or confirm leaving. Failed attempts
+are never saved as intermediate rounds. On the last round 5A2F10 requires
+both normal completion and first place on points. 49ED00 calls 5A3340 before
+adding the loss notice through 49E740 and language key 91F8C75D. The notice
+appears once all rounds are resolved. Earlier exits show the tournament quit
+warning rather than the final loss notice.
 
 UG0 victory retains its separate career introduction/movie path. UG0 loss
 retains the retry/menu route. Timed challenges keep their original deadline

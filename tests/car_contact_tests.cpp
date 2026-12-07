@@ -64,6 +64,20 @@ void check(bool pass,const char* name) {
 }
 #include "car_contact_rotation_pins.inc"
 int main() {
+    {
+        // Physical hit on a turned car, threshold rejection and spread.
+        CarDamageLayout layout;
+        layout.low={-2,-1};layout.high={2,1};
+        layout.sectors[8]=layout.sector(2,0);
+        layout.sectors[9]=layout.sector(-2,0);
+        ContactBody body;body.identity=1;body.inverse_mass=.5F;body.damage_layout=&layout;
+        body.damage_axes={ContactVector{0,1,0},ContactVector{-1,0,0}};
+        for(int i=0;i<5;++i)check(apply_car_contact_impulse(body,{0,10,0},{0,2,0}),"light contact");
+        check(body.panel_damage.parts==0 && body.panel_damage.values[4]==16,"weak hit veto");
+        check(apply_car_contact_impulse(body,{0,40,0},{0,2,0}),"front impact");
+        check(car_window_level(body.panel_damage.parts,0)==2 &&
+              car_window_level(body.panel_damage.parts,1)==0,"front glass only");
+    }
     const auto real=[](unsigned v){float f;std::memcpy(&f,&v,4);return f;};
     {
         // Actual 46BAE0 kind1/kind1 and kind1/kind3 witnesses, mass2 cubes.

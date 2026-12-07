@@ -851,9 +851,11 @@ int main(int argc,char** argv) {try {
     };
     require(gpu.load(posix_file_system(),root,error,nullptr,nullptr,false,true,true,
         &player.assets,&dress,0,true),error);
-    for(auto& actor:grid.actors)if(actor.config.role==Event0Role::opponent)
+    for(auto& actor:grid.actors)if(actor.config.role==Event0Role::opponent) {
+        const auto exhaust=collect_car_exhaust_anchors(*actor.frame);
         require(gpu.add_rival(std::move(actor.frame->scene),actor.base_instances,
-            actor.frame->skin_binding.source,std::move(actor.shadow),error,false,actor.glow_anchors),error);
+            actor.frame->skin_binding.source,std::move(actor.shadow),error,false,actor.glow_anchors,nullptr,{},exhaust),error);
+    }
     for(auto& actor:grid.traffic)
         require(gpu.add_rival(std::move(actor.frame->scene),actor.base_instances,
             kNoHandle,std::move(actor.shadow),error,true,actor.glow_anchors),error);

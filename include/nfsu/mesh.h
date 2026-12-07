@@ -27,6 +27,7 @@ struct MeshMaterial {
     std::uint32_t first_index = 0;
     std::uint32_t flags = 0;
     unsigned char raw[kMaterialRecordSize] = {};
+    std::int8_t window_slot = -1; // six pane names on each of two native layers
 };
 
 // Vertex fields are named by source semantics. The car file stores them in

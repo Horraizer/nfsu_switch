@@ -1,4 +1,5 @@
 #include "nfsu/render.h"
+#include "nfsu/car_window_damage.h"
 
 #include "nfsu/image.h"
 // rollback_created_files, which the POSIX writer's rollback calls.
@@ -1360,7 +1361,8 @@ namespace {
 // Approximation: static sky/horizon/ground and one broad light replace the
 // untraced runtime HarmonicCoeff and six-face capture. Evaluated per vertex.
 void car_surface(const MeshVertex& vertex, const float* transform, const Vec3& world,
-                 const Vec3& eye, const CarShadingMaterial& c, double (&out)[7], bool captured_environment=false) {
+                 const Vec3& eye, const CarShadingMaterial& c, double (&out)[7],
+                 bool captured_environment=false, double captured_view=.01) {
     Vec3 n{vertex.nx, vertex.ny, -vertex.nz};
     if (transform) {
         const Vec3 r0{transform[0],transform[1],transform[2]};
@@ -1383,17 +1385,20 @@ void car_surface(const MeshVertex& vertex, const float* transform, const Vec3& w
     Vec3 light{kLightX,kLightY,kLightZ}; normalize(light);
     const double diffuse=0.42+0.58*std::max(0.0,dot(n,light));
     const double spec=std::pow(std::max(0.0,dot(refl,light)),double(c.specular_min[3]));
-    const double sv=std::pow(v,double(c.specular_min[3]));
+    // car.efx uses the same local view for its material curves and cube.
+    // Keep the lighting approximation separate from this authored response.
+    const double material_view=captured_environment?captured_view:v;
+    const double sv=std::pow(material_view,double(c.specular_min[3]));
     const double ev=std::pow(v,double(c.specular_range[3]));
     const double sky=std::clamp(refl.y*0.5+0.5,0.0,1.0);
     const double horizon=std::max(0.0,1.0-std::abs(refl.y)*5.0);
     const double band=std::max(0.0,1.0-std::abs(refl.x-0.35)*5.0)*horizon;
     const double ground[3]={0.055,0.045,0.035}, top[3]={0.20,0.27,0.38};
-    const double alpha=c.gates[1]*(c.diffuse_min[3]+v*c.diffuse_range[3]);
+    const double alpha=c.gates[1]*(c.diffuse_min[3]+material_view*c.diffuse_range[3]);
     out[6]=alpha;
     for (int k=0;k<3;++k) {
         const double environment=ground[k]+sky*(top[k]-ground[k])+0.18*horizon+0.25*band;
-        out[k]=c.gates[1]*diffuse*(c.diffuse_min[k]+v*c.diffuse_range[k]);
+        out[k]=c.gates[1]*diffuse*(c.diffuse_min[k]+material_view*c.diffuse_range[k]);
         out[3+k]=alpha*(c.gates[1]*spec*(c.specular_min[k]+sv*c.specular_range[k])+
                      (captured_environment ? 0 : 4*c.gates[2]*environment*(c.environment_min[k]+ev*c.environment_range[k])));
     }
@@ -1559,9 +1564,9 @@ bool render_scene(
         const std::size_t copy_first = copies.first[draw.mesh];
         const std::uint64_t copy_count = copies.copies(draw.mesh);
         const RenderTexture* base_texture = raster.texture;
-        if(base_texture&&options.crash_windows) {
-            for(std::size_t i=0;i<kIntactCrashWindowHashes.size();++i)
-                if(draw.texture_hash==kIntactCrashWindowHashes[i])base_texture=&(*options.crash_windows)[i];
+        if(base_texture && options.crash_windows && draw.window_slot>=0) {
+            unsigned level=car_window_level(options.window_damage_parts,draw.window_slot%6);
+            if(level)base_texture=&(*options.crash_windows)[2*(level-1)+draw.window_slot/6];
         }
         for (std::uint64_t c = 0; c < copy_count; ++c) {
             const std::size_t copy =
@@ -1686,7 +1691,7 @@ bool render_scene(
                             clip[k].b=dot(camera.forward,world_reflected);
                             clip[k].a=std::pow(v,double(draw.shading.specular_range[3]));
                         } else {
-                            car_surface(source,transform,world[k],camera.eye,draw.shading,clip[k].surface,options.car_cube!=nullptr);
+                            double material_view=.01;
                             if(options.car_cube) {
                                 // car.efx: local reflection vector, transformed by WorldView.
                                 // Shared original LocalEye producer is already recovered for FE.
@@ -1695,6 +1700,7 @@ bool render_scene(
                                 Vec3 view{local_eye[0]-source.px,local_eye[1]-source.pz,local_eye[2]-source.py};
                                 if(!normalize(view))view={0,0,0};
                                 const double v=std::max(.01,view.x*source.nx+view.y*source.nz+view.z*source.ny);
+                                material_view=v;
                                 const Vec3 reflected{2*v*source.nx-view.x,2*v*source.nz-view.y,2*v*source.ny-view.z};
                                 Vec3 raw=reflected;
                                 if(transform)raw={reflected.x*transform[0]+reflected.y*transform[4]+reflected.z*transform[8],
@@ -1706,6 +1712,8 @@ bool render_scene(
                                 clip[k].b=dot(camera.forward,world_reflected);
                                 clip[k].a=std::pow(v,double(draw.shading.specular_range[3]));
                             }
+                            car_surface(source,transform,world[k],camera.eye,draw.shading,clip[k].surface,
+                                        options.car_cube!=nullptr,material_view);
                         }
                     }
                 }

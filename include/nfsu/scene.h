@@ -326,6 +326,7 @@ struct PreparedMesh {
 // index_count indices from first_index with the texture at handle
 // texture, or the fallback for other bindings.
 struct PreparedDraw {
+    std::int8_t window_slot = -1;
     std::uint32_t material_key_hash = 0;
     CarShadingMaterial shading;
     // Index into PreparedCarScene::meshes.
