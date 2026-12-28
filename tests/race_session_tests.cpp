@@ -318,7 +318,9 @@ struct RaceWorldContactProbe {
         return world->timing().go_valid&&world->rival(0).timing().go_valid;
     }
     static bool short_frame_wall_sparks(const VehicleTrackCourse& course) {
-        RaceSession race(course);
+        // Keep large session fixtures off the stack, including calls nested in main.
+        auto race_storage=std::make_unique<RaceSession>(course);
+        auto& race=*race_storage;
         auto& samples=race.track_telemetry_;
         samples.front().step=1;
         for(unsigned i=1;i<samples.size();++i)samples[i].step=2;
@@ -547,7 +549,6 @@ struct RaceWorldContactProbe {
         return !rival.nitrous_engine_.active&&rival.rival_nitrous_.started==41002;
     }
     static bool retained_selector(const VehicleTrackCourse& course,bool countdown,bool full,std::string& error) {
-        // Keep this extra world off main()'s already large debug-test stack.
         auto storage=std::make_unique<RaceSession>(course);auto& world=*storage;
         auto pose=course.start;pose.ground.x+=16;
         const std::vector<RaceRivalSetup> setup{{stock_240sx_vehicle_spec(),pose,stock_240sx_hull(),"rival"}};
@@ -874,39 +875,45 @@ int main() {
     check(RaceWorldContactProbe::retained_selector(course,true,false,error),
           "real countdown timer expiry admits selector3 even on a retained decision");
     {
-        RaceSession session(course);
+        auto session_storage=std::make_unique<RaceSession>(course);
+        auto& session=*session_storage;
         check(session.start(error)&&RaceWorldContactProbe::proxy_reversion(session,error),
             "unused converted prop restores its authored pose and releases its body ID");
     }
     {
-        RaceSession session(course);
+        auto session_storage=std::make_unique<RaceSession>(course);
+        auto& session=*session_storage;
         check(session.start(error)&&RaceWorldContactProbe::conversion_height(session,error),
             "prop conversion lifts collision support without a visual jump and restores its proxy");
     }
     check(RaceWorldContactProbe::spinning_prop(course.world,error),
           "spinning scenery retains the original angular velocity between substeps");
     for(bool pair:{false,true}) {
-        RaceSession session(course);
+        auto session_storage=std::make_unique<RaceSession>(course);
+        auto& session=*session_storage;
         const bool okay=session.start(error)&&RaceWorldContactProbe::prop_world(session,pair,error);
         if(!okay&&!error.empty())std::cerr<<error<<'\n';
         check(okay,pair?"shared world resolves two free props":"shared world supports a falling prop on a road polygon");
     }
     {
-        RaceSession session(course);
+        auto session_storage=std::make_unique<RaceSession>(course);
+        auto& session=*session_storage;
         const bool okay=session.start(error)&&RaceWorldContactProbe::queued_scenery(session,error);
         if(!okay&&!error.empty())std::cerr<<error<<'\n';
         check(okay,"world queue converts and sweeps a prop and publishes both activation impulses");
     }
     {
         const RaceRivalSetup rival{stock_240sx_vehicle_spec(),course.start,stock_240sx_hull(),"RIVAL"};
-        RaceSession session(course);
+        auto session_storage=std::make_unique<RaceSession>(course);
+        auto& session=*session_storage;
         check(!session.set_rivals({rival},error,RacePresentation::none,3),"grid registration outside roster refused");
         check(session.set_rivals({rival},error,RacePresentation::none,2)&&session.start(error)&&
             RaceWorldContactProbe::registered_grid_tie(session,error),
             "equal bounds admit the earlier grid registration as the first body");
     }
     {
-        RaceSession session(course,stock_240sx_vehicle_spec(),RaceSteering::recovered_predicate1);
+        auto session_storage=std::make_unique<RaceSession>(course,stock_240sx_vehicle_spec(),RaceSteering::recovered_predicate1);
+        auto& session=*session_storage;
         bool okay=session.start(error);
         unsigned frames=0;
         while(okay&&race_car_held(session.timing())&&frames++<1000)
@@ -936,13 +943,16 @@ int main() {
 
     {
         auto spec=stock_240sx_vehicle_spec();for(auto& torque:spec.handling.torque)torque=2.F;
-        RaceSession session(course,spec);
+        auto session_storage=std::make_unique<RaceSession>(course,spec);
+        auto& session=*session_storage;
         check(session.drag_category()==0,"ordinary racer publishes its high-performance ride class before drag setup");
         check(session.set_drag(true,error)&&session.drag_category()==0,
             "ordinary and drag use the same installed-car performance class");
     }
     {
-        RaceSession session(course);std::vector<RaceRivalSetup> rivals(3);
+        auto session_storage=std::make_unique<RaceSession>(course);
+        auto& session=*session_storage;
+        std::vector<RaceRivalSetup> rivals(3);
         for(unsigned i=0;i<3;++i) {
             auto& r=rivals[i];r.pose=course.start;r.pose.ground.y+=double(i+1)*2.5;
             r.spec=stock_240sx_vehicle_spec();r.hull=stock_240sx_hull();r.name="world-derivative-rival";
@@ -974,7 +984,9 @@ int main() {
     }
     {
         for(bool retired:{false,true}) {
-            RaceSession session(course);RaceRivalSetup r;r.pose=course.start;r.spec=stock_240sx_vehicle_spec();r.hull=stock_240sx_hull();r.name="retirement-rival";
+            auto session_storage=std::make_unique<RaceSession>(course);
+            auto& session=*session_storage;
+            RaceRivalSetup r;r.pose=course.start;r.spec=stock_240sx_vehicle_spec();r.hull=stock_240sx_hull();r.name="retirement-rival";
             const bool ready=session.set_rivals({r},error)&&session.start(error);
             check(ready,"retirement contact fixture starts");if(!ready)continue;
             unsigned grid_frames=0;
@@ -992,7 +1004,8 @@ int main() {
                     if(!session.advance({},error)){std::cerr<<"retirement fixture: "<<error<<'\n';check(false,"retired car continues track simulation");break;}
                 }
                 check(!session.actor_visible(1),"retired actor stays hidden after original interval");
-                RaceSession restarted(course);
+                auto restarted_storage=std::make_unique<RaceSession>(course);
+                auto& restarted=*restarted_storage;
                 check(restarted.set_rivals({r},error)&&restarted.start(error)&&!restarted.actor_ghost(1)&&restarted.actor_visible(1),
                     "fresh race owner clears actor retirement");
             }
@@ -1000,7 +1013,8 @@ int main() {
     }
 
     {
-        RaceSession session(course);
+        auto session_storage=std::make_unique<RaceSession>(course);
+        auto& session=*session_storage;
         RaceRivalSetup rival;
         rival.pose=course.start;rival.spec=stock_240sx_vehicle_spec();
         rival.hull=stock_240sx_hull();rival.name="recovery-contact-rival";
@@ -1013,7 +1027,9 @@ int main() {
     }
 
     {
-        RaceSession terminal(course);check(terminal.start(error),"terminal placement fixture starts");
+        auto terminal_storage=std::make_unique<RaceSession>(course);
+        auto& terminal=*terminal_storage;
+        check(terminal.start(error),"terminal placement fixture starts");
         auto& timing=const_cast<RaceTimingState&>(terminal.timing());timing.racers.resize(4);
         timing.racers[0].status=RacerStatus::blown_engine;timing.racers[0].position=4;
         timing.racers[2].status=RacerStatus::normal_completion;timing.racers[2].position=1;
@@ -1030,8 +1046,11 @@ int main() {
     // Headless simulation must retain mechanical/timing results, and records
     // are serialized only on demand. A player camera is not rival simulation.
     {
-        RaceSession visible(course),headless(course,stock_240sx_vehicle_spec(),
+        auto visible_storage=std::make_unique<RaceSession>(course);
+        auto& visible=*visible_storage;
+        auto headless_storage=std::make_unique<RaceSession>(course,stock_240sx_vehicle_spec(),
             RaceSteering::baseline,stock_240sx_hull(),RacePresentation::none);
+        auto& headless=*headless_storage;
         check(visible.start(error)&&headless.start(error),"headless comparison starts");
         for(unsigned tick=0;tick<480;++tick) {
             const auto p=race_input_frame({1,tick>200?
@@ -1074,8 +1093,9 @@ int main() {
         check(!visible.advance_driver(direct,error),"direct driver cannot replace player controls");
     }
     {
-        RaceSession ai(course,stock_240sx_vehicle_spec(),RaceSteering::baseline,
-                       stock_240sx_hull(),RacePresentation::none);
+        auto ai_storage=std::make_unique<RaceSession>(course,stock_240sx_vehicle_spec(),RaceSteering::baseline,
+            stock_240sx_hull(),RacePresentation::none);
+        auto& ai=*ai_storage;
         check(ai.configure_ai(1,error)&&ai.start(error),"selector3 session starts");
         VehicleInput in;in.road_steering=true;in.road_angle_word_valid=true;
         unsigned count=0;
@@ -1105,7 +1125,8 @@ int main() {
               "processed automatic request releases reverse through session");
     }
     {
-        RaceSession world(course);
+        auto world_storage=std::make_unique<RaceSession>(course);
+        auto& world=*world_storage;
         std::vector<RaceRivalSetup> setup;
         for(unsigned i=0;i<3;++i) {
             auto pose=course.start;pose.ground.x+=12*(i+1);
@@ -1216,7 +1237,10 @@ int main() {
             aligned=multi->advance({},error)&&multi->rival(0).timing().stage==multi->timing().stage;
         check(aligned&&multi->start_cinematic(),"all racers leave the loading screen together");
     }
-    RaceSession a(course),b(course);
+    auto a_storage=std::make_unique<RaceSession>(course);
+    auto& a=*a_storage;
+    auto b_storage=std::make_unique<RaceSession>(course);
+    auto& b=*b_storage;
     check(race_session_hud(a)==std::vector<std::string>{"RACE HUD UNAVAILABLE"},"invalid HUD handled");
     check(!a.advance({},error),"unstarted race refused");
     check(a.start(error) && b.start(error),"sessions start");
@@ -1252,7 +1276,10 @@ int main() {
     // Countdown gas, release, neutral cutoff and GO preserve the same
     // physical engine used by HUD/audio and the driving drivetrain.
     {
-        RaceSession rev(course), idle(course);
+        auto rev_storage=std::make_unique<RaceSession>(course);
+        auto& rev=*rev_storage;
+        auto idle_storage=std::make_unique<RaceSession>(course);
+        auto& idle=*idle_storage;
         check(rev.start(error)&&idle.start(error),"grid engine sessions start");
         check(rev.advance(race_input_frame({1,0,0},0),error)&&
               idle.advance(race_input_frame({1,0,0},0),error),"connect pad before gas");
@@ -1322,7 +1349,10 @@ int main() {
         p.pads[0].connected=false;controls.update(p);
         check(!controls.frame_state().look_back,"disconnect releases rear view");
 
-        RaceSession normal(course),rear_session(course);
+        auto normal_storage=std::make_unique<RaceSession>(course);
+        auto& normal=*normal_storage;
+        auto rear_session_storage=std::make_unique<RaceSession>(course);
+        auto& rear_session=*rear_session_storage;
         check(normal.start(error)&&rear_session.start(error),"rear camera sessions start");
         unsigned tick=0;
         const auto advance_pair=[&](std::uint32_t buttons,bool rear_held,int axis=0) {
@@ -1398,7 +1428,10 @@ int main() {
     // Host route-driver steering is sampled every six frames; pedals must
     // still release the service brake immediately when actual speed falls.
     auto fast_course=course;fast_course.start.speed=20;
-    RaceSession fast_driver(fast_course),slow_driver(course);
+    auto fast_driver_storage=std::make_unique<RaceSession>(fast_course);
+    auto& fast_driver=*fast_driver_storage;
+    auto slow_driver_storage=std::make_unique<RaceSession>(course);
+    auto& slow_driver=*slow_driver_storage;
     check(fast_driver.start(error)&&slow_driver.start(error),"route pedal witnesses start");
     while(race_car_held(fast_driver.timing()))check(fast_driver.advance({},error),"fast countdown");
     while(race_car_held(slow_driver.timing()))check(slow_driver.advance({},error),"slow countdown");
@@ -1416,7 +1449,9 @@ int main() {
     // fabricated route events: catch lost lap/finish forwarding in the glue.
     VehicleTrackCourse two_laps=course;
     check(build_race_route(two_laps.track,2,0,0,two_laps.route,error),"two-lap synthetic route");
-    RaceSession race(two_laps); RaceRouteDriver driver; bool saw_lap=false;
+    auto race_storage=std::make_unique<RaceSession>(two_laps);
+    auto& race=*race_storage;
+    RaceRouteDriver driver; bool saw_lap=false;
     check(race.start(error),"synthetic race starts");
     while (race.timing().outcome==RaceOutcome::running && race.timing().step<12000) {
         if (!race.advance(driver.sample(race),error)) { check(false,"synthetic race advances"); break; }
@@ -1446,7 +1481,8 @@ int main() {
     }
 
     {
-        RaceSession session(course);
+        auto session_storage=std::make_unique<RaceSession>(course);
+        auto& session=*session_storage;
         check(session.start(error)&&RaceWorldContactProbe::queued_scenery(session,error,true),
               "original pool reclamation keeps the33rd placed object collidable");
     }
