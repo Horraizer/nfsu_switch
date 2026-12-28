@@ -91,6 +91,20 @@ class BuilderTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "segment"):
             build.check_program("switch", path)
 
+    def test_reports_survive_only_as_diagnostics(self):
+        self.assertIsNone(build.save_reports(self.base / "missing", self.base))
+        with TemporaryDirectory(dir=self.base) as temp:
+            stage = Path(temp)
+            (stage / "pack").mkdir()
+            (stage / "manifest.json").write_bytes(b"{}")
+            (stage / "pack/cars.log").write_bytes(b"failure")
+            (stage / "pack/user.bin").write_bytes(b"private")
+            (stage / "game.bin").write_bytes(b"private")
+            saved = build.save_reports(stage, self.base)
+            self.assertNotEqual(saved, build.save_reports(stage, self.base))
+        self.assertEqual(sorted(p.name for p in saved.iterdir()), ["cars.log", "manifest.json"])
+        self.assertEqual((saved / "cars.log").read_bytes(), b"failure")
+
     def test_foreign_binary(self):
         file = self.base / "other.3dsx"
         file.write_bytes(b"3DSX" + bytes(1024 * 1024))

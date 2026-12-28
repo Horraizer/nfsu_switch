@@ -101,6 +101,17 @@ def vita(source, work, jobs):
     return dest / "NFSU-Vita.vpk"
 
 
+def save_reports(stage, parent):
+    reports = [stage / "manifest.json", *sorted((stage / "pack").glob("*.log"))]
+    reports = [p for p in reports if p.is_file() and not p.is_symlink()]
+    if not reports:
+        return None
+    target = Path(tempfile.mkdtemp(prefix="ug50-diagnostics-", dir=parent))
+    for report in reports:
+        shutil.copyfile(report, target / report.name)
+    return target
+
+
 def new3ds(source, work, sd, addons, args):
     host = work / "host"
     stage = work / "stage"
@@ -228,7 +239,16 @@ def prepare(args):
             return
         if args.target == "3ds":
             src = source_tree(args.target, args.source, work)
-            program = new3ds(src, work, sd, addons, args)
+            try:
+                program = new3ds(src, work, sd, addons, args)
+            except (OSError, ValueError, subprocess.CalledProcessError):
+                try:
+                    reports = save_reports(work / "stage", args.output.parent)
+                    if reports:
+                        say("3DS conversion reports saved in " + str(reports))
+                except OSError as exc:
+                    say("Could not preserve conversion reports: " + str(exc))
+                raise
         else:
             program = args.binary
             if not program:

@@ -38,7 +38,12 @@ its source directory in SDK folders for an offline build.
 - Underground (2003), PC 1.4 USA, English. Choose the directory containing
   Cars, FrontEnd, Global, Languages, Movies, Sound, SNDSTREAMS, SpeechStreams,
   Tracks and fx. The allow-list is [assets.txt](assets.txt).
-  The builder checks Global/GLOBALB.BUN and FrontEnd/FrontB.lzc.
+  The builder checks Global/GLOBALA.BUN, Global/GLOBALB.BUN and
+  FrontEnd/FrontB.lzc against the supported reference set in build.py.
+  The supported GLOBALA.BUN has SHA-256
+  1502d9305f37e51503d4c4e57cae32890059497ac450feee6d72b50323568953.
+  Other editions and backups may differ even with the same version label.
+  The New 3DS application build also checks Global/INGAMEB.BUN.
   A backup file, mod loader or Windows executable is not copied to the SD.
 - Most Wanted (2005), the matching PC installation. The converter requires
   the HD PC layout with speed.exe SHA-256
@@ -96,7 +101,12 @@ Use an absent output directory. Examples from the root of a checkout:
     py -3.12 -B builder/build.py --target 3ds --pc D:/UG --mw D:/MW --output D:/SD/3DS50
     py -3.12 -B builder/test_builder.py
 
-Use --jobs 2 on a low-memory PC. The optional --prepared switch for 3DS
+Use --jobs 2 on a low-memory PC. If 3DS conversion fails, the builder saves
+available stage logs and the manifest to a separate ug50-diagnostics-*
+directory beside the intended output. Reports can contain local paths.
+Keep them private or redact paths before sharing.
+
+The optional --prepared switch for 3DS
 can import a compatible converter staging directory as documented in
 sdtools/README.md. A previous SD with only a packed RomFS is not this
 staging directory. Input checks cover format and selected reference files.
