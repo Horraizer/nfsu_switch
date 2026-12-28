@@ -1,5 +1,6 @@
 """Run with py -3.12 -B builder/test_builder.py from any working directory."""
 import argparse
+import struct
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -61,13 +62,34 @@ class BuilderTests(unittest.TestCase):
     def test_layout_and_manifest(self):
         self.assertEqual(build.TARGETS["switch"], "switch/nfsu-switch/NFSU_switch.nro")
         names = (build.HERE / "assets.txt").read_text("ascii").splitlines()
-        self.assertTrue({"Global/GLOBALB.BUN", "Languages/English.bin", "Cars/SUPRA/GEOMETRY.BIN"} <= set(names))
+        self.assertTrue({"Global/GLOBALA.BUN", "Global/GLOBALB.BUN", "Languages/English.bin", "Cars/SUPRA/GEOMETRY.BIN"} <= set(names))
         self.assertEqual(len(names), len(set(name.lower() for name in names)))
         allowed = set("Cars FrontEnd Global Languages Movies SNDSTREAMS Sound SpeechStreams Tracks fx".split())
         for name in names:
             self.assertIn(name.split("/")[0], allowed)
             self.assertNotIn("..", name)
             self.assertNotIn(Path(name).suffix.lower(), {".exe", ".bak", ".bacc", ".dll", ".asi", ".sav"})
+
+    def test_truncated_switch_program(self):
+        path = self.base / "NFSU_switch.nro"
+        size = 0x110000
+        raw = bytearray(size + 56 + 32 + 16384 + 8192)
+        raw[16:20] = b"NRO0"
+        struct.pack_into("<I", raw, 24, size)
+        struct.pack_into("<6I", raw, 32, 0, 0x100000, 0x100000, 32768, 0x108000, 32768)
+        struct.pack_into("<4sI6Q", raw, size, b"ASET", 0, 56, 32, 88, 16384, 16472, 8192)
+        raw[128:144] = b"nfsu_switch_race"
+        raw[200:214] = b"Go Underground"
+        path.write_bytes(raw)
+        build.check_program("switch", path)
+        for end in (size - 1, size + 55, len(raw) - 4096):
+            path.write_bytes(raw[:end])
+            with self.assertRaisesRegex(ValueError, "Truncated"):
+                build.check_program("switch", path)
+        struct.pack_into("<I", raw, 40, size + 1)
+        path.write_bytes(raw)
+        with self.assertRaisesRegex(ValueError, "segment"):
+            build.check_program("switch", path)
 
     def test_foreign_binary(self):
         file = self.base / "other.3dsx"

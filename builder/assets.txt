@@ -123,6 +123,7 @@ FrontEnd/Road_Segment.bin
 FrontEnd/TSELECT.BIN
 Global/CHARACTERSA.BIN
 Global/DYNTEX.BIN
+Global/GLOBALA.BUN
 Global/GLOBALB.BUN
 Global/HUDTEX.BIN
 Global/INGAMEA.BUN

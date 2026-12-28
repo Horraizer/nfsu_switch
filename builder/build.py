@@ -6,6 +6,7 @@ import hashlib
 import os
 from pathlib import Path
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -22,6 +23,7 @@ TARGETS = {
     "3ds": "3ds/UGCareer50/UGCareer50.3dsx",
 }
 BANKS = {
+    "Global/GLOBALA.BUN": "1502d9305f37e51503d4c4e57cae32890059497ac450feee6d72b50323568953",
     "Global/GLOBALB.BUN": "39df38fac2be7ca0f0d0a92e0113caaeda5b1c60e14436c612b3d0874afc8db9",
     "FrontEnd/FrontB.lzc": "76f368d5e5e30f96a8182bf457dba4491395e075c3f336d86a32012b56e16f90",
 }
@@ -91,10 +93,11 @@ cmake --build "$build" --target nfsu_switch_release -j "$4"
     return work / "release" / TARGETS["switch"]
 
 
-def vita(source, work):
+def vita(source, work, jobs):
     dest = work / "package"
     run(sys.executable, "-B", source / "vita/package/build.py", "--work", work / "vita",
-        "--output", dest, cwd=source)
+        "--output", dest, cwd=source,
+        env=dict(os.environ, CMAKE_BUILD_PARALLEL_LEVEL=str(jobs)))
     return dest / "NFSU-Vita.vpk"
 
 
@@ -130,6 +133,28 @@ def new3ds(source, work, sd, addons, args):
     return work / "bin/UGCareer50.3dsx"
 
 
+def validate_nro(data):
+    size = struct.unpack_from("<I", data, 24)[0]
+    if size < 128 or size + 56 > len(data):
+        raise ValueError("Truncated Switch executable.")
+    end = 0
+    for offset in (32, 40, 48):
+        start, length = struct.unpack_from("<II", data, offset)
+        if start != end or not length or start + length > size:
+            raise ValueError("Invalid Switch segment.")
+        end = start + length
+    if end != size:
+        raise ValueError("Incomplete Switch program.")
+    magic, version, *entries = struct.unpack_from("<4sI6Q", data, size)
+    if magic != b"ASET" or version != 0:
+        raise ValueError("Missing Switch application metadata.")
+    last = 56
+    for name, start, length in zip(("icon", "NACP", "RomFS"), entries[::2], entries[1::2]):
+        if start < last or not length or size + start + length > len(data):
+            raise ValueError("Truncated Switch " + name + ".")
+        last = start + length
+
+
 def check_program(target, program):
     if not program.is_file() or program.stat().st_size < 1024 * 1024:
         raise ValueError("Missing or truncated program: " + str(program))
@@ -144,7 +169,15 @@ def check_program(target, program):
                 stream.seek(16)
             if stream.read(4) != (b"NRO0" if target == "switch" else b"3DSX"):
                 raise ValueError("Wrong executable format.")
+            stream.seek(0)
             data = stream.read()
+            if target == "switch":
+                validate_nro(data)
+            else:
+                start, length, romfs = struct.unpack_from("<III", data, 32)
+                if (romfs or start < 44 or length != 0x36C0 or start + length > len(data)
+                        or data[start:start + 4] != b"SMDH"):
+                    raise ValueError("Incomplete or incompatible 3DS program.")
             required = ((b"nfsu_switch_race", b"Go Underground") if target == "switch"
                         else (b"career50.romfs", b"routes30.bin", b"ug-launch.log"))
             if not all(marker in data for marker in required) or b"ug-flow.log" in data:
@@ -201,7 +234,7 @@ def prepare(args):
             if not program:
                 src = source_tree(args.target, args.source, work)
                 say("Compiling gameplay build...")
-                program = switch(src, work / "nx", args.jobs) if args.target == "switch" else vita(src, work)
+                program = switch(src, work / "nx", args.jobs) if args.target == "switch" else vita(src, work, args.jobs)
             say(f"Copying {len(files)} Underground files...")
             for path, name in files:
                 out = data / name
