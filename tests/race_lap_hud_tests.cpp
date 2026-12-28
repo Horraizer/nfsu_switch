@@ -117,6 +117,14 @@ void test_session() {
         if (frame.lap.snapshot.highest_lap == 1) lap = true;
     }
     check(lap && read.timing().outcome == RaceOutcome::finished,"paired run crosses lap and finishes");
+    // No countdown glyphs are available. A hidden gauge must still update
+    // its readout without writing dead vertices or retaining visible text.
+    frame.vertices[0].px=-7654;
+    build_race_hud_frame(read,atlas,1280,720,frame,true,0,true);
+    check(!frame.quads && frame.vertices[0].px==-7654 && !frame.lap.presentation_ready &&
+          frame.metric_speed && frame.readout.physics_step==read.car().step &&
+          frame.readout.engine_rpm==read.car().engine_rpm,
+          "countdown-only presentation skips gauge vertices but publishes current instruments");
     const auto held = read.record();
     build_race_hud_frame(read,1280,720,frame);
     check(frame.lap.snapshot.finished && read.record() == held,"finish read preserves latched state");

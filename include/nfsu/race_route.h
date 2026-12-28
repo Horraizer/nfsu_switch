@@ -494,24 +494,43 @@ void start_race_progress(const RaceRoute& route,
                          const float position[2],
                          RaceProgress& progress);
 
+// Live view inputs to 430E00: Actor+3B4, +70/+74, +3D0, +68 and +3CC.
+struct RaceRouteMotion {
+    std::uint16_t heading;
+    float vx, vy, forward_speed, height;
+    unsigned support;
+};
+
+// The route step knows the reference and the reset zone before shared
+// contacts. The live view reads the actor only after those contacts settle.
+struct RaceDirectionCheck {
+    unsigned reference = 0;
+    float reset_height = 0;
+    bool suppressed = false, pending = false;
+    int lap = 0;
+    std::size_t event_index = 0;
+};
+
+void publish_race_direction(RaceDirectionCheck& check, RaceProgress& progress,
+                            const RaceRouteMotion& motion,
+                            std::vector<RaceProgressEvent>& events);
+
 // One fixed step of `step_seconds` to `position`: the coordinate update
 // (0x00443A10), the off-path and recovery rules (0x00426B63..0x00426BFD),
 // the wrong-way test (0x00430E00) and the lap update (0x004338C0), in that
 // order. A finished car is not updated again (0x00435603). Events are
 // appended.
 //
-// The wrong-way test compares the path direction with the car's heading
-// and with its velocity; a position alone has neither, so both are taken
-// to be the direction of the step, and the speed its length over
-// `step_seconds`. The test's wheel-contact gate (+0x3CC >= 4) is taken as
-// met, and a reset zone's height gate as passed. These are approximations,
-// and docs/RACE_ROUTE.md names them.
+// Live vehicles supply a check to finish with publish_race_direction.
+// Position-only replays omit it. They approximate both heading and
+// velocity by the step and assume four contacts and a passed reset height.
 void step_race_progress(const RaceRoute& route,
                         const RaceRouteTrack& track,
                         RaceProgress& progress,
                         const float position[2],
                         float step_seconds,
-                        std::vector<RaceProgressEvent>& events);
+                        std::vector<RaceProgressEvent>& events,
+                        RaceDirectionCheck* direction_check = nullptr);
 
 // Whole laps completed: the lap counter, never below zero.
 int race_laps_completed(const RaceProgress& progress) noexcept;

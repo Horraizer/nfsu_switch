@@ -32,6 +32,7 @@ for side,wall,index,sign in cases:
  actors=(selected[0],selected[index]);machine=[None]
  def configure(m):
   machine[0]=m
+  n.use_packed_math(m)
   m.put(0x73619c,0x1141000)
   m.put(0x1141000,4)
   m.put(n.ACTOR_A+0xc,0x1140000)
@@ -94,7 +95,7 @@ for side,wall,index,sign in cases:
   m=machine[0];print('regs',[(k,hex(m.reg(k))) for k in ('eax','ebx','ecx','edx','esi','edi','esp')]);print('last',list(m.executed.items())[-25:]);print('stack',[hex(m.get(m.reg('esp')+i*4)) for i in range(12)]);raise
 
 if identities()!=before:raise RuntimeError('retail input changed during native comparison')
-report=dict(inputs=before,selected=selected,fpu_control_word='007F',cases=len(rows),
+report=dict(inputs=before,selected=selected,fpu_control_word='007F',dispatch='5EBCE3/5ECE7A',cases=len(rows),
  limits='Two-body synthetic poses and one wall; no live race, spawning, AI difficulty or full trajectory proof.',
  boundaries='Single-thread critical sections, zero-QPC, unavailable DSOUND service, controlled heap frees without reuse.',
  completed=all(r['success'] for r in rows))

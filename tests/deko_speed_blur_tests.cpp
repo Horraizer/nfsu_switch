@@ -25,8 +25,8 @@ int main() { try {
         nfsu::DekoSceneTarget target;
         need(nfsu::plan_deko_scene_target(1280,720,true,height,target),"test target refused");
         Source source;
-        const bool enabled=renderer_blur_enabled(true,source,false,false,fxaa,target);
-        need(enabled,"native racing must provision blur independently of AA and resolution");
+        const bool enabled=renderer_blur_enabled(true,source,false,false,fxaa,target,option);
+        need(enabled==option,"OFF must not allocate blur, ON must work with any AA-free target");
         const auto images=renderer_blur_images(false,fxaa,target,slot);
         const int expected=int((target.upscale||fxaa?101:201)+slot);
         need(images[0]==expected&&images[1]==expected&&images[2]==expected,
@@ -45,6 +45,20 @@ int main() { try {
         if(enabled&&effect.active())speed_blur_preview(pixels,width,height_px,effect);
         need(option?pixels!=sharp:pixels==sharp,"active ordinary/NOS effect did not reach world pixels, or OFF modified them");
         ++cases;
+    }
+    // Simulate one uncovered pixel per view. Poison both backing images
+    // and write a P1 pixel that a second full native clear would erase.
+    for(bool scaled:{false,true}) {
+        std::array<std::array<int,2>,2> scene{{{{-1,-1}},{{-1,-1}}}};
+        std::array<int,2> screen{{-1,-1}};
+        for(unsigned player=0;player<2;++player) {
+            auto& target=scaled?scene[player]:screen;
+            if(nfsu::deko_clear_scene_color(true,player,scaled))target.fill(0);
+            if(!player)target[0]=42;
+            screen[player]=target[player];
+        }
+        need(screen[0]==42&&screen[1]==0,"split clear erased P1 or left stale P2 pixels");
+        need(nfsu::deko_clear_scene_color(false,1,scaled),"single swap slot one was not cleared");
     }
     nfsu::DekoSceneTarget native;
     need(nfsu::plan_deko_scene_target(1280,720,true,720,native),"native target refused");

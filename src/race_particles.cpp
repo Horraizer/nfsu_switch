@@ -238,7 +238,8 @@ void update_particles(Slots& slots, std::size_t& count,
             // Keeping an unpacked double velocity here accumulates metres of
             // drift even when the first position update appears correct.
             if(!p.environment_preset && (is_driving_water_effect(p.effect) ||
-                (p.effect>=RaceParticleEffect::bottom_flash && p.effect<=RaceParticleEffect::bottom_sparks))) {
+                (p.effect>=RaceParticleEffect::bottom_flash && p.effect<=RaceParticleEffect::bottom_sparks) ||
+                p.effect==RaceParticleEffect::wall || unsigned(p.effect)>=kFirstSurfaceFx)) {
                 update_packed_particle(p,preset,dt);slots[keep++]=p;continue;
             }
             const auto damp = [&](double value) {
@@ -284,12 +285,17 @@ bool read_preset(RaceParticlePreset& preset, const unsigned char* record,
              const char* name, std::string& error) {
     const auto atlas = std::find_if(kRaceParticleAtlases.begin(),kRaceParticleAtlases.end(),
         [&](const auto& value) { return value.hash == word(record+0x0c); });
-    if (atlas == kRaceParticleAtlases.end() || record[0x19] > 2 || record[0x1a] > 2 ||
-        (1U << record[0x19]) != atlas->columns || (1U << record[0x1a]) != atlas->rows) {
+    const bool exhaust=word(record+0x0c)==0xB3095EB7U && word(record+8)==bin_hash("XES_NOS_FlameA");
+    // XETT_GRASS has both a 4x2 contact grid and a 2x1 tire grid.
+    const bool wheel_grass=word(record+8)==bin_hash("XETT_GrassSP_Grass") &&
+        word(record+12)==kGrassWheelLayout.hash;
+    if (wheel_grass ? (record[0x19]!=1 || record[0x1a]!=0) : exhaust ? (record[0x19]!=1 || record[0x1a]!=1) :
+        (atlas == kRaceParticleAtlases.end() || record[0x19] > 2 || record[0x1a] > 2 ||
+        (1U << record[0x19]) != atlas->columns || (1U << record[0x1a]) != atlas->rows)) {
         error = std::string("invalid atlas for particle group ") + name;
         return false;
     }
-    preset.atlas = static_cast<RaceParticleAtlas>(atlas-kRaceParticleAtlases.begin());
+    if(!exhaust)preset.atlas = static_cast<RaceParticleAtlas>(atlas-kRaceParticleAtlases.begin());
     preset.random_start_cell=record[0x1c]!=0;
     preset.planar=record[0x18]!=0;
     //4041F0..40425E skips this key in the main and secondary view pass.
@@ -313,7 +319,9 @@ bool read_preset(RaceParticlePreset& preset, const unsigned char* record,
         bounded(preset.speed,0,100) && bounded(preset.speed_spread,0,1) &&
         bounded(preset.arc,0,360) && bounded(preset.tilt,0,360) &&
         bounded(preset.inherit,0,1) && bounded(preset.inherit_spread,0,1) &&
-        bounded(preset.gravity,-50,50) && bounded(preset.drag,0,10) && bounded(rate,0,240);
+        bounded(preset.gravity,-50,50) &&
+        // The authored loose gravel spray accelerates slightly (drag -0.05).
+        bounded(preset.drag,word(record+8)==bin_hash("XETT_DrtRdDR_GravelA")?-.05F:0.F,10) && bounded(rate,0,240);
     for (unsigned row=0; row<4; ++row) {
         valid = valid && bounded(preset.size[row],-1000,1000);
         for (float v : preset.rgba[row]) valid = valid && bounded(v,-10000,10000);
@@ -322,6 +330,126 @@ bool read_preset(RaceParticlePreset& preset, const unsigned char* record,
     return valid;
 }
 } // namespace
+
+bool RaceParticles::load_exhaust(const std::vector<unsigned char>& global,std::string& error) {
+    // PC 5697F1, 56C0F0: owner group -> emitter definition -> placement.
+    // The XES_NOS_FlameA atlas is dedicated, not in the packed road sheet.
+    const auto key=bin_hash("XES_NOS_FlameA");
+    const auto find=[&](unsigned tag,unsigned version,unsigned stride,unsigned offset) {
+        RaceChunkPayload chunk;
+        std::vector<RaceTableIssue> issues;
+        const unsigned char* found=nullptr;
+        if(!find_race_chunk(global.data(),global.size(),tag,chunk,issues))return found;
+        const auto header=(chunk.begin+15)&~std::uint64_t{15};
+        if(header+16>chunk.end)return found;
+        const auto* data=global.data()+header;
+        const auto count=word(data+12);
+        if(word(data+8)!=version || count>(chunk.end-header-16)/stride)return found;
+        for(unsigned i=0;i<count;++i) {
+            const auto* row=data+16+i*stride;
+            if(word(row+offset)!=key)continue;
+            if(found)return static_cast<const unsigned char*>(nullptr);
+            found=row;
+        }
+        return found;
+    };
+    const auto* row=find(0x35021,4,0x220,8);
+    const auto* placement=find(0x35020,5,0xc0,12);
+    if(!row || !placement || word(row+0x10)!=bin_hash("CARFX_NITRO") ||
+       word(row+0x0c)!=0xB3095EB7U || word(row+0x58)!=10 || !row[0x1e]) {
+        error="invalid or missing CARFX_NITRO exhaust emitter";return false;
+    }
+    auto& preset=presets_[unsigned(RaceParticleEffect::nitrous)];
+    if(!read_preset(preset,row,"CARFX_NITRO",error))return false;
+    exhaust_radius_=number(row+0x80);
+    auto& emitter=exhaust_emitter_;
+    emitter.offset=vector_at(row+0x60);emitter.extent=vector_at(row+0x70);
+    for(unsigned i=0;i<3;++i)emitter.basis[i]=vector_at(placement+0x30+i*16);
+    if(!(exhaust_radius_>0 && std::isfinite(exhaust_radius_)) ||
+       !finite_vector(emitter.offset) || !finite_vector(emitter.extent) ||
+       !std::all_of(emitter.basis.begin(),emitter.basis.end(),finite_vector)) {
+        error="invalid CARFX_NITRO placement";return false;
+    }
+    exhaust_.resize(kRaceWaterPool);
+    return true;
+}
+
+void RaceParticles::set_exhaust(unsigned owner,unsigned pipe,const VehicleVec3& marker,
+                                const VehicleVec3& axis) noexcept {
+    if(owner>=exhaust_markers_.size() || pipe>=exhaust_markers_[owner].size() || !finite_vector(marker))return;
+    auto& outlet=exhaust_markers_[owner][pipe];
+    outlet.marker=marker;outlet.oriented=false;
+    // MW side-pipe marker Z is the jet, X is horizontal. Construct this
+    // frame once so the whole emitter (including its birth box) turns
+    // with the pipe. Zero axes keep the original UG placement.
+    const auto xy=std::hypot(axis.x,axis.y),length=std::hypot(xy,axis.z);
+    if(xy>1e-6 && std::isfinite(length)) {
+        const VehicleVec3 x{-axis.y/xy,axis.x/xy,0};
+        const VehicleVec3 z{axis.x/length,axis.y/length,axis.z/length};
+        outlet.basis={{x,{-z.z*x.y,z.z*x.x,z.x*x.y-z.y*x.x},z}};
+        outlet.oriented=true;
+    }
+    exhaust_mask_[owner]|=1U<<pipe;
+}
+
+void RaceParticles::advance_exhaust(const RaceSession& world,const RaceSession* second) noexcept {
+    if(exhaust_.empty())return;
+    const auto frame=world.timing().step;
+    if(exhaust_started_ && frame==exhaust_frame_)return; // Both split views share one world.
+    if(!exhaust_started_ || frame<exhaust_frame_) {
+        exhaust_count_=0;exhaust_random_={};exhaust_resets_={};
+    }
+    exhaust_frame_=frame;exhaust_started_=true;
+    const auto& preset=presets_[unsigned(RaceParticleEffect::nitrous)];
+    const auto dt=world.world_frame_seconds();
+    const auto elapsed=particle_clock_delta(dt);
+    const unsigned owners=unsigned(std::min<std::size_t>(4,world.rival_count()+1));
+    const auto driver=[&](unsigned i)->const RaceSession& {return i?world.rival(i-1):world;};
+    std::size_t keep=0;
+    for(std::size_t i=0;i<exhaust_count_;++i) {
+        auto& p=exhaust_[i];
+        if(p.water_owner>=owners)continue;
+        const auto& actor=driver(p.water_owner);
+        if(exhaust_resets_[p.water_owner]!=actor.telemetry().resets)continue;
+        p.elapsed_seconds+=elapsed;
+        if(p.elapsed_seconds>=particle_life(p))continue;
+        update_packed_particle(p,preset,dt);
+        const auto& v=actor.car().velocity;
+        p.displacement=add(p.displacement,{v.x*dt,v.y*dt,v.z*dt});
+        exhaust_[keep++]=p;
+    }
+    exhaust_count_=keep;
+    const auto* other=second?&second->camera().eye:nullptr;
+    for(unsigned i=0;i<owners;++i) {
+        const auto& actor=driver(i);
+        exhaust_resets_[i]=actor.telemetry().resets;
+        const auto& car=actor.car();
+        const bool active=i==0 || &actor==second ? actor.nitrous_boosting() || actor.nitrous_purging()
+            : world.timing().stage==RaceStage::racing && actor.nitrous().active;
+        if(!active || !exhaust_mask_[i] || (i && !world.actor_visible(i)))continue;
+        const auto& com=actor.spec().handling.centre_of_mass;
+        const auto body=add(car.position,rotate(car.orientation,{-com[0],-com[1],-com[2]}));
+        auto& random=exhaust_random_[i];
+        if(!random)random=seed(frame,i,bin_hash("XES_NOS_FlameA"))|1U;
+        for(unsigned pipe=0;pipe<3;++pipe) {
+            if(!(exhaust_mask_[i]&(1U<<pipe)))continue;
+            const auto& outlet=exhaust_markers_[i][pipe];
+            const auto& marker=outlet.marker;
+            if(distance_to_views(add(body,rotate(car.orientation,marker)),world.camera().eye,other)>exhaust_radius_)continue;
+            auto emitter=exhaust_emitter_;
+            if(outlet.oriented)emitter.basis=outlet.basis;
+            // 428E4F -> 569A00 group 10 -> 402D30 negative unit budget.
+            const auto count=race_particle_burst_size(1.F,preset.interval);
+            for(unsigned j=0;j<count && live_count()<kRaceWaterPool;++j) {
+                auto& p=exhaust_[exhaust_count_++];
+                p=spawn_car_particle(emitter,RaceParticleEffect::nitrous,body,car.orientation,marker,car.velocity,random);
+                p.water_owner=static_cast<std::uint8_t>(i);
+                p.water_node=pipe;
+                next_particle_random(random); // 4038E2 samples rate even with zero spread.
+            }
+        }
+    }
+}
 
 bool RaceParticles::load_presets(const std::vector<unsigned char>& global, std::string& error) {
     RaceChunkPayload chunk;
@@ -345,6 +473,7 @@ bool RaceParticles::load_presets(const std::vector<unsigned char>& global, std::
     auto loaded = presets_;
     const auto rows = word(global.data()+header+12);
     const auto row_at = [&](unsigned row) { return global.data()+header+16+row*stride; };
+    VehicleVec3 wall_extent{};
     for (unsigned effect=0; effect<std::size(groups); ++effect) {
         const auto* name = groups[effect];
         const auto hash = bin_hash(name);
@@ -365,10 +494,19 @@ bool RaceParticles::load_presets(const std::vector<unsigned char>& global, std::
             return false;
         }
         if (!read_preset(loaded[effect+1],record,name,error)) return false;
+        if(effect+1==unsigned(RaceParticleEffect::wall)) {
+            wall_extent=vector_at(record+0x70);
+            if(!finite_vector(wall_extent)){error="invalid wall spawn box";return false;}
+        }
     }
     const auto car_sparks=bin_hash("XECI_Car_SprksA");
     const auto road_spray=bin_hash("XETT_ROAD_DR");
     const auto car_group=bin_hash("XECI_CAR");
+    const auto radius=[&](CarEmitter& e,const unsigned char* row) {
+        e.radius=number(row+0x80);
+        if(e.radius>0 && std::isfinite(e.radius))return true;
+        error="invalid car particle radius";return false;
+    };
     CarEmitter road;std::uint32_t road_key=0;
     for (unsigned i=0;i<rows;++i) {
         const auto* row=row_at(i);
@@ -382,6 +520,7 @@ bool RaceParticles::load_presets(const std::vector<unsigned char>& global, std::
             auto& preset=loaded[static_cast<unsigned>(RaceParticleEffect::road_spray)];
             if (!read_preset(preset,row,"XETT_ROAD_DR",error)) return false;
             if(road_key || word(row+0x58)!=0){error="invalid road marker0 preset";return false;}
+            if(!radius(road,row))return false;
             road_key=word(row+8);road.offset=vector_at(row+0x60);road.extent=vector_at(row+0x70);
         }
     }
@@ -418,6 +557,57 @@ bool RaceParticles::load_presets(const std::vector<unsigned char>& global, std::
        !std::all_of(road.basis.begin(),road.basis.end(),finite_vector)) {
         error="missing or invalid road placement vectors";return false;
     }
+    // The dispatch table uses named presets, never GLOBALB row numbers.
+    // Car emitters use the placement axes and replace the editor position.
+    struct Extra {const char* group;const char* name;unsigned marker;};
+    constexpr Extra extra[]{
+        {"XEBO_DIRT","XEBO_ROAD_DirtA01",2},{"XEBO_DIRT","XEBO_ROAD_SmokeA01",0},
+        {"CARFX_BREAK_HEADLIGHT_LEFT","XECD_Headlight_LEFT_Glass",20},
+        {"CARFX_BREAK_HEADLIGHT_RIGHT","XECD_Headlight_RIGHT_Glass",21},
+        {"CARFX_BREAK_BRAKELIGHT_LEFT","XECD_BrakeLight_LEFT_Glass",22},
+        {"CARFX_BREAK_BRAKELIGHT_RIGHT","XECD_BrakeLight_RIGHT_Glass",23},
+        {"CARFX_BREAK_WINDSHIELD","XECD_WindShieldA",12},
+        {"CARFX_BREAK_WINDOW_REAR","XECD_WindowRearA",13},
+        {"CARFX_BREAK_WINDOW_LEFT_FRONT","XECD_Window_LEFT_FRONT_Glass",14},
+        {"CARFX_BREAK_WINDOW_LEFT_REAR","XECD_Window_LEFT_REAR_Glass",15},
+        {"CARFX_BREAK_WINDOW_RIGHT_FRONT","XECD_Window_RIGHT_FRONT_Glass",16},
+        {"CARFX_BREAK_WINDOW_RIGHT_REAR","XECD_Window_RIGHT_REAR_Glass",17},
+        {"XECS_GRASS","XECS_Grass_GrassA",0},{"XECS_SOLID_WALL","XECS_SolidWall_GlowA",0},
+        {"XECS_WOOD_WALL","XECS_WoodWall_SpltrA",0},
+        {"XETT_RRCSSW_DR","XETT_CRSdr_SmkA_01",0},{"XETT_RRCSSW_DR","XETT_CRSdr_SmkA_02",0},
+        {"XETT_RRCSSW_SP","XETT_CRSsp_SmkA_01",0},
+        {"XETT_DIRTRD_DR","XETT_DrtRdDR_GravelA",2},{"XETT_DIRTRD_DR","XETT_DrtRdDR_Smoke",2},
+        {"XETT_DIRTRD_SP","XETT_DrtRdSp_Gravel",0},{"XETT_GRASS_SP","XETT_GrassSP_Grass",0}
+    };
+    static_assert(std::size(extra)==kSurfaceFxCount);
+    std::array<CarEmitter,kSurfaceFxCount> additions{};
+    for(unsigned i=0;i<additions.size();++i) {
+        const auto key=bin_hash(extra[i].name);
+        const unsigned char* record=nullptr;const unsigned char* placement=nullptr;
+        for(unsigned j=0;j<rows;++j)if(word(row_at(j)+8)==key) {
+            if(record){error="ambiguous surface preset";return false;}
+            record=row_at(j);
+        }
+        for(unsigned j=0;j<word(global.data()+ph+12);++j) {
+            const auto* entry=global.data()+ph+16+0xc0*j;
+            if(word(entry+12)!=key)continue;
+            if(placement){error="ambiguous surface placement";return false;}
+            placement=entry;
+        }
+        if(!record || !placement || word(record+16)!=bin_hash(extra[i].group) ||
+           word(record+0x58)!=extra[i].marker) {
+            error=std::string("invalid placement for ")+extra[i].name;return false;
+        }
+        if(!read_preset(loaded[kFirstSurfaceFx+i],record,extra[i].name,error))return false;
+        if(!radius(additions[i],record))return false;
+        auto& e=additions[i];e.marker=word(record+0x58);
+        e.offset=vector_at(record+0x60);e.extent=vector_at(record+0x70);
+        for(unsigned k=0;k<3;++k)e.basis[k]=vector_at(placement+0x30+16*k);
+        if(!finite_vector(e.offset)||!finite_vector(e.extent)||
+           !std::all_of(e.basis.begin(),e.basis.end(),finite_vector)) {
+            error="invalid particle placement vectors";return false;
+        }
+    }
     //428C4D dispatches the surface's bottom-out group.569A00 uses each
     //descriptor's marker, placement basis and spawn box, not the hull contact.
     constexpr const char* bottom_names[]{"XEBO_ROAD_FlashA","XEBO_ROAD_SmokeA","XEBO_ROAD_SprksA"};
@@ -432,6 +622,7 @@ bool RaceParticles::load_presets(const std::vector<unsigned char>& global, std::
             error="missing or invalid bottom-out preset";return false;
         }
         if(!read_preset(loaded[bottom_first+part],record,bottom_names[part],error))return false;
+        if(!radius(bottom[part],record))return false;
         auto& emitter=bottom[part];emitter.marker=word(record+0x58);
         emitter.offset=vector_at(record+0x60);emitter.extent=vector_at(record+0x70);
         const unsigned char* placement=nullptr;
@@ -465,6 +656,7 @@ bool RaceParticles::load_presets(const std::vector<unsigned char>& global, std::
             auto& preset = loaded[effect++];
             if (!read_preset(preset,row,group.name,error)) return false;
             auto& emitter=water[effect-kWaterFirst-1];
+            if(!radius(emitter,row))return false;
             emitter.marker=wheel-1;
             emitter.offset=vector_at(row+0x60);
             emitter.extent=vector_at(row+0x70);
@@ -523,6 +715,7 @@ bool RaceParticles::load_presets(const std::vector<unsigned char>& global, std::
     }
     water_.resize(kRaceWaterPool);
     vehicle_.resize(kRaceWaterPool);
+    wall_extent_=wall_extent;surface_emitters_=additions;
     water_emitters_=water;road_emitter_=road;bottom_emitters_=bottom;
     water_placement_order_=order;
     purge_offsets_ = offsets;
@@ -747,21 +940,40 @@ void RaceParticles::index_environment_children() noexcept {
 }
 
 void RaceParticles::advance_environment(std::uint64_t frame,const VehicleVec3& eye,const VehicleVec3* other_eye) noexcept {
+    advance_environment_phase(frame,eye,other_eye,true);
+    advance_environment_phase(frame,eye,other_eye,false);
+}
+
+void RaceParticles::advance_environment_phase(std::uint64_t frame,const VehicleVec3& eye,
+    const VehicleVec3* other_eye,bool flames) noexcept {
     if (emitters_.empty() || frame<=environment_frame_) return;
     const double dt=std::min(frame-environment_frame_,std::uint64_t{4})*kDriveFrameSeconds;
-    environment_frame_=frame;
+    if(!flames)environment_frame_=frame;
     const auto preset=[this](const RaceParticle& p) -> const RaceParticlePreset& { return preset_for(p); };
     const auto update=[&](auto& pool, std::size_t& count) {
         for (std::size_t i=0;i<count;++i) pool[i].elapsed_seconds+=particle_clock_delta(dt);
         update_particles(pool,count,preset,step_,dt);
     };
-    // Continuous placements are pushed at the head (PC 402CB0, Xbox
-    // 1233B). Each source spends its budget before the next placement.
-    // A full pool drops a birth; it does not postpone it to another frame.
+    // Admit only due flame births before wheel spray can consume all free
+    // slots. No reserved pool, extra births or eviction. Register sources
+    // in the usual reverse placement order (PC 402CB0, Xbox 1233B).
     const float visual_dt=float(dt);
     for(auto cursor=emitters_.rbegin();cursor!=emitters_.rend();++cursor) {
         auto& emitter=*cursor;
         const auto& params=environment_presets_[emitter.preset];
+        const auto list_source=[&] {
+            if(!emitter.listed) {
+                active_environment_sources_[active_environment_count_++]=unsigned(&emitter-emitters_.data());
+                emitter.listed=true;
+            }
+        };
+        if((params.particle.atlas==RaceParticleAtlas::fire)!=flames) {
+            if(!flames && emitter.pending_list) {
+                list_source();
+                emitter.pending_list=false;
+            }
+            continue;
+        }
         const auto in_range=[&](const VehicleVec3& at) {
             const double x=emitter.origin.x-at.x,y=emitter.origin.y-at.y,z=emitter.origin.z-at.z;
             return x*x+y*y+z*z<double(params.radius)*params.radius;
@@ -775,11 +987,9 @@ void RaceParticles::advance_environment(std::uint64_t frame,const VehicleVec3& e
             if(interval<budget)do {
                 budget=float(budget-interval);
                 const auto particle=spawn_environment(emitter,params);
-                if(vehicle_count_+environment_alpha_count_+environment_additive_count_+water_count_<kRaceWaterPool) {
-                    if(!emitter.listed) {
-                        active_environment_sources_[active_environment_count_++]=particle.environment_source;
-                        emitter.listed=true;
-                    }
+                if(live_count()<kRaceWaterPool) {
+                    if(flames)emitter.pending_list=!emitter.listed;
+                    else list_source();
                     if(params.additive)environment_additive_[environment_additive_count_++]=particle;
                     else environment_alpha_[environment_alpha_count_++]=particle;
                 }
@@ -800,6 +1010,7 @@ void RaceParticles::advance_environment(std::uint64_t frame,const VehicleVec3& e
         emitter.phase_time=duration?environment_phase(duration,spread,emitter.random)+emitter.phase_time:0;
         emitter.remaining=0;
     }
+    if(flames)return;
     // 403AB0 emits before it ages the particle list, leaving this frame's
     // released slots available for vehicle and track sources on the next.
     update(environment_alpha_,environment_alpha_count_);
@@ -808,9 +1019,11 @@ void RaceParticles::advance_environment(std::uint64_t frame,const VehicleVec3& e
 }
 
 void RaceParticles::reset() noexcept {
+    exhaust_started_=false;exhaust_count_=0;exhaust_random_={};exhaust_resets_={};
     vehicle_count_=vehicle_alpha_count_=vehicle_spark_count_=0;
+    have_view_=have_other_view_=false;fx_distance_=0;
     vehicle_frame_=0;vehicle_frame_valid_=false;vehicle_sample_seconds_=0;tyre_timers_={};
-    purge_frame_ = {};owner_resets_={};contact_steps_={};
+    purge_frame_ = {};owner_resets_={};contact_steps_={};previous_damage_={};
     smoke_count_ = spark_count_ = water_count_ = 0;
     step_ = 0;seconds_=last_solver_dt_=0;variable_time_=false;
     cached_water_node_={};water_frame_=0;water_sample_seconds_=0;
@@ -822,7 +1035,7 @@ void RaceParticles::reset() noexcept {
     environment_frame_=0;
     for (auto& emitter : emitters_) {
         const auto& preset=environment_presets_[emitter.preset];
-        emitter.listed=false;
+        emitter.listed=false;emitter.pending_list=false;
         emitter.random=emitter.seed;
         emitter.active=true;
         emitter.remaining=0;
@@ -832,7 +1045,7 @@ void RaceParticles::reset() noexcept {
 
 bool RaceParticles::emit_vehicle(const RaceParticle& particle) noexcept {
     //40272B: one global native ceiling, not independent16/8 rendering quotas.
-    if(vehicle_count_+water_count_+environment_alpha_count_+environment_additive_count_>=kRaceWaterPool ||
+    if(live_count()>=kRaceWaterPool ||
        vehicle_count_>=vehicle_.size())return false;
     const auto index=vehicle_count_++;
     vehicle_[index]=particle;
@@ -856,7 +1069,8 @@ void RaceParticles::reset_driver(unsigned actor) noexcept {
         for(std::size_t i=0;i<count;++i)if(pool[i].water_owner!=actor)pool[keep++]=pool[i];
         count=keep;
     };
-    remove_owner_particles(vehicle_,vehicle_count_);remove_owner_particles(water_,water_count_);index_vehicle();
+    remove_owner_particles(vehicle_,vehicle_count_);remove_owner_particles(water_,water_count_);
+    remove_owner_particles(exhaust_,exhaust_count_);index_vehicle();
     if(actor==0){tyre_timers_={};player_spray_={};}
     else if(actor<=rival_smoke_.size())rival_smoke_[actor-1]={};
     if(actor<purge_frame_.size()){purge_frame_[actor]=vehicle_frame_;contact_steps_[actor]=0;}
@@ -871,13 +1085,14 @@ void RaceParticles::finish_vehicle_frame(double dt) noexcept {
     index_vehicle();
 }
 void RaceParticles::advance_authored_driver(const VehicleTrackTelemetry& t,const VehicleSpec& spec,
-    double dt,float distance,unsigned surface,const TrackContactWorld* world,float bottom_distance,
+    double dt,float distance,unsigned surface,const TrackContactWorld* world,float human_distance,
     std::array<float,4>& timers,unsigned actor,const VehicleState* current) noexcept {
     if(t.reset!=VehicleTrackReset::none){timers={};return;}
     emit_wheel_smoke(t,spec,distance,timers,vehicle_frame_,true,actor,dt);
+    emit_wheel_debris(t,spec,human_distance,actor);
     auto& source=actor?rival_smoke_[actor-1].spray:player_spray_;
-    emit_driving_spray(t,spec,distance,surface,world,source,actor);
-    emit_bottom_out(t,spec,bottom_distance,surface,world,source,actor,current);
+    emit_driving_spray(t,spec,human_distance,surface,world,source,actor);
+    emit_bottom_out(t,spec,human_distance,surface,world,source,actor,current);
 }
 
 void RaceParticles::advance_purge(const RaceSession& session,unsigned actor) noexcept {
@@ -929,6 +1144,8 @@ void RaceParticles::advance(const RaceSession& session,const RaceSession* second
         const auto dt=session.world_frame_seconds();
         const auto& eye=session.camera().eye;
         const auto* other=second_driver?&second_driver->camera().eye:nullptr;
+        have_view_=true;fx_eye_=eye;have_other_view_=other!=nullptr;
+        if(other)fx_other_=*other;
         const auto did_reset=[](const RaceSession& driver) {
             const auto& samples=driver.physics_telemetry();
             return std::any_of(samples.begin(),samples.end(),[](const auto& t){return t.reset!=VehicleTrackReset::none;});
@@ -938,12 +1155,14 @@ void RaceParticles::advance(const RaceSession& session,const RaceSession* second
         // Native421012/403A60 runs before car terrain and402D30 births.
         // Expire old water first; newborns remain at their birth state for draw.
         advance_water(dt);
+        if(!vehicle_only)advance_environment_phase(session.world_visual_frame(),eye,other,true);
         const bool player_reset=did_reset(session) || t.resets!=owner_resets_[0];
         owner_resets_[0]=t.resets;
-        if(player_reset)reset_driver(0);
+        if(player_reset){reset_driver(0);previous_damage_[0]=session.window_damage_parts();}
         else {
             advance_track_events(session,distance_to_views(t.position,eye,other),&session.course().world,&eye,other,0);
             advance_purge(session);
+            emit_damage(session,0);
             if(t.step)advance_authored_driver(t,session.spec(),dt,distance_to_views(t.position,eye,other),0,
                 &session.course().world,session.terrain_effect_distance(session.car().position,second_driver),tyre_timers_,0,&session.car());
         }
@@ -954,16 +1173,21 @@ void RaceParticles::advance(const RaceSession& session,const RaceSession* second
                 const auto actor=unsigned(i+1);
                 const bool reset=did_reset(rival) || r.resets!=owner_resets_[actor];
                 owner_resets_[actor]=r.resets;
-                if(reset)reset_driver(actor);
-                else {
+                if(reset){reset_driver(actor);previous_damage_[actor]=rival.window_damage_parts();}
+                // Retired AI can retain valid solver telemetry. Let old particles
+                // decay normally. During blink even frames still show the car.
+                else if(const auto& timing=session.timing();
+                        timing.racers[actor].status!=RacerStatus::knocked_out ||
+                        !race_racer_hidden(timing.racers[actor],timing.now_ticks,1.F,0)) {
                     advance_track_events(rival,distance_to_views(r.position,eye,other),&session.course().world,&eye,other,actor);
                     if(&rival==second_driver)advance_purge(rival,actor);
+                    emit_damage(rival,actor);
                     if(r.step)advance_authored_driver(r,rival.spec(),dt,distance_to_views(r.position,eye,other),0,
                         &session.course().world,session.terrain_effect_distance(rival.car().position,second_driver),rival_smoke_[i].timers,actor,&rival.car());
                 }
             }
             emit_car_impact_sparks(session.pair_contacts(),eye,other);
-            advance_environment(session.world_visual_frame(),eye,other);
+            advance_environment_phase(session.world_visual_frame(),eye,other,false);
         }
         finish_vehicle_frame(dt);
         return;
@@ -1135,6 +1359,9 @@ void RaceParticles::advance(const VehicleTrackTelemetry& t,const VehicleSpec& sp
             reset_driver(0);owner_resets_[0]=t.resets;
             vehicle_sample_seconds_=0;return;
         }
+        have_view_=eye!=nullptr;have_other_view_=second_eye!=nullptr;fx_distance_=distance;
+        if(eye)fx_eye_=*eye;
+        if(second_eye)fx_other_=*second_eye;
         emit_track_sparks(t,distance,world,eye,second_eye,t.step,0);
         vehicle_sample_seconds_+=t.model.solver_dt;
         if(vehicle_sample_seconds_+1e-9>=kDriveFrameSeconds) {
@@ -1202,8 +1429,77 @@ void RaceParticles::advance_vehicle(const VehicleTrackTelemetry& t,
         emit_track_sparks(t,camera_distance,contact_world,camera_eye,second_eye,emission_step,0);
 }
 
+// 402D54 tests the transformed marker against each active camera before
+// allocating a node or sampling the spawn box. The actor gate is separate.
+bool RaceParticles::within_radius(const CarEmitter& emitter,const VehicleVec3& marker) const noexcept {
+    return (have_view_?distance_to_views(marker,fx_eye_,have_other_view_?&fx_other_:nullptr):fx_distance_)
+        <emitter.radius;
+}
+
+void RaceParticles::emit_surface(RaceParticleEffect fx,float strength,unsigned actor,
+    const VehicleVec3& body,const VehicleQuat& q,const VehicleVec3& anchor,
+    const VehicleVec3& carrier,unsigned salt) noexcept {
+    if(!(strength>0))return;
+    const auto index=unsigned(fx);
+    const auto& emitter=surface_emitters_[index-kFirstSurfaceFx];
+    if(!within_radius(emitter,add(body,rotate(q,anchor))))return;
+    const auto count=burst_size(strength,presets_[index]);
+    for(unsigned i=0;i<count;++i) {
+        auto random=seed(vehicle_frame_,index,actor+4*i+512*salt);
+        auto p=spawn_car_particle(emitter,fx,body,q,anchor,carrier,random);
+        p.kind=RaceParticleKind::smoke; // source-over pass for debris and dust
+        p.water_owner=static_cast<std::uint8_t>(actor);
+        p.born_step=step_;p.solver_dt=last_solver_dt_;
+        if(!emit_vehicle(p))break;
+    }
+}
+
+void RaceParticles::emit_damage(const RaceSession& driver,unsigned actor) noexcept {
+    // 58DB39..58DB99 compares two-bit states once per actor, not once per
+    // pane draw or camera. Clearing the mask only rearms the next break.
+    const auto parts=driver.window_damage_parts();
+    const auto old=previous_damage_[actor];previous_damage_[actor]=parts;
+    if(parts==old)return;
+    const auto& spec=driver.spec();const auto& car=driver.car();
+    const auto& com=spec.handling.centre_of_mass;
+    const auto body=add(car.position,rotate(car.orientation,{-com[0],-com[1],-com[2]}));
+    constexpr float strengths[]{0.F,.1F,.4F,1.F};
+    for(unsigned panel=4;panel<=13;++panel) {
+        const unsigned level=(parts>>(panel*2))&3u;
+        if(!level || level==((old>>(panel*2))&3u) || spec.damage_layout.sectors[panel]<0)continue;
+        const auto& a=spec.damage_layout.anchors[panel];
+        const auto fx=static_cast<RaceParticleEffect>(unsigned(RaceParticleEffect::head_left)+panel-4);
+        emit_surface(fx,strengths[level],actor,body,car.orientation,{a[0],a[1],a[2]},car.velocity);
+    }
+}
+
+void RaceParticles::emit_wheel_debris(const VehicleTrackTelemetry& t,const VehicleSpec& spec,
+    float distance,unsigned actor) noexcept {
+    // PC 4288DF: skip wheel markers 5/6. The first component of the
+    // published slip pair is signed. It is not the skid smoke magnitude.
+    if(distance>=40)return;
+    const auto& com=spec.handling.centre_of_mass;
+    const auto body=add(t.position,rotate(t.orientation,{-com[0],-com[1],-com[2]}));
+    for(unsigned i=2;i<4;++i) {
+        const auto& w=t.model.wheels[i];
+        if(!w.contact)continue;
+        const unsigned s=w.surface;
+        RaceParticleEffect fx;float low,high;
+        if(s==8||s==9){fx=RaceParticleEffect::dirt_wheel;low=1.5F;high=10.F;}
+        else if((s>=10&&s<=12)||s==16){fx=RaceParticleEffect::rough_wheel;low=2;high=100;}
+        else if(s==15){fx=RaceParticleEffect::grass_wheel;low=2;high=200;}
+        else continue;
+        const auto& slip=w.effect_slip_velocity;
+        if(!(slip[0]>low))continue;
+        const auto strength=std::min(1.F,(slip[0]-low)/(high-low));
+        const auto& a=spec.handling.wheels[i];
+        const auto carrier=add(t.velocity,rotate(t.orientation,{slip[0],slip[1],0}));
+        emit_surface(fx,strength,actor,body,t.orientation,{a.longitudinal,a.lateral,a.vertical},carrier,i);
+    }
+}
+
 void RaceParticles::emit_driving_spray(const VehicleTrackTelemetry& t,const VehicleSpec& spec,
-    float camera_distance,unsigned driving_surface,const TrackContactWorld* contact_world,
+    float human_distance,unsigned driving_surface,const TrackContactWorld* contact_world,
     SpraySource& source,unsigned actor) noexcept {
     const auto& q=t.orientation;
     const auto& com=spec.handling.centre_of_mass;
@@ -1213,7 +1509,7 @@ void RaceParticles::emit_driving_spray(const VehicleTrackTelemetry& t,const Vehi
     const float mph=t.model.owner_speeds.magnitude*2.237F;
     const auto grounded=std::count_if(t.model.wheels.begin(),t.model.wheels.end(),
         [](const auto& w) { return w.contact; });
-    if (camera_distance>=150 || mph<=3 || grounded<=2) {
+    if (human_distance>=150 || mph<=3 || grounded<=2) {
         driving_surface=0;
     } else if (driving_surface==0 && contact_world) {
         TrackContact ground;
@@ -1223,6 +1519,24 @@ void RaceParticles::emit_driving_spray(const VehicleTrackTelemetry& t,const Vehi
     const unsigned group_surface=road_spray_surface(driving_surface)?1:
         water_surface(driving_surface)?driving_surface:0;
     source.surface=group_surface;
+    // 6EF2D0 + surface*0x94, drive rows +40 and +4C. The grass
+    // drive name in PC 1.4 does not resolve. Tire spew is independent.
+    using Fx=RaceParticleEffect;
+    if(driving_surface==8 || driving_surface==9) {
+        const auto& a=spec.handling.wheels[2];const auto& b=spec.handling.wheels[3];
+        const VehicleVec3 rear{(a.longitudinal+b.longitudinal)*.5,(a.lateral+b.lateral)*.5,
+                               (a.vertical+b.vertical)*.5};
+        const auto strength=std::clamp((mph-35.F)/65.F,0.F,1.F);
+        for(auto fx:{Fx::dirt_gravel,Fx::dirt_dust})
+            emit_surface(fx,strength,actor,body_origin,q,rear,t.velocity);
+        return;
+    }
+    if((driving_surface>=10 && driving_surface<=12)||driving_surface==16) {
+        const auto strength=std::clamp((mph-15.F)/85.F,0.F,1.F);
+        for(auto fx:{Fx::rough_a,Fx::rough_b})
+            emit_surface(fx,strength,actor,body_origin,q,{},t.velocity);
+        return;
+    }
     const auto make_particle=[&](unsigned effect,VehicleVec3 origin,VehicleVec3 axis,std::uint32_t random) {
         RaceParticle particle;
         particle.water_owner=static_cast<std::uint8_t>(actor);
@@ -1235,6 +1549,7 @@ void RaceParticles::emit_driving_spray(const VehicleTrackTelemetry& t,const Vehi
         return particle;
     };
     if (group_surface==1) {
+        if(!within_radius(road_emitter_,body_origin))return;
         const auto effect=static_cast<unsigned>(RaceParticleEffect::road_spray);
         //428A79..428ABE, surface rows1/2/3/7:20..100mph, then569B5C burst.
         const float strength=std::clamp((mph-20.F)/(100.F-20.F),0.F,1.F);
@@ -1263,11 +1578,17 @@ void RaceParticles::emit_driving_spray(const VehicleTrackTelemetry& t,const Vehi
     for(unsigned slot=first;slot<end;++slot) {
         const unsigned i=water_placement_order_[slot];
         const auto effect=kWaterFirst+i;
-        const std::size_t live=vehicle_count_+water_count_+environment_alpha_count_+environment_additive_count_;
+        const std::size_t live=live_count();
         if(live>=water_.size())return;
         const auto count=std::min<std::size_t>(water_.size()-live,
             burst_size(strengths[slot>=split],presets_[effect]));
         if(!count)continue;
+        const auto& emitter=water_emitters_[i];
+        const auto& a=spec.handling.wheels[pairs[emitter.marker][0]];
+        const auto& b=spec.handling.wheels[pairs[emitter.marker][1]];
+        const VehicleVec3 midpoint{(a.longitudinal+b.longitudinal)*.5,(a.lateral+b.lateral)*.5,
+                                   (a.vertical+b.vertical)*.5};
+        if(!within_radius(emitter,add(body_origin,rotate(q,midpoint))))continue;
         const auto tail=water_.begin()+water_count_;
         auto& node=cached_water_node_[i];
         const auto cached=std::find_if(std::make_reverse_iterator(tail),water_.rend(),
@@ -1276,11 +1597,6 @@ void RaceParticles::emit_driving_spray(const VehicleTrackTelemetry& t,const Vehi
         const auto insert=reuse?cached.base():tail;
         if(!reuse)++node;
         std::move_backward(insert,tail,tail+count);
-        const auto& emitter=water_emitters_[i];
-        const auto& a=spec.handling.wheels[pairs[emitter.marker][0]];
-        const auto& b=spec.handling.wheels[pairs[emitter.marker][1]];
-        const VehicleVec3 midpoint{(a.longitudinal+b.longitudinal)*.5,(a.lateral+b.lateral)*.5,
-                                   (a.vertical+b.vertical)*.5};
         for(unsigned j=0;j<count;++j) {
             auto random=seed(step_,effect,actor+4*j);
             insert[j]=spawn_bottom_particle(3+i,body_origin,q,midpoint,t.velocity,random);
@@ -1312,18 +1628,25 @@ void RaceParticles::emit_bottom_out(const VehicleTrackTelemetry& t,const Vehicle
     if(strength<=0)return;
     //Original6EF2D0+94*surface+70. Dirt8/9/15 names a different group
     //without sparks; water and wall surfaces do not name XEBO_ROAD.
-    if(!((surface>=1 && surface<=7)||(surface>=10 && surface<=12)||surface==16))return;
+    const bool loose=surface==8 || surface==9 || surface==15;
+    if(!loose && !((surface>=1 && surface<=7)||(surface>=10 && surface<=12)||surface==16))return;
     const auto& com=spec.handling.centre_of_mass;
     const auto body=add(position,rotate(orientation,{-com[0],-com[1],-com[2]}));
     constexpr unsigned pairs[][2]={{0,1},{2,3},{0,3},{1,2}};
     constexpr auto first=static_cast<unsigned>(RaceParticleEffect::bottom_flash);
-    for(unsigned part=0;part<bottom_emitters_.size();++part) {
-        const auto& emitter=bottom_emitters_[part];VehicleVec3 anchor{};
+    for(unsigned part=0;part<(loose?2:bottom_emitters_.size());++part) {
+        const auto& emitter=loose?surface_emitters_[part]:bottom_emitters_[part];VehicleVec3 anchor{};
         if(emitter.marker) {
             const auto& a=spec.handling.wheels[pairs[emitter.marker-1][0]];
             const auto& b=spec.handling.wheels[pairs[emitter.marker-1][1]];
             anchor={(a.longitudinal+b.longitudinal)*.5,(a.lateral+b.lateral)*.5,(a.vertical+b.vertical)*.5};
         }
+        if(loose) {
+            emit_surface(static_cast<RaceParticleEffect>(kFirstSurfaceFx+part),strength,actor,
+                         body,orientation,anchor,velocity);
+            continue;
+        }
+        if(!within_radius(emitter,add(body,rotate(orientation,anchor))))continue;
         const auto& preset=presets_[first+part];
         for(unsigned lane=0;lane<burst_size(strength,preset);++lane) {
             auto p=spawn_bottom_particle(part,body,orientation,anchor,velocity,
@@ -1341,8 +1664,15 @@ RaceParticle RaceParticles::spawn_bottom_particle(unsigned part,const VehicleVec
     // Bottom-out and driving water dispatch the same original402D30 birth.
     const auto effect=static_cast<RaceParticleEffect>(part<3?
         unsigned(RaceParticleEffect::bottom_flash)+part:kWaterFirst+part-3);
-    const auto& preset=presets_[unsigned(effect)];
     const auto& emitter=part<3?bottom_emitters_[part]:water_emitters_[part-3];
+    return spawn_car_particle(emitter,effect,body,orientation,anchor,carrier,random);
+}
+
+RaceParticle RaceParticles::spawn_car_particle(const CarEmitter& emitter,RaceParticleEffect effect,
+    const VehicleVec3& body,const VehicleQuat& orientation,const VehicleVec3& anchor,
+    const VehicleVec3& carrier,std::uint32_t& random) const noexcept {
+    const auto& preset=presets_[unsigned(effect)];
+    const bool nitrous=effect==RaceParticleEffect::nitrous;
     std::array<VehicleVec3,3> basis;
     for(unsigned k=0;k<3;++k)basis[k]=rotate(orientation,emitter.basis[k]);
     //4030E0 selects the direction BEFORE the box, cell, life and speed draws.
@@ -1366,12 +1696,14 @@ RaceParticle RaceParticles::spawn_bottom_particle(unsigned part,const VehicleVec
         const double horizontal=cs(y)*up.x+sn(y)*rz;
         direction={cs(z)*horizontal-sn(z)*rx,sn(z)*horizontal+cs(z)*rx,-sn(y)*up.x+cs(y)*rz};
     }
-    RaceParticle p;p.kind=part==1 || part>=3?RaceParticleKind::smoke:RaceParticleKind::spark;
+    RaceParticle p;
+    p.kind=effect==RaceParticleEffect::bottom_smoke || is_driving_water_effect(effect)
+        ? RaceParticleKind::smoke : RaceParticleKind::spark;
     p.effect=effect;p.atlas=preset.atlas;p.frame_period=preset.frame_period;p.elapsed_seconds=0;
     p.origin=sample_spawn_box(add(body,rotate(orientation,anchor)),emitter.offset,emitter.extent,basis,random);
-    const auto& atlas=kRaceParticleAtlases[unsigned(p.atlas)];
+    const auto& atlas=particle_layout(p.atlas,effect);
     const auto cell=next_particle_random(random);
-    p.initial_cell=preset.random_start_cell?unsigned(cell*atlas.columns*atlas.rows):0;
+    p.initial_cell=preset.random_start_cell?unsigned(cell*(nitrous?4:atlas.columns*atlas.rows)):0;
     const auto sample=[&](float base,float spread) {
         const float range=base*spread,unit=float(next_particle_random(random));
         return float((base-range)+unit*range);
@@ -1382,7 +1714,9 @@ RaceParticle RaceParticles::spawn_bottom_particle(unsigned part,const VehicleVec
     const float inherit_range=preset.inherit*preset.inherit_spread;
     if(preset.inherit-inherit_range!=0) {
         const float inherit=sample(preset.inherit,preset.inherit_spread);
-        if(inherit>0) {
+        // XES_NOS_FlameA has flag +1E. Its carrier moves the particle
+        // during integration (403DC7), outside packed speed and drag.
+        if(inherit>0 && !nitrous) {
             const float vx=float(direction.x)*speed+float(carrier.x)*inherit;
             const float vy=float(direction.y)*speed+float(carrier.y)*inherit;
             const float vz=float(direction.z)*speed+float(carrier.z)*inherit;
@@ -1429,51 +1763,70 @@ void RaceParticles::emit_track_sparks(const VehicleTrackTelemetry& t,float camer
     std::uint64_t emission_step,unsigned actor,const VehicleContactObservation* event,unsigned event_index) noexcept {
     const double speed=std::hypot(t.velocity.x,t.velocity.y);
     if(!t.audio_contact_count || (!authored_ && speed<=1.0))return;
-    const auto strength=[&](const VehicleContactObservation& c) {
-        if(!finite_vector(c.point))return 0.0;
-        const double impulse=std::hypot(c.impulse.x,c.impulse.y,c.impulse.z);
-        if(!authored_)return t.impulses?impulse:0.0;
-        const bool wall=contact_world && c.polygon<contact_world->collision.polygons.size() &&
-            contact_world->collision.polygons[c.polygon].unknown0[2]==20;
-        if(!wall || (camera_eye?distance_to_views(c.point,*camera_eye,second_eye):camera_distance)>=50)return 0.0;
-        return std::max(std::clamp((c.slide_mps-15.0)/35.0,0.0,1.0),std::clamp((impulse-10.0)/5.0,0.0,1.0));
-    };
-    const auto emit_event=[&](const VehicleContactObservation& hit,double value,unsigned ordinal) {
-        constexpr auto effect=RaceParticleEffect::wall;
-        const auto& wall=presets_[static_cast<unsigned>(effect)];
-        const auto count=authored_?burst_size(value,wall):2;
-        for(unsigned lane=0;lane<count;++lane) {
-            RaceParticle p;p.kind=RaceParticleKind::spark;p.water_owner=static_cast<std::uint8_t>(actor);
-            p.born_step=step_;p.solver_dt=last_solver_dt_;p.elapsed_seconds=authored_?0:(variable_time_?0:-1);
-            p.origin=hit.point;
-            p.velocity={t.velocity.x*.10+jitter(step_,lane,4)*2.0,
-                        t.velocity.y*.10+jitter(step_,lane,5)*2.0,.8+jitter(step_,lane,6)*.6};
-            p.size=.055;p.atlas=RaceParticleAtlas::sparks;
-            p.initial_cell=seed(emission_step,lane,7+actor*kRaceSparkLimit)%8;
-            if(authored_) {
-                const double impulse=std::hypot(hit.impulse.x,hit.impulse.y,hit.impulse.z);
-                const double impact=std::clamp((impulse-10.0)/5.0,0.0,1.0);
-                const double scrape=std::clamp((hit.slide_mps-15.0)/35.0,0.0,1.0);
-                spawn_particle(p,wall,effect,impact>=scrape?VehicleVec3{}:t.velocity,
-                    hit.normal,seed(emission_step,lane,7+actor*kRaceSparkLimit+32*ordinal));
-            }
-            if(authored_)emit_vehicle(p);else emit(sparks_,spark_count_,p);
-        }
-    };
     if(authored_) {
-        //465830/569A00 triggers once per actual collision, not the strongest
-        // report of the whole display frame. Each keeps its original point.
+        // 465830 / 598260. Each distinct collision carries one selected
+        // material, a world-space point and an identity emitter basis.
+        if(!contact_world)return;
+        using Fx=RaceParticleEffect;
         for(std::size_t i=0;i<(event?1:std::min(t.audio_contact_count,t.audio_contacts.size()));++i) {
-            const auto& hit=event?*event:t.audio_contacts[i];const auto value=strength(hit);
-            if(std::isfinite(value)&&value>0)emit_event(hit,value,event?event_index:unsigned(i));
+            const auto& hit=event?*event:t.audio_contacts[i];
+            if(!finite_vector(hit.point)||hit.polygon>=contact_world->collision.polygons.size())continue;
+            const unsigned mat=contact_world->collision.polygons[hit.polygon].unknown0[2];
+            if(mat!=20 && mat!=17 && mat!=15)continue;
+            if((camera_eye?distance_to_views(hit.point,*camera_eye,second_eye):camera_distance)>=50)continue;
+            const double impulse=std::hypot(hit.impulse.x,hit.impulse.y,hit.impulse.z);
+            if(!std::isfinite(impulse)||!std::isfinite(hit.slide_mps))continue;
+            const double low=mat==15?15.:mat==17?4.:10.;
+            const double high=mat==15?100.:15.;
+            const auto impact=std::clamp((impulse-low)/(high-low),0.,1.);
+            const auto scrape=std::clamp((hit.slide_mps-15.)/35.,0.,1.);
+            const unsigned ordinal=event?event_index:unsigned(i);
+            const auto contact=[&](Fx effect,double value,bool sliding) {
+                const auto velocity=sliding?t.velocity:VehicleVec3{};
+                CarEmitter source{};
+                source.basis={{{1,0,0},{0,1,0},{0,0,1}}};
+                if(effect!=Fx::wall) {
+                    const auto& box=surface_emitters_[unsigned(effect)-kFirstSurfaceFx];
+                    source.offset=box.offset;source.extent=box.extent;
+                } else source.extent=wall_extent_;
+                const unsigned count=burst_size(value,presets_[unsigned(effect)]);
+                for(unsigned lane=0;lane<count;++lane) {
+                    auto random=seed(emission_step,unsigned(effect)+lane*64,actor+4*ordinal+1024*unsigned(sliding));
+                    auto p=spawn_car_particle(source,effect,hit.point,{}, {},velocity,random);
+                    p.kind=mat==20?RaceParticleKind::spark:RaceParticleKind::smoke;
+                    p.water_owner=static_cast<std::uint8_t>(actor);
+                    p.born_step=step_;p.solver_dt=last_solver_dt_;
+                    if(!emit_vehicle(p))return;
+                }
+            };
+            // 465A05 emits sliding debris with velocity, 465AA7 independently
+            // emits impact debris at the same point without a carrier.
+            const auto dispatch=[&](double value,bool sliding) {
+                if(mat==20){contact(Fx::wall_glow,value,sliding);contact(Fx::wall,value,sliding);}
+                else contact(mat==17?Fx::wood_contact:Fx::grass_contact,value,sliding);
+            };
+            if(scrape>0)dispatch(scrape,true);
+            if(impact>0)dispatch(impact,false);
         }
-    } else {
-        const VehicleContactObservation* hit=nullptr;double strongest=0;
-        for(std::size_t i=0;i<std::min(t.audio_contact_count,t.audio_contacts.size());++i) {
-            const auto value=strength(t.audio_contacts[i]);
-            if(std::isfinite(value)&&value>strongest){hit=&t.audio_contacts[i];strongest=value;}
-        }
-        if(hit)emit_event(*hit,strongest,0);
+        return;
+    }
+    if(!t.impulses)return;
+    const VehicleContactObservation* hit=nullptr;double strongest=0;
+    for(std::size_t i=0;i<std::min(t.audio_contact_count,t.audio_contacts.size());++i) {
+        const auto& c=t.audio_contacts[i];
+        const auto value=std::hypot(c.impulse.x,c.impulse.y,c.impulse.z);
+        if(finite_vector(c.point)&&std::isfinite(value)&&value>strongest){hit=&c;strongest=value;}
+    }
+    if(!hit)return;
+    for(unsigned lane=0;lane<2;++lane) {
+        RaceParticle p;p.kind=RaceParticleKind::spark;p.water_owner=static_cast<std::uint8_t>(actor);
+        p.born_step=step_;p.solver_dt=last_solver_dt_;p.elapsed_seconds=variable_time_?0:-1;
+        p.origin=hit->point;
+        p.velocity={t.velocity.x*.10+jitter(step_,lane,4)*2.0,
+                    t.velocity.y*.10+jitter(step_,lane,5)*2.0,.8+jitter(step_,lane,6)*.6};
+        p.size=.055;p.atlas=RaceParticleAtlas::sparks;
+        p.initial_cell=seed(emission_step,lane,7+actor*kRaceSparkLimit)%8;
+        emit(sparks_,spark_count_,p);
     }
 }
 
@@ -1588,7 +1941,7 @@ bool decode_race_particle_textures(const std::vector<unsigned char>& bytes,
 }
 
 unsigned race_particle_atlas_cell(const RaceParticle& particle, std::uint64_t step) noexcept {
-    const auto& atlas = kRaceParticleAtlases[static_cast<unsigned>(particle.atlas)];
+    const auto& atlas = particle_layout(particle.atlas,particle.effect);
     const auto period = particle.life_ticks ? particle.frame_period :
         particle.kind == RaceParticleKind::spark ? kParticleTicksPerSecond/22 : 0;
     unsigned frames = 0;
@@ -1677,7 +2030,7 @@ bool draw_race_particles(std::vector<unsigned char>& rgba,
                                   static_cast<int>(std::ceil(cy+half)));
         const bool smoke = particle.kind == RaceParticleKind::smoke;
         const auto atlas_index = static_cast<unsigned>(particle.atlas);
-        const auto& layout = kRaceParticleAtlases[atlas_index];
+        const auto& layout = particle_layout(particle.atlas,particle.effect);
         const RenderTexture* atlas = textures ? &(*textures)[atlas_index] : nullptr;
         const unsigned cell = race_particle_atlas_cell(particle,particles.step())-layout.first_cell;
         const int width = atlas ? int(atlas->width / layout.columns) : 16;

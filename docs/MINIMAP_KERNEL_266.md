@@ -85,7 +85,7 @@ Set-Location build/day20261003-b3-s2-minimap-projector266
 $env:PATH = 'C:/Strawberry/c/bin;' + $env:PATH
 $env:PYTHONPATH = Join-Path (Get-Location).ProviderPath 'build/266-b3-s2-deps'
 $source = git rev-parse HEAD
-$retail = 'E:/Games/nfs/Need For Speed - Underground/Need For Speed Underground'
+$retail = 'X:/Games/nfs/Need For Speed - Underground/Need For Speed Underground'
 python -B tools/minimap266_trace.py --root $retail --reference $reference --out build/266-kernel-native-fresh --source $source
 python -B tools/minimap266_test.py --report build/266-kernel-native-fresh
 python -B tools/minimap266_diff.py --root $retail --report build/266-kernel-native-fresh --driver build/nfsu_minimap_tests.exe --out build/266-kernel-diff-fresh

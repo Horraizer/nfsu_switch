@@ -20,9 +20,9 @@ std::uint16_t angle(double value) {
 }
 double curve(const float* values,float speed) {
     const double coordinate=double(speed)*double(.12201818078756332F);
+    if(coordinate<=0)return values[0];
+    if(coordinate>=3)return values[3];
     const int index=int(coordinate);
-    if(index<0)return values[0];
-    if(index>=3)return values[3];
     const float stored=float(coordinate);
     const double fraction=double(stored)-std::floor(double(stored));
     return (1-fraction)*double(values[index])+fraction*double(values[index+1]);
@@ -32,7 +32,9 @@ bool traffic_motion_step(const TrafficMotionInput& in,TrafficMotion& state) noex
     for(float v:{state.x,state.y,state.heading,state.speed,in.front_axle,in.rear_axle,in.throttle,in.brake,in.dt})
         if(!std::isfinite(v))return false;
     if(in.dt<0||in.throttle<0||in.throttle>1||in.brake<0||in.brake>1||
-       state.speed<0||state.speed>24.58650016784668F||in.front_axle<=in.rear_axle)return false;
+       state.speed<0||in.front_axle<=in.rear_axle)return false;
+    // 5753C0 can inherit a rigid body's speed above the ordinary limit.
+    // 5754DE integrates that distance before 5756E1 caps the next speed.
     const double scaled=double(state.heading)*double(10430.3779296875F);
     if(scaled < -2147483648.0 || scaled+double(16383.9990234375F) > 2147483647.0)return false;
     auto next=state;

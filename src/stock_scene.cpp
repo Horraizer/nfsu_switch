@@ -422,7 +422,7 @@ bool build_stock_scene(
             const auto& part=mesh.markers[m];
             auto name=std::find(names.begin(),names.end(),part.name_hash);
             if(name!=names.end())
-                result.damage_markers[name-names.begin()]={part.translation(0),part.translation(1)};
+                result.damage_markers[name-names.begin()]={part.translation(0),part.translation(1),part.translation(2)};
             if(!entry.enabled)continue;
             StockMarker marker;
             marker.slot = static_cast<int>(index);

@@ -112,8 +112,8 @@ capstone==5.0.7 unicorn==2.1.4`, then set `PYTHONPATH` with `Join-Path
 (Get-Location).ProviderPath 'build/contact257-deps'` in PowerShell.
 
 ```powershell
-python -B tools/contact257_trace.py --reference-tools build/contact257-reference --root 'E:/Games/nfs/Need For Speed - Underground/Need For Speed Underground' --out build/contact257-r1
-python -B tools/contact257_trace.py --reference-tools build/contact257-reference --root 'E:/Games/nfs/Need For Speed - Underground/Need For Speed Underground' --out build/contact257-r2
+python -B tools/contact257_trace.py --reference-tools build/contact257-reference --root 'X:/Games/nfs/Need For Speed - Underground/Need For Speed Underground' --out build/contact257-r1
+python -B tools/contact257_trace.py --reference-tools build/contact257-reference --root 'X:/Games/nfs/Need For Speed - Underground/Need For Speed Underground' --out build/contact257-r2
 python -B tools/contact257_pins.py --report build/contact257-r1/report.json --output build/contact257-pins-r1.inc
 python -B tools/contact257_pins.py --report build/contact257-r2/report.json --output build/contact257-pins-r2.inc
 ```

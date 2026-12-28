@@ -1,9 +1,40 @@
 #include "nfsu/ai_traffic_action.h"
+#include "nfsu/race_random.h"
 #include <cstring>
 #include <cmath>
 #include <algorithm>
 
 namespace nfsu {
+int ai_traffic_grid_lane(const Route& route,bool forward,std::uint32_t& random,
+                         const AiTrafficPlayers& players,bool retry_opposite) noexcept {
+    const auto choose=[&](unsigned first) {
+        // Drag draws the player even before their first lane update. A missing
+        // or unavailable lane falls through to the normal ten attempts.
+        const unsigned count=std::min(players.count,unsigned(players.categories.size()));
+        if(count&&float(race_random_index(random,0x7fffffffU))*0x1p-31F<.5F) {
+            const int category=players.categories[race_random_index(random,count*100000U)/100000U];
+            if(category>=11&&category<23) {
+                const unsigned lane=first+unsigned(category-11)%6;
+                if(route.lane_enabled[lane])return int(lane);
+            }
+        }
+        for(unsigned attempt=0;attempt<10;++attempt) {
+            const unsigned lane=first+race_random_index(random,600000U)/100000U;
+            if(route.lane_enabled[lane])return int(lane);
+        }
+        for(unsigned lane=first;lane<first+6;++lane)
+            if(route.lane_enabled[lane])return int(lane);
+        return -1;
+    };
+    const int lane=choose(forward?0:6);
+    return lane<0&&retry_opposite?choose(forward?6:0):lane;
+}
+
+bool ai_traffic_authored_exit(const std::array<std::int16_t,2>& endpoints,
+                              int count,int point,bool backward) noexcept {
+    if(backward)return point<std::max(1,int(endpoints[0]));
+    return point>(endpoints[1]==-1?count-2:int(endpoints[1]));
+}
 bool ai_traffic_spawn_point_allowed(const std::array<std::uint8_t,4>& flags,bool forward) noexcept {
     return (flags[3] & (forward ? 2U : 4U)) != 0;
 }
@@ -290,6 +321,10 @@ bool traffic_avoidance_lane(const AiTrafficAvoidanceInput& in,const AiTrafficAvo
         (obstacle.time<=state.time||obstacle.id==state.target));
     return true;
 }
+}
+bool ai_traffic_ignore_racer(bool authored,const AiDriverPoint& v) noexcept {
+    // 44D5F0 reads the target body's XYZ velocity, independent of its speed channel.
+    return authored&&std::sqrt(v[0]*v[0]+v[1]*v[1]+v[2]*v[2])>20.F;
 }
 bool ai_traffic_avoidance_offer(const AiTrafficAvoidanceInput& in,const AiTrafficAvoidanceOps& ops,
     void* opaque,AiTrafficAvoidanceState& state,bool& found) noexcept {

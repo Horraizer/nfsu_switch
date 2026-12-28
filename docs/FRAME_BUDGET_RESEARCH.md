@@ -65,7 +65,7 @@ after every invocation. It checks byte equality even after a failed run
 launched; all retail accesses were read-only parsing/profiling.
 
 ```powershell
-$retail = 'E:/Games/nfs/Need For Speed - Underground/Need For Speed Underground'
+$retail = 'X:/Games/nfs/Need For Speed - Underground/Need For Speed Underground'
 cmake -S . -B build -G Ninja
 cmake --build build
 ctest --test-dir build --output-on-failure
@@ -80,7 +80,7 @@ The third run was also the smoke test from the actual shared workspace's
 non-ASCII current directory. It wrote only to this worker's ASCII worktree:
 
 ```powershell
-python C:/Users/horra/AppData/Local/Temp/nfsu-212-codex-s7-r2/tools/frame_budget_evidence.py 'E:/Games/nfs/Need For Speed - Underground/Need For Speed Underground' C:/Users/horra/AppData/Local/Temp/nfsu-212-codex-s7-r2/out/profile-r2-3 run -- C:/Users/horra/AppData/Local/Temp/nfsu-212-codex-s7-r2/build-release/nfsu_frame_budget_probe.exe 'E:/Games/nfs/Need For Speed - Underground/Need For Speed Underground' C:/Users/horra/AppData/Local/Temp/nfsu-212-codex-s7-r2/tests/recordings/event1.txt
+python C:/Users/Developer/AppData/Local/Temp/nfsu-212-codex-s7-r2/tools/frame_budget_evidence.py 'X:/Games/nfs/Need For Speed - Underground/Need For Speed Underground' C:/Users/Developer/AppData/Local/Temp/nfsu-212-codex-s7-r2/out/profile-r2-3 run -- C:/Users/Developer/AppData/Local/Temp/nfsu-212-codex-s7-r2/build-release/nfsu_frame_budget_probe.exe 'X:/Games/nfs/Need For Speed - Underground/Need For Speed Underground' C:/Users/Developer/AppData/Local/Temp/nfsu-212-codex-s7-r2/tests/recordings/event1.txt
 ```
 
 R's consolidated command (earlier exploratory ranges are not needed to
@@ -660,8 +660,8 @@ until measured; this document alone cannot close #55.
   M's historical sink was 4049386; M2 adds the checked-cull/full-list counts
   to the observation sink without changing selection or replay.
 - Raw output, invocation JSON and manifests are retained outside Git:
-  `C:/Users/horra/AppData/Local/Temp/nfsu-212-codex-s7-evidence.zip` for R/M,
-  `C:/Users/horra/AppData/Local/Temp/nfsu-212-codex-s7-r2-evidence.zip` for M2.
+  `C:/Users/Developer/AppData/Local/Temp/nfsu-212-codex-s7-evidence.zip` for R/M,
+  `C:/Users/Developer/AppData/Local/Temp/nfsu-212-codex-s7-r2-evidence.zip` for M2.
   M used probe `32973d9` and output directories `profile-final-{1,2,3}`;
   reproduce historical M with that probe version and the corrected explicit
   executable path above. M2 is the source of the revised savings.

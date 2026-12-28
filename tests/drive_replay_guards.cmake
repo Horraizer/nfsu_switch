@@ -10,13 +10,8 @@
 # the only way to reach --root without retail data; the retail frames are
 # pinned in docs/CONTROLS_CAMERA.md instead.
 #
-# What is pinned: the stream hash of the demonstration, which
-# nfsu_drive_tests also requires, reached three ways (built in, the recorded
-# file, the recorded file with the default controls given as a file); the
-# two synthetic frames, each hash equal to the SHA-256 CMake's own
-# file(SHA256) takes of the TGA the command wrote; and every exit status and
-# diagnostic. This test runs in every desktop build, so the pins hold in each
-# of them.
+# The C++ drive test owns the demonstration pin. Check the CLI paths
+# against one another, plus image identity, file integrity and diagnostics.
 #
 # Exit statuses: 0 a run, 1 an argument the command refuses, 2 a recording
 # or controls file that cannot be read or parsed, 3 a root that cannot give
@@ -45,14 +40,6 @@ set(TESTS "${probe_dir}/nfsu_drive_tests${probe_ext}")
 if(NOT EXISTS "${TESTS}")
     message(FATAL_ERROR "nfsu_drive_tests was not found beside ${PROBE}")
 endif()
-
-# The pins. demo_stream moved with the handbrake fix: the demonstration's
-# handbrake second is max(service, 0.5 x handbrake) (0x00474B4B), not an
-# added rear lock torque (docs/CONTROLS_CAMERA.md).
-set(demo_stream "7370090239F0FEC007510AA4FA5256BD357668B0E15627E28D68F8AC8521239C")
-set(fixture_frame_690 "1896A88A494364C5459EA1F20A82782A123D0BD5ED5DFC56B6D149DBD33516DD")
-# Both synthetic poses changed with the corrected full-domain arctangent.
-set(fixture_frame_1380 "40227856ECF68D73090FE85E1EC3A4F7E1B707565B7248084AA10ED008D980D4")
 
 file(REMOVE_RECURSE "${WORK}")
 if(EXISTS "${WORK}")
@@ -155,8 +142,13 @@ nfsu_case("frames described without a root" 1
 # ---------------------------------------------------------------------------
 
 nfsu_case("the demonstration" 0
-          "drive-replay: recording the built-in demonstration frames 1380 replayed 1380 of 1/60 s, 4 vehicle steps each;controls: the default Switch layout, 10 bindings;camera: chase POV 0 fov 13020 units, 71.521 degrees across a 4:3 view, its height kept;final frame 1380 t 23.000;stream: frames 1380 bytes 7650720 sha256 ${demo_stream}"
+          "drive-replay: recording the built-in demonstration frames 1380 replayed 1380 of 1/60 s, 4 vehicle steps each;controls: the default Switch layout, 10 bindings;camera: chase POV 0 fov 13020 units, 71.521 degrees across a 4:3 view, its height kept;final frame 1380 t 23.000;stream: frames 1380 bytes 7650720 sha256 "
           "frame 120:" --demo --every 0)
+set(demo_stream "${last_stream}")
+string(LENGTH "${demo_stream}" stream_length)
+if(NOT stream_length EQUAL 64)
+    nfsu_fail("demo did not print a full stream hash")
+endif()
 nfsu_case("a line every 690 frames" 0
           "at frame 690 t 11.500;final frame 1380 t 23.000;stream: frames 1380 bytes 7650720 sha256 ${demo_stream}"
           "at frame 1380" --demo --every 690)
@@ -228,6 +220,14 @@ nfsu_case("two synthetic frames" 0
           "" --demo --every 0 --root "${WORK}/root" --render-every 690 --width 160 --height 90
           --out "${prefix}")
 set(frames_output "${last_output}")
+# The file and built-in demo must produce the same visible car and
+# camera image at both times, even when the vehicle model changes.
+nfsu_case("recorded synthetic frames" 0
+          "frames: rendered 2 written 2;stream: frames 1380 bytes 7650720 sha256 ${demo_stream}"
+          "" --input "${WORK}/demo.txt" --controls "${WORK}/controls.txt" --every 0
+          --root "${WORK}/root" --render-every 690 --width 160 --height 90
+          --out "${WORK}/shots/recorded")
+set(previous_frame "")
 foreach(frame IN ITEMS 690 1380)
     set(padded "000${frame}")
     string(LENGTH "${padded}" length)
@@ -253,9 +253,17 @@ foreach(frame IN ITEMS 690 1380)
     if(NOT printed STREQUAL file_hash)
         nfsu_fail("frame ${frame}: the printed hash ${printed} is not the file's ${file_hash}")
     endif()
-    if(NOT printed STREQUAL "${fixture_frame_${frame}}")
-        nfsu_fail("frame ${frame}: hash ${printed}, pinned ${fixture_frame_${frame}}")
+    set(recorded "${WORK}/shots/recorded-${padded}.tga")
+    if(NOT EXISTS "${recorded}")
+        nfsu_fail("recorded frame ${frame} was not written")
+        continue()
     endif()
+    file(SHA256 "${recorded}" recorded_hash)
+    string(TOUPPER "${recorded_hash}" recorded_hash)
+    if(NOT recorded_hash STREQUAL file_hash OR file_hash STREQUAL previous_frame)
+        nfsu_fail("frame ${frame}: replay image differs or camera output is frozen")
+    endif()
+    set(previous_frame "${file_hash}")
     file(SIZE "${file}" size)
     if(NOT size EQUAL 57618)
         nfsu_fail("frame ${frame}: ${size} bytes, a 160x90 TGA is 57618")

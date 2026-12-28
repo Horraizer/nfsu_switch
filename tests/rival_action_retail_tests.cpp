@@ -17,22 +17,26 @@ bool same_driver_path(const AiDriverPath& a,const AiDriverPath& b) {
 }
 struct EpochPaths {
     std::array<AiDriverPath,3> prior{};
-    bool ready=true; // Native fresh Driver publications are empty.
+    // A mover can update the published driver path after the last plan.
+    // Freeze the live publication once, before any controller reads it.
+    void begin(const RaceSession& race) {
+        for(unsigned j=0;j<3;++j)if(race.rival_driver_path(j).count)
+            prior[j]=race.rival_driver_path(j);
+    }
     unsigned reads=0,witnesses=0;
     static void observe(void* context,const AiPathCollisionWorld& world) {
         auto& s=*static_cast<EpochPaths*>(context);
         s.reads|=1U<<world.self;
-        if(!s.ready)return;
         for(unsigned j=0;j<3;++j)if(j!=world.self)
             need(same_driver_path(s.prior[j],world.actors[j].path.path),
                 "neighbor path changed inside controller epoch: reader="+std::to_string(world.self)+
                 " target="+std::to_string(j)+" tick="+std::to_string(world.tick));
     }
     void commit(const RaceRivalPlans& planned) {
-        if(ready)for(unsigned j=0;j<3;++j)
+        for(unsigned j=0;j<3;++j)
             if((reads&~((1U<<(j+1))-1U))&&!same_driver_path(prior[j],planned.cars[j].path))++witnesses;
         for(unsigned j=0;j<3;++j)prior[j]=planned.cars[j].path;
-        ready=true;reads=0;
+        reads=0;
     }
 };
 int main(int argc,char** argv){try {
@@ -197,6 +201,7 @@ int main(int argc,char** argv){try {
     for(unsigned frame=0;frame<36000;++frame) {
         if(frame<1800) {
             RaceRivalPlans planned;
+            epoch.begin(run.session());
             need(publication.inspect_plan(run.session(),planned,0,nullptr,{&epoch,EpochPaths::observe}),"publication plan refused");
             epoch.commit(planned);
             for(unsigned i=0;i<3;++i) {

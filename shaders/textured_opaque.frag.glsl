@@ -164,6 +164,20 @@ void raceWorldMain() {
     vec4 sampled=texture(baseTexture,worldUv());
     shadeWorldDiffuse(sampled,uint(sampled.a*255.0+0.5));
 }
+
+// Shared by the generic fallback and the dedicated race overlay stage.
+// Preserve projective map UVs, atlas wrapping and per-quad modulation.
+void raceHudMain() {
+    vec2 uv = inTexcoord / inWorld.x;
+    if (inWorld.y > 0.5) {
+        vec2 atlasSize = vec2(textureSize(baseTexture, 0));
+        vec2 local = (uv * atlasSize - vec2(513.0, 1.0)) / 256.0;
+        uv = (vec2(513.0, 1.0) + fract(local) * 256.0) / atlasSize;
+    }
+    vec4 shaded = texture(baseTexture, uv) * inColor;
+    outColor = inWorld.z > 0.5 ? min(shaded * 2.0, vec4(1.0)) : shaded;
+}
+
 void main()
 {
     // FE car flares use original world.efx Modulate2x in all four lanes.
@@ -192,14 +206,7 @@ void main()
         return;
     }
     if ((frame.options.z & 1024u) != 0u) {
-        vec2 uv = inTexcoord / inWorld.x;
-        if (inWorld.y > 0.5) {
-            vec2 atlasSize = vec2(textureSize(baseTexture, 0));
-            vec2 local = (uv * atlasSize - vec2(513.0, 1.0)) / 256.0;
-            uv = (vec2(513.0, 1.0) + fract(local) * 256.0) / atlasSize;
-        }
-        vec4 shaded = texture(baseTexture, uv) * inColor;
-        outColor = inWorld.z > 0.5 ? min(shaded * 2.0, vec4(1.0)) : shaded;
+        raceHudMain();
         return;
     }
     // Original world.efx reflection-source material, with BGRA declaration.
@@ -229,9 +236,10 @@ void main()
     }
     vec4 sampled = texture(baseTexture, uv);
     // Same original sprite material in both backend fragment variants.
+    // world.efx doubles RGBA for light sprites. Purge keeps its own alpha.
     if (material.alpha.w == 5.0 || material.alpha.w == 6.0) {
-        outColor=vec4(sampled.rgb*(material.environment_color.rgb/255.0)*2.0,
-                      sampled.a*material.alpha.x);
+        outColor = vec4(sampled.rgb * (material.environment_color.rgb / 255.0) * 2.0,
+                        sampled.a * material.alpha.x * (material.alpha.w == 5.0 ? 2.0 : 1.0));
         return;
     }
     uvec4 texel = uvec4(sampled * 255.0 + 0.5);

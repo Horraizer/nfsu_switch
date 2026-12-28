@@ -65,7 +65,26 @@ AiTrafficActionOwner state(const NativeTrafficOwnerCase& row) {
 }
 }
 int main() {
+    // 5835F0 through all raw category groups. Different endpoints expose
+    // accidentally testing the entrance even with the correct comparison.
+    const std::array<std::int16_t,2> endpoints[]={{-1,-1},{0,0},{1,1},{16,16},{1,16},{16,-1},{16,-2}};
+    for(unsigned lane=0;lane<12;++lane)for(auto pair:endpoints)for(int point:{0,1,14,15,16,17,18,19}) {
+        const int first=pair[0]>1?pair[0]:1,last=pair[1]==-1?18:pair[1];
+        check(ai_traffic_authored_exit(pair,20,point,lane>=6)==(lane<6?point>last:point<first),
+              "original placement exit endpoint and strict crossing");
+    }
+    check(!ai_traffic_ignore_racer(false,{21,0,0})&&!ai_traffic_ignore_racer(true,{0,12,16})&&
+          ai_traffic_ignore_racer(true,{20.01F,0,0})&&ai_traffic_ignore_racer(true,{0,12,16.01F}),
+          "original authored avoidance ignores only racer speeds above 20");
     auto bits=[](float f){unsigned word;std::memcpy(&word,&f,4);return word;};
+    for(const auto& row:kNativeTrafficLane) {
+        Route road{};
+        for(unsigned i=0;i<12;++i)road.lane_enabled[i]=bool(row[0]&(1U<<i));
+        const AiTrafficPlayers players{row[3],{{int(row[4])-1,int(row[5])-1}}};
+        std::uint32_t seed=row[6];
+        const int slot=ai_traffic_grid_lane(road,row[1]!=0,seed,players,row[2]!=0);
+        check(slot==int(row[7])-1&&seed==row[8],"original lane, player preference and final RNG");
+    }
     for(const auto& row:kNativeTrafficSpawnMargin)
         check(ai_traffic_drag_spawn_margin(row[0],row[1],row[2]!=0)==bool(row[3]),
               "original drag spawn margin at inclusive ten-point boundary");

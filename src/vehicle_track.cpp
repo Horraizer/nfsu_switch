@@ -805,6 +805,7 @@ bool VehicleTrackSession::start(const VehicleState& state) {
     owner_recovery_start_=0;
     last_ghost_overlap_=0;
     progress_ = RaceProgress{};
+    direction_check_ = {};
     if (course_->has_route) {
         const float xy[2] = {static_cast<float>(state_.position.x),
                              static_cast<float>(state_.position.y)};
@@ -1231,6 +1232,15 @@ bool VehicleTrackSession::reset_to_point(VehicleState& s, int zone_index) {
     return place_reset(s,{zone.point[0],zone.point[1],0},units,kVehicleTrackResetToPointSpeed,info);
 }
 
+static RaceRouteMotion direction_motion(const VehicleState& s) {
+    return {s.owner_motion.heading, float(s.velocity.x), float(s.velocity.y),
+            s.owner_speeds.forward, float(s.position.z), s.published_support};
+}
+
+void VehicleTrackSession::publish_world_direction() {
+    publish_race_direction(direction_check_, progress_, direction_motion(state_), events_);
+}
+
 void VehicleTrackSession::run_tick(VehicleState& s, const VehicleInput& input,
                                    VehicleTrackTelemetry& t, unsigned selector) {
     events_.clear();
@@ -1288,7 +1298,9 @@ void VehicleTrackSession::run_tick(VehicleState& s, const VehicleInput& input,
     // and the laps, as the route layer replays them.
     if (course_->has_route) {
         const float xy[2] = {static_cast<float>(s.position.x), static_cast<float>(s.position.y)};
-        step_race_progress(course_->route, course_->track, progress_, xy, 1.0F / 60.0F, events_);
+        step_race_progress(course_->route, course_->track, progress_, xy, 1.0F / 60.0F, events_, &direction_check_);
+        if (!deferred_body_contacts_)
+            publish_race_direction(direction_check_, progress_, direction_motion(s), events_);
         if (progress_.off_path) {
             request(VehicleTrackReset::off_path);
         }
@@ -1330,7 +1342,11 @@ void VehicleTrackSession::run_tick(VehicleState& s, const VehicleInput& input,
     if (approx_.upside_down_steps > 0) {
         const Mat3 r = rotation(s.orientation);
         if (r.m[2][2] < 0.0 && speed < approx_.upside_down_speed) {
-            upside_down_count_ += kVehicleTrackStepsPerTick;
+            // One sample per published frame, including crash slow motion.
+            // Keep the standalone two-slice tick in its original units.
+            const float dt=input.world_frame_seconds;
+            upside_down_count_ += input.world_clock_valid && finite(dt) && dt>=0
+                ? double(dt)/kVehicleStepSeconds : kVehicleTrackStepsPerTick;
         } else {
             upside_down_count_ = 0;
         }

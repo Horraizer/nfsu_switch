@@ -48,10 +48,19 @@ run after the other driver has crossed the line.
 On a paired controller use ZR/ZL to accelerate/brake. On a sideways
 Joy-Con use SR/SL. Use A (the right face button in the sideways layout)
 for nitrous when the selected tier installs it. Press + (or - on a left
-Joy-Con) to leave. Reconnection stops the race clock and reopens controller
-selection. In Drag, use the left stick to change lanes and R/L or the
-right stick up/down to shift. On a sideways Joy-Con, the upper face button
-shifts up and the lower face button shifts down.
+Joy-Con) to pause, then choose Leave Race to exit. Reconnection stops
+the race clock and reopens controller selection. When using a single
+Joy-Con in menus, the right face button selects, the lower button goes
+back and the stick navigates. Solo and LAN need a full controller or
+paired Joy-Cons throughout, including the garage and lobby. Reconnect a
+full controller after a disconnect. Returning to the main or Multiplayer
+menu enables single Joy-Cons again.
+
+In Drag, steer to change lanes. In Drag and manual races, move the right
+stick up/down to shift on a full controller. L/R change the music track.
+On a sideways Joy-Con, the upper face button shifts up and the left face
+button shifts down. The lower face button is the handbrake. The outer
+ZL or ZR changes the camera when the face buttons shift gears.
 
 The room has a Steering option for each player. Tilt uses the connected
 motion sensor while Stick is the default. Hold the controller straight at
@@ -76,11 +85,14 @@ shake and roadside shot in their own view, with the shared simulation
 clock unchanged. The Switch
 controller applet and deko3d output require a hardware playthrough.
 
-Options > Race Resolution offers 1080p while docked, for standard races
-and local split-screen. It renders the world and presents at 1920x1080.
-The saved 1080p choice uses the normal portable defaults when undocked.
-If the measured GPU allocations do not fit, the renderer retries at 720p.
-Menu resolution is independent.
+Options > Race Resolution offers docked 1080p for solo races. It renders
+the world and presents at 1920x1080. The saved 1080p choice uses the
+normal portable defaults when undocked. If the measured GPU allocations
+do not fit, the renderer retries at 720p. Menu resolution is independent.
+
+Local split-screen has a 720p cap in both layouts. Selecting 540p renders
+the shared scene at 540p. Auto, 720p and 1080p all use 720p for split
+play, docked or handheld. The saved solo setting stays unchanged.
 
 Build with `-DNFSU_SPLIT_DIAGNOSTICS=ON` to record
 `sdmc:/nfsu-split-profile-NNNN.csv` during a local race. Leave the race to
@@ -94,27 +106,45 @@ this capture.
 ## Install and use
 
 For the HOME Menu forwarder, every updated build uses the filename
-`NFSU_switch.nro` at `sdmc:/switch/nfsu-switch/NFSU_switch.nro`. The local
-delivery copy lives at `build/forwarder-latest/switch/nfsu-switch/NFSU_switch.nro`
-in the main workspace. Copy that folder structure to the SD card root to
-update the executable. The installed forwarder uses this same path.
+`NFSU_switch.nro` at `sdmc:/switch/nfsu-switch/NFSU_switch.nro`. To stage
+that layout locally, configure a clean SDK Release tree with tests enabled
+and all diagnostic and AA overrides off. Build the `nfsu_switch_release`
+target with CMake 3.21 or newer. It requires passing compiler flag, NRO
+and embedded asset checks and compares the staged copy with the tested
+gameplay NRO. Use the named CMake options for diagnostic builds. Defining
+diagnostic macros through global compiler flags, even with value zero,
+fails compilation of the gameplay target in a production configuration.
+Use `release/switch/nfsu-switch/NFSU_switch.nro` inside that build tree
+only after the target succeeds. No files are installed by this target.
 
 For the direct diagnostic entry, copy the supplied NRO to `sdmc:/switch/nfsu_switch_race.nro` and launch in
 full-memory Homebrew Menu mode. Keep the existing 12 first-lap files under
 `sdmc:/nfsu`. The default stock selection needs no additional retail file: the track-info table is
 read from the checked `Global/GLOBALB.BUN`, not the modified desktop
-`GLOBALB.LZC`. The #47 manifest check runs before any game parser and names
-missing, incomplete, wrong-version or unreadable files on screen.
+`GLOBALB.LZC`. The gameplay NRO reads the same optional `assets.cfg` as
+the standalone asset checker. A positional root takes priority. Run the
+checker separately for manifest validation.
 
 Configure `-DNFSU_RACE_BUILD_TAG=<head-or-build-id>` for a supplied label.
 Without that option, a non-local `NFSU_TRACK_BUILD_TAG` is inherited so the
 track build command also labels the race NRO; otherwise the current Git
 HEAD (12 characters) is used. Reconfigure after changing HEAD. Source
 exports without Git need an explicit label. The menu and nxlink performance
-lines clip labels to 12 characters; CTest checks the configured tag in the ELF.
+lines clip labels to 12 characters. The NACP display version uses the first
+15 ASCII characters. The startup journal and nxlink build line carry the
+full tag. CTest checks the ELF, packaged tag and NACP display field.
 
-The menu offers A for live driving, X for replay and Y to toggle the
-diagnostic panel. Direct presentation is the default. With nxlink, optional
+Use separate SDK trees for campaign diagnostics. Enable
+`NFSU_SWITCH_CAMPAIGN_SWEEP` for the smoke run and add
+`NFSU_SWITCH_CAMPAIGN_FINISH_SWEEP` to verify finishes and saves.
+The two modes keep separate evidence below `sdmc:/switch/nfsu-<tag>/`
+in folders named by mode and campaign manifest digest. A single-event
+run writes its own summary and shares matching case logs. A mismatched
+or interrupted log is preserved. Use a fresh build tag for a clean run.
+
+Without a selector the game starts at the frontend. Use `--live` or
+`--replay` for a direct diagnostic run. The options `--panel`, `--hud-trace`
+and `--car-shading` require one of these selectors. With nxlink, optional
 arguments are `[sdmc:/nfsu] [--live|--replay] [--panel|--profile-frame]
 [--sky on|off|early] [--particles=on|--particles=off] [--tuned]
 [--car NAME] [--glows] [--car-shading on|off] [--wet-road-reflections on|off]`.
@@ -125,7 +155,7 @@ selected racer's own three files must also sit under `sdmc:/nfsu/Cars/<NAME>`
 still covers the 240SX). `--tuned` stays the 240SX's own preset and is
 refused with any other car.
 Issue #253 adds `--hud-trace` for a logged submitted HUD state on each direct
-frame. It requires HUD enabled and disables the menu panel toggle. Its
+frame. It requires HUD enabled and excludes the panel. Its
 timestamp is submission time, not scanout; logging changes frame cost and
 must be off for performance acceptance. See [HUD_253.md](HUD_253.md) for
 capture commands, matched shift evidence and remaining console criteria.
@@ -138,8 +168,9 @@ offline shaders and the repository's authored `tests/recordings/event1.txt`.
 It contains no retail or derived game asset. The application writes no SD
 file; every retail input is opened read-only.
 
-Live controls pass the libnx state through `gamepad_buttons_from_npad` into
-`RaceSession`'s existing `DriveControls`:
+Live single-player races handle audio buttons separately before mapping
+vehicle input through `switch_race_buttons`. Replays keep their recorded
+logical controls.
 
 | Control | Action |
 | --- | --- |
@@ -147,11 +178,16 @@ Live controls pass the libnx state through `gamepad_buttons_from_npad` into
 | ZR | Throttle |
 | ZL | Brake; hold at rest for #59 reverse assist |
 | B | Handbrake |
-| R / L | Shift up / down |
+| Right stick up / down | Shift up / down in Drag |
+| A | Nitrous |
+| L / R | Previous / next music track, including in Drag |
 | X | Next shared chase-camera POV |
 | Minus | #60 vehicle reset |
-| Y | Pause or resume, also in replay |
-| Plus | Show the result screen; press again there to exit |
+| Y (hold) | Sound the horn |
+| Plus | Pause or resume |
+
+The diagnostic panel retains Y for pause and Plus for results. For
+split-screen and LAN, see [race controls](GETTING_STARTED.md).
 
 Release controls during the countdown to clear the shared hot-plug latch.
 Disconnected pads contribute neutral input. Pause, loss of focus and OS
@@ -167,10 +203,10 @@ The menu and loading progress use the libnx framebuffer. Direct mode closes
 it before creating the deko3d swapchain. It draws the #64 speed, tachometer,
 needle, red zone and gear at native 1280x720 after any scene upscale;
 `--no-hud` disables that overlay for paired measurements. Other race status
-still reaches nxlink. Use `--panel` or menu Y for the diagnostic readback
-panel with race status and heap rows. After the race finishes or Plus is pressed, the
-renderer closes and a framebuffer result screen remains until Plus is
-pressed again. It contains run statistics that can be photographed without
+still reaches nxlink. Use `--panel` on a direct run for the diagnostic
+readback panel with race status and heap rows. For `--replay` and detailed
+profiling, the framebuffer result screen stays up after the renderer
+closes. Press Plus to dismiss it. It contains run statistics that can be photographed without
 nxlink stdout. Loading, result and error text is clipped to 105 columns.
 
 ## Replay parity
@@ -478,8 +514,8 @@ live steering predicate or complete wheel-coupling fidelity is inferred from
 this port default policy.
 
 The ordinary live/menu profile also enables glows, car shading and the existing
-wet-road reflection pass. Explicit `--glows=off`, `--car-shading off` and
-`--wet-road-reflections off` keep diagnostic overrides available. Bare
+wet-road reflection pass. On direct runs, `--glows=off`, `--car-shading off`
+and `--wet-road-reflections off` keep diagnostic overrides available. Bare
 `--glows` remains compatible. Replay defaults retain their prior effect
 selection for regression pins. The desktop race `--live` path follows the
 same live defaults; the desktop car viewer is a separate inspection tool.

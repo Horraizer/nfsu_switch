@@ -35,12 +35,14 @@ bool LanRaceWorld::load(const std::filesystem::path& root,std::string& error,con
 }
 bool LanRaceWorld::load_local(const std::filesystem::path& root,unsigned event,unsigned round,QuickRaceMode mode,
                              const LanRaceOptions& options,std::string& error,unsigned traffic_density,
-                             const std::vector<RaceTrafficSetup>& traffic){
-    return load_course(root,event,round,options,true,error,mode,traffic_density,traffic);
+                             const std::vector<RaceTrafficSetup>& traffic,bool restarting,bool manual){
+    if(!load_course(root,event,round,options,true,error,mode,traffic_density,traffic,manual))return false;
+    if(restarting)session_->hold_traffic_for_restart();
+    return true;
 }
 bool LanRaceWorld::load_course(const std::filesystem::path& root,unsigned event,unsigned round,
                               const LanRaceOptions& options,bool split,std::string& error,QuickRaceMode mode,unsigned traffic_density,
-                              const std::vector<RaceTrafficSetup>& traffic){
+                              const std::vector<RaceTrafficSetup>& traffic,bool manual){
     if(session_){error="two-player world already loaded";return false;}
     SupportedRaceSelection race;
     if(options.laps<1||options.laps>6||options.tier>3||traffic_density>3||
@@ -55,7 +57,7 @@ bool LanRaceWorld::load_course(const std::filesystem::path& root,unsigned event,
     if(split&&mode!=QuickRaceMode::circuit&&mode!=QuickRaceMode::sprint&&!drag&&!drift) {
         error="unsupported split-screen race mode";return false;
     }
-    if(drag)course_.start.gearbox=VehicleGearbox::manual;
+    if(drag||manual)course_.start.gearbox=VehicleGearbox::manual;
     if(drift&&traffic_density) {error="drift requires traffic off";return false;}
     std::vector<std::string> names;
     if(!load_lan_car_names(root,names,error))return false;
@@ -87,10 +89,10 @@ bool LanRaceWorld::load_course(const std::filesystem::path& root,unsigned event,
             return false;
     }
     if(!vehicle_track_grid_pose(course_,1,guest.pose,marker,error))return false;
-    if(drag)guest.pose.gearbox=VehicleGearbox::manual;
+    if(drag||manual)guest.pose.gearbox=VehicleGearbox::manual;
     if(!world->set_human_rival(guest,error,split?&cameras_[1]:nullptr)||
        (crash_cameras&&!world->set_local_crash_cameras(crash_roads_[0],crash_roads_[1],race.slot.track,error)))return false;
-    if(drift&&(!world->prepare_style(root,error,event,false)||
+    if(split&&(!world->prepare_style(root,error,event,false)||
                !world->rivals_[0]->prepare_style(root,error,event,false)))return false;
     if(drag) {
         auto local=std::make_unique<LocalDrag>();
@@ -107,7 +109,10 @@ bool LanRaceWorld::load_course(const std::filesystem::path& root,unsigned event,
     }else{
         auto local=std::make_unique<LocalRoads>();
         local->direction=race.slot.direction;
-        if(local->roads.load(root/"Tracks"/course_.name,local->direction)&&
+        // Local road games use checkpoint deltas, but have human labels.
+        // Build the time map without loading car names or the track again.
+        const RaceControllerRoads::GapTarget gaps{course_.route,world->drag_category(),world->gap_map_};
+        if(local->roads.load(root/"Tracks"/course_.name,local->direction,split&&!drift?&gaps:nullptr)&&
            local->drivers[0].start(specs[0],host_hull_)&&
            local->drivers[1].start(specs[1],world->rival_setup_[0].hull))roads_=std::move(local);
     }
@@ -128,12 +133,17 @@ bool LanRaceWorld::advance(const std::array<GamepadFrame,2>& pads,std::string& e
     if(profile&&!timer){error="split timing service unavailable";return false;}
     if(!session_){error="LAN world is not loaded";return false;}
     if(!drag_) {
+        // 598600 reads the last published raw points, before this frame's
+        // RealController updates. Keep both until the manager draws a human.
+        std::array<std::optional<AiRoadCursor>,2> prior_roads{};
         for(unsigned i=0;i<2;++i) {
             auto& player=i?session_->rival(0):*session_;
+            if(roads_&&roads_->drivers[i].context().selected)
+                prior_roads[i]=roads_->drivers[i].context().road;
             if(roads_&&!roads_->drivers[i].update(roads_->roads,roads_->direction,player))
                 player.set_human_reset_source({});
         }
-        return session_->advance_humans(pads,error,nullptr,profile,timer);
+        return session_->advance_humans(pads,error,nullptr,profile,timer,prior_roads);
     }
     const auto begin=profile?timer->now_us():0;
     std::array<RaceRivalPlans,2> plans;
@@ -178,6 +188,7 @@ LanRaceFrame LanRaceWorld::snapshot()const {
         c.checkpoint=row.checkpoint;c.highest_checkpoint=row.highest_checkpoint;c.lap_start=row.crossing_ticks[0];
         const auto best=row.best_split_ticks[std::size_t(session_->course().route.finish)];
         c.best_lap=best==kRaceNoTime?0:best;c.finish_ticks=row.finish_ticks;c.finished=row.finish_valid;
+        c.lap_shown_valid=row.lap_shown_valid;c.lap_shown_since=row.lap_shown_since;c.lap_shown_ticks=row.lap_shown_ticks;
         c.status=std::uint8_t(row.status);c.place=std::uint8_t(session_->result_positions().at(i));c.braking=actor.animation().braking;
         std::copy(std::begin(row.lap_ticks),std::end(row.lap_ticks),c.lap_ticks.begin());
         std::copy(std::begin(row.lap_total_ticks),std::end(row.lap_total_ticks),c.lap_total_ticks.begin());
@@ -231,6 +242,7 @@ bool LanRaceView::apply(const LanRaceFrame& frame,double seconds,std::string& er
         // A terminal failure owns its assigned place without a timed finish.
         row.checkpoint=c.checkpoint;row.highest_checkpoint=c.highest_checkpoint;row.position=c.place;
         row.crossing_ticks[0]=c.lap_start;row.crossing_valid[0]=frame.go;row.finish_valid=c.finished;row.finish_ticks=c.finish_ticks;
+        row.lap_shown_valid=c.lap_shown_valid;row.lap_shown_since=c.lap_shown_since;row.lap_shown_ticks=c.lap_shown_ticks;
         std::copy(c.lap_ticks.begin(),c.lap_ticks.end(),std::begin(row.lap_ticks));
         std::copy(c.lap_total_ticks.begin(),c.lap_total_ticks.end(),std::begin(row.lap_total_ticks));
         row.best_split_ticks[std::size_t(world.course_.route.finish)]=c.best_lap?c.best_lap:kRaceNoTime;
@@ -244,6 +256,9 @@ bool LanRaceView::apply(const LanRaceFrame& frame,double seconds,std::string& er
     if(frame.cars[local_].finished)world.timing_.outcome=RaceOutcome::finished;
     world.standings_.count=2;const unsigned first=frame.cars[local_].place<=frame.cars[1-local_].place?0:1;
     world.standings_.order={{first,1-first,2,3}};
+    // The local view has its own placement history. Invalidate minimap
+    // smoothing at the same discontinuities as the chase camera.
+    if(have_frame_&&reset_camera)++world.track_telemetry_.back().resets;
     if(camera)world.chase_.next_pov();
     const auto subject=chase_subject(world.car(),world.spec());
     if(!(reset_camera?world.chase_.reset(subject,world.camera_world_,world.view_):world.chase_.update(subject,seconds,world.camera_world_,world.view_,rear))){error=world.chase_.error();return false;}

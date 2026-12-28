@@ -57,9 +57,9 @@ struct RaceTrackContactJob;
 // Every value is the float speed.exe holds, widened exactly.
 
 // Legacy standalone diagnostics take two 1/120 s steps per 1/60 s tick.
-// Production RaceSession supplies four 1/240 s slices per tick. Frame
-// checks run after the last supplied slice; reset counters retain legacy
-// diagnostic step units so that their elapsed tick durations are unchanged.
+// Production RaceSession varies the slice count with frame duration.
+// Frame checks run after the last slice. Rollover recovery uses elapsed
+// world time expressed in the same units as the standalone diagnostics.
 constexpr std::uint32_t kVehicleTrackStepsPerTick = 2;
 
 // Body against track: the solver 0x0046BAE0 and the bodies' virtual
@@ -683,6 +683,10 @@ public:
                        const RaceContactPose* previous=nullptr,const RaceContactPose* other_previous=nullptr,RaceContactContext* context=nullptr,
               const RaceContactJob* prepared=nullptr,bool self_is_b=false,bool other_fixed_world=false);
     void publish_contact_count(unsigned count) noexcept;
+    void publish_world_direction();
+    void import_wheel_phase(const std::array<double,kVehicleWheelCount>& phase) noexcept {
+        for (std::size_t i=0; i<phase.size(); ++i) state_.wheels[i].phase=float(phase[i]);
+    }
     void publish_world_acceleration(const VehicleVec3& before,float world_dt) noexcept;
     // RaceSession owns one shared end-of-frame queue for cars and polygons.
     // Grid placement and standalone diagnostics retain their local solver.
@@ -761,12 +765,13 @@ private:
     bool started_ = false;
     VehicleState state_;
     RaceProgress progress_;
+    RaceDirectionCheck direction_check_;
     std::vector<RaceProgressEvent> events_;
     std::uint64_t steps_ = 0;
     std::uint64_t ticks_ = 0;
     VehicleTrackReset pending_ = VehicleTrackReset::none;
     std::uint32_t resets_ = 0;
-    std::uint32_t upside_down_count_ = 0;
+    double upside_down_count_ = 0; // elapsed world time in 1/120 s units
     std::uint32_t stuck_count_ = 0;
     VehicleTrackResetInfo last_reset_;
 };

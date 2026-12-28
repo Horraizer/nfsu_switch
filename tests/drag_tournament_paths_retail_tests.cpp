@@ -17,7 +17,8 @@ int main(int argc,char** argv) {try {
     const unsigned selection=unsigned(std::stoul(argv[2]));
     const std::string option=argc>=4?argv[3]:"";
     const bool fallback_start=option=="fallback-start";
-    const bool ordinary_start=option=="ordinary-start";
+    const bool retry=option=="retry";
+    const bool ordinary_start=option=="ordinary-start"||retry;
     const bool start_only=fallback_start||ordinary_start;
     const bool traffic_enabled=start_only||option=="traffic";
     require(argc==3||traffic_enabled,"unknown traffic option");
@@ -59,9 +60,57 @@ int main(int argc,char** argv) {try {
     if(check_grid)require(run.session().traffic()!=nullptr,"authored traffic pool unavailable");
     const auto initial_count=check_grid?active_count(*run.session().traffic()):0;
     if(check_grid)require(initial_count>=(start_only?1:2),"traffic must already be placed before countdown");
+    if(check_grid)for(const auto& car:run.session().traffic()->actors())if(car.active)
+        require(car.target_speed==0,"drag grid published speed before driver update");
+    if(retry) {
+        auto& session=run.session();
+        session.hold_traffic_for_restart();
+        const auto& cars=session.traffic()->actors();
+        std::vector<VehicleVec3> initial;
+        for(const auto& car:cars)initial.push_back(car.car.position);
+        unsigned held=0,live=0;
+        bool target_resumed=false;
+        for(unsigned frame=0;frame<600;++frame) {
+            GamepadFrame pad;pad.pads[0].connected=true;
+            require(run.simulate(pad,error)&&run.commit(error),error);
+            const bool parked=race_car_held(session.timing());
+            if(parked)++held;else ++live;
+            unsigned moved=0;
+            for(unsigned i=0;i<cars.size();++i)if(cars[i].active) {
+                if(parked)require(cars[i].target_speed==0,"held retry advanced traffic controller");
+                else if(cars[i].target_speed>0)target_resumed=true;
+                const auto& p=cars[i].car.position;
+                if(std::hypot(p.x-initial[i].x,p.y-initial[i].y)>.001)++moved;
+            }
+            if(parked)require(!moved&&active_count(*session.traffic())==initial_count&&
+                session.traffic()->spawns==std::uint64_t(initial_count),"traffic changed before retry GO");
+            if(live==60) {
+                require(target_resumed,"retry traffic never received a driver speed after GO");
+                // 34035 GO minus release spans 113, 133 and 88 scene frames
+                // for these seeded grids. The HUD samples at 60 Hz.
+                if(event==9||event==80) {
+                    const unsigned frames=event==80?88U:round?133U:113U;
+                    require(held==2*frames||held+1==2*frames,"drag countdown lost its scene clock");
+                }
+                if(event==80)require(active_count(*session.traffic())==initial_count&&
+                    session.traffic()->spawns==std::uint64_t(initial_count),"recycled before start scene ended");
+                require(held>0&&moved>0,"retry needs a hold and moving traffic after GO");
+                std::cout<<"PASS restart event "<<event<<" round "<<round<<" held "<<held
+                         <<" frames, moving after GO "<<moved<<'\n';
+                return 0;
+            }
+        }
+        throw std::runtime_error("retry did not release");
+    }
     if(fallback_start) {
         const auto& session=run.session();
         const auto& cars=session.traffic()->actors();
+        unsigned registered=0;
+        for(const auto& car:cars) {
+            if(car.active)require(car.registration==++registered,"non-contiguous initial traffic order");
+            else require(!car.registration&&!car.relocation_pending,"failed placement entered the recycle queue");
+        }
+        require(registered>0&&registered<cars.size(),"fallback test needs rejected slots");
         const float spacing=grid.setup->track.traffic_start_spacing[unsigned(grid.setup->race.direction)];
         const auto separated=[&](const VehicleState& a,const VehicleState& b) {
             return std::hypot(a.position.x-b.position.x,a.position.y-b.position.y)>=spacing;

@@ -417,6 +417,13 @@ bool drive_render_camera(const ChaseCameraView& view,
     return true;
 }
 
+VehicleVec3 drive_body_origin(const VehicleState& state,const VehicleSpec& spec) {
+    const VehicleVec3 com{static_cast<double>(spec.handling.centre_of_mass[0]),
+                          static_cast<double>(spec.handling.centre_of_mass[1]),
+                          static_cast<double>(spec.handling.centre_of_mass[2])};
+    return sub(state.position, rotate(state.orientation, com));
+}
+
 bool drive_place_instances(const std::vector<PreparedInstance>& base,
                            const VehicleState& state,
                            const VehicleSpec& spec,
@@ -428,10 +435,7 @@ bool drive_place_instances(const std::vector<PreparedInstance>& base,
     const VehicleVec3 axes[3] = {rotate(state.orientation, VehicleVec3{1.0, 0.0, 0.0}),
                                  rotate(state.orientation, VehicleVec3{0.0, 1.0, 0.0}),
                                  rotate(state.orientation, VehicleVec3{0.0, 0.0, 1.0})};
-    const VehicleVec3 com{static_cast<double>(spec.handling.centre_of_mass[0]),
-                          static_cast<double>(spec.handling.centre_of_mass[1]),
-                          static_cast<double>(spec.handling.centre_of_mass[2])};
-    const VehicleVec3 origin = sub(state.position, rotate(state.orientation, com));
+    const auto origin=drive_body_origin(state,spec);
     // The car's matrix in the row-vector convention: rows 0..2 are the world
     // images of the body axes, row 3 the body origin.
     double car[4][4] = {{axes[0].x, axes[0].y, axes[0].z, 0.0},

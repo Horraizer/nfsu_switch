@@ -83,6 +83,9 @@ struct GamepadState {
     // Independent left/right travel in 0..kAxisMax. Zero is a real sample.
     std::uint16_t trigger_pressure[2]{};
     bool has_trigger_pressure = false;
+    // Local authority only. Never encoded in LAN input or pad replays.
+    // A forced service stop must not engage the driver's reverse assist.
+    bool forced_stop = false;
 };
 
 // Slots a frame carries. Eight players is the most any supported platform

@@ -118,9 +118,11 @@ bool crash_camera_predict(const VehicleState& car,const VehicleHandling& h,float
     //429D6F obtains matrix0 once, then uses all four radii with that matrix.
     //465150 publishes its spin/steer transform and wheel0 raw setup translation.
     //Do not replace this source behavior by averaging four attachment points.
-    const auto spin=std::uint16_t(int(wheel_phase*10430.37890625F));
+    // 465173 multiplies by the float at 6CCA4C before truncation.
+    constexpr float angle_scale=10430.3779296875F;
+    const auto spin=std::uint16_t(int(double(wheel_phase)*angle_scale));
     const float si=player_angle_sin(spin),co=player_angle_sin(std::uint16_t(spin+0x4000));
-    const auto steer=car.steering_word_ready?car.steering_word:std::uint16_t(int(float(car.steer_angle)*10430.37890625F));
+    const auto steer=car.steering_word_ready?car.steering_word:std::uint16_t(int(float(car.steer_angle)*angle_scale));
     const float ss=player_angle_sin(steer),cs=player_angle_sin(std::uint16_t(steer+0x4000));
     const auto axes=race_contact_axes(car);const auto position=point(car.position);
     AiDriverPoint start{};
@@ -185,7 +187,7 @@ bool RaceCrashCamera::contact(float magnitude,bool entering,std::int32_t tick,bo
 }
 bool RaceCrashCamera::update(std::int32_t tick,std::uint64_t frame,bool allowed,
     const VehicleState& car,const VehicleHandling& h,float wheel_phase,float progress,const CrashCameraRoadSource& source,
-    const CrashCameraWorld& world,const ChaseCameraView& normal,ChaseCameraView& view,bool finishing) {
+    const CrashCameraWorld& world,const ChaseCameraView& normal,ChaseCameraView& view,bool finishing,bool wrong_way) {
     if(!allowed&&!finishing){stop();return false;}
     const float crash_age=crash_valid_?age(tick,crash_tick_):0;
     if(event_&&((car.collision_state==1&&car.published_support==4&&crash_age>.5F)||
@@ -193,7 +195,8 @@ bool RaceCrashCamera::update(std::int32_t tick,std::uint64_t frame,bool allowed,
     // The normal return above is evaluated every frame. 426C6E gates
     // both airborne admission and the transition to the second shot.
     const bool sampled=((frame+3)&7)==0;
-    if(sampled&&allowed&&!event_&&intensity_&&car.published_support==0&&
+    // 426D23 tests view+4AC only for a new flight, never to cancel a shot.
+    if(sampled&&allowed&&!event_&&intensity_&&car.published_support==0&&!wrong_way&&
         car.owner_speeds.magnitude>curve(intensity_,50,5)) {
         CrashCameraFlight flight;
         if(crash_camera_predict(car,h,curve(intensity_,4,.5F),world,flight,wheel_phase)) {

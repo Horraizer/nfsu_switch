@@ -17,7 +17,13 @@ void run_campaign_sweep(const std::string& root,Screen& screen,PadState& pad,
                   R_SUCCEEDED(appletSetAutoSleepDisabled(true));
 
     const auto assets=std::filesystem::path(root).lexically_normal();
-    const std::filesystem::path directory="sdmc:/switch/nfsu-" NFSU_RACE_BUILD_TAG;
+    screen.show({"NFSU CAMPAIGN SWEEP","Preparing campaign manifest and shared UI..."});
+    std::string error;
+    CareerCatalog career;
+    require(career.load(assets,error),error);
+    auto cases=campaign_sweep_cases(career.events(),kCareerLastEvent);
+    const CampaignSweepRun run_id{NFSU_RACE_BUILD_TAG,cases,finish_sweep};
+    const auto directory=std::filesystem::path("sdmc:/switch/nfsu-" NFSU_RACE_BUILD_TAG)/run_id.folder();
     const auto retail_path=assets.generic_string();
     const auto log_path=directory.generic_string();
     require(!retail_path.empty() && retail_path!="sdmc:" && retail_path!="sdmc:/" &&
@@ -25,18 +31,13 @@ void run_campaign_sweep(const std::string& root,Screen& screen,PadState& pad,
         "campaign sweep log directory must be outside retail assets");
     std::filesystem::create_directories(directory);
 
-    screen.show({"NFSU CAMPAIGN SWEEP","Preparing campaign manifest and shared UI..."});
-    std::string error;
-    CareerCatalog career;
-    require(career.load(assets,error),error);
-    auto cases=campaign_sweep_cases(career.events(),kCareerLastEvent);
     if(sweep_event!=~0U) {
         cases.erase(std::remove_if(cases.begin(),cases.end(),[&](const auto& test){return test.event!=sweep_event;}),cases.end());
         require(!cases.empty(),"campaign sweep event has no playable races");
     }
     std::vector<CampaignSweepRecord> records;
     records.reserve(cases.size());
-    for(const auto& test:cases)records.push_back(read_campaign_sweep_record(directory/test.filename()));
+    for(const auto& test:cases)records.push_back(read_campaign_sweep_record(directory/test.filename(),run_id,test));
 
     if(std::any_of(records.begin(),records.end(),[](const auto& row){return row.status==CampaignSweepStatus::pending;})) {
         FrontendArt art;
@@ -66,14 +67,13 @@ void run_campaign_sweep(const std::string& root,Screen& screen,PadState& pad,
             const auto mark=[&](const char* stage,const std::string& detail) {
                 if(!log.mark(stage,detail.c_str(),false))throw std::runtime_error(log.error());
             };
-            const auto identity=format("build=%s index=%zu total=%zu event=%u round=%u track=%d direction=%d",
-                NFSU_RACE_BUILD_TAG,i+1,cases.size(),test.event,test.round+1,test.track,test.direction);
+            const auto identity=run_id.identity(test);
             mark("case.begin",identity);
             const auto start=armGetSystemTick();
             std::string failure;
             bool cancelled=false;
             try {
-                screen.show({"NFSU CAMPAIGN SWEEP",identity,"+ stops the sweep. Progress is saved to SD."});
+                screen.show({"NFSU CAMPAIGN SWEEP",run_id.mode()+" "+run_id.case_fields(test),"+ stops the sweep. Progress is saved to SD."});
                 SupportedRaceSelection selection;
                 require(supported_race_selection(test.event,test.round,selection)&&
                     selection.slot.track==test.track&&selection.slot.direction==test.direction,
@@ -87,7 +87,9 @@ void run_campaign_sweep(const std::string& root,Screen& screen,PadState& pad,
                 unsigned completed=0;int style=0;std::array<unsigned,4> places{};
                 CareerRaceReport race_report;
                 const auto* media=finish_sweep?career.media(test.event):nullptr;
-                const auto outcome=run(root,false,false,false,particles,sky,false,glows,true,{true,false,reflections,false},filter,
+                RacePresentationOptions presentation;
+                presentation.road_reflections=reflections;
+                const auto outcome=run(root,false,false,false,particles,sky,false,glows,true,presentation,filter,
                     scene_height,gpu_boost,true,false,false,test.event?&setup.performance:nullptr,false,
                     steering,car,screen,pad,false,test.event?&dress:nullptr,test.event,&art,profile.difficulty,
                     &completed,media?media->reward[profile.difficulty]:0,result_profile.style_points,&style,
@@ -116,7 +118,7 @@ void run_campaign_sweep(const std::string& root,Screen& screen,PadState& pad,
             if(!cancelled)mark(failure.empty()?"case.pass":"case.fail",
                 failure.empty()?elapsed:elapsed+" reason="+failure);
             if(!log.close())throw std::runtime_error(log.error());
-            records[i]=read_campaign_sweep_record(path);
+            records[i]=read_campaign_sweep_record(path,run_id,test);
             std::printf("CAMPAIGN_SWEEP %s status=%s %s\n",identity.c_str(),
                 cancelled?"interrupted":failure.empty()?"passed":"failed",elapsed.c_str());
             std::fflush(stdout);
@@ -124,7 +126,8 @@ void run_campaign_sweep(const std::string& root,Screen& screen,PadState& pad,
         }
     }
 
-    const auto report_path=directory/"summary.tsv";
+    const auto report_path=directory/(sweep_event==~0U?"summary.tsv":
+                                      "summary-event-"+std::to_string(sweep_event)+".tsv");
     std::ofstream report(report_path,std::ios::binary|std::ios::trunc);
     require(bool(report),"cannot open campaign sweep summary");
     report<<"event\tround\ttrack\tdirection\tstatus\tlast_stage\tlog\n";

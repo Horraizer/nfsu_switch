@@ -71,6 +71,9 @@ root = sdmc:/games/nfsu
 ```
 
 Use an ASCII path, without a UTF-8 BOM. The default needs no config file.
+The gameplay NRO and asset checker both honor this setting. An unreadable
+or malformed config stops startup with a diagnostic. An explicit positional
+asset root supplied to the gameplay NRO takes priority over the file.
 Profiles are stored under `sdmc:/switch/nfsu-saves/`; keep a backup before
 trying experimental builds. Do not share personal saves in public reports.
 
@@ -85,12 +88,19 @@ trying experimental builds. Do not share personal saves in public reports.
 | A (hold) | Nitrous, when fitted |
 | X | Change camera |
 | R3 (hold) | Look back; release to restore the normal view |
-| Right stick up / down | Drag gear up / down |
-| R / L | Alternative manual gear up / down |
+| Right stick up / down | Shift up / down in Drag or manual mode |
+| L / R | Previous / next track during a race, including Drag |
+| Y (hold) | Sound the horn |
 | Plus | Race pause; LAN room/race leave follows the displayed prompt |
 | Minus | Car reset where available |
 | L3 + R3 | Toggle diagnostic FPS/frame-time overlay |
 | Menu A / B | Accept / back |
+
+The two local players share a playlist and have independent horns. A
+single sideways Joy-Con in split-screen Drag or manual mode uses the
+upper and left face buttons for shifting up and down. The outer ZL or
+ZR changes the camera in these modes and the lower button is the handbrake.
+In LAN races, the horn and music controls affect the local console only.
 
 Turbo is an automatic performance upgrade, not a separate boost button.
 The chosen car/tier determines installed nitrous and performance parts.
@@ -98,8 +108,10 @@ Use the original-style screens for purchases, rewards and profile selection.
 
 ## Race display settings
 
-In Options, cycle Race Resolution through Auto, 540p and 720p. Docked mode also offers 1080p. The selection
-persists across restarts. For a 60 FPS target in handheld mode, start with
+In Options, cycle Race Resolution through Auto, 540p and 720p. Docked
+solo races also offer 1080p. Split Screen uses 720p unless you explicitly
+choose 540p. The selection persists across restarts. For a 60 FPS target
+in handheld mode, start with
 540p at stock clocks. The project owner recommends 720p with a GPU overclock
 for the same target. Frame rate can vary by race and scene. Motion blur, road
 reflections and MPH/km/h are also configurable. Enable diagnostic logging
@@ -175,7 +187,16 @@ python -m pip install -r requirements-dev.txt
 ```
 
 
+The path tests need an existing nonempty text file under a non-ASCII
+directory. In an ASCII checkout or build tree, set `NFSU_PATH_TEST_FILE`
+to its absolute path before the preflight and keep it set through CTest.
+For example, in PowerShell from the existing non-ASCII workspace, use
+`$env:NFSU_PATH_TEST_FILE = (Resolve-Path -LiteralPath ./AGENTS.md).Path`
+before changing to the detached checkout. The tests only read the fixture.
+Do not create a new non-ASCII path.
+
 ```sh
+cmake -P tests/path_fixture.cmake
 cmake -S . -B build -G Ninja -DNFSU_RETAIL_ROOT=/path/to/your/pc/game
 cmake --build build
 ctest --test-dir build --output-on-failure

@@ -938,7 +938,8 @@ public:
                     const bool recovering=other.role==3?race.traffic()->actor_recovering(id-5,timing.now_ticks):
                         race.actor_recovering(other.role==1?0:id);
                     frame.motion[j]={id,other.role==1||other.role==2,other.role,other.velocity,
-                        other.role==3?AiStrategyKind::traffic:drag_?AiStrategyKind::drag:AiStrategyKind::ordinary,recovering};
+                        other.role==3?race.traffic()->actors()[id-5].strategy():
+                            drag_?AiStrategyKind::drag:AiStrategyKind::ordinary,recovering};
                 }
                 const auto set_category=[&](int category) {
                     context.category=category;lanes[i].category=category;

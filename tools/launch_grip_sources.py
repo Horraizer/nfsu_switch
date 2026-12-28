@@ -16,6 +16,51 @@ from physics256_native import ACTOR,PHYSICS,STACK,WORLD,STATUS,Machine
 from world_body_trace import Image
 
 
+def rear_pair(image):
+    # Same zero-speed, no-handbrake tilt as the stock 240SX diagnostic.
+    # The second iteration reads the first one's stack accumulator.
+    m=Machine(image)
+    m.allowed=[(0x477775,0x4777BF),(0x477A17,0x477B04),(0x4773F0,0x477495),
+               (0x42A0C0,0x42A115)]
+    rigid,setup,context=0x1110000,0x1111000,0x1112000
+    m.put(PHYSICS+0x20,rigid)
+    m.put(PHYSICS+0x54,setup)
+    m.put(PHYSICS+0x58,ACTOR+0x40)
+    m.put(PHYSICS+0x5C,ACTOR)
+    m.put(ACTOR+0x3C,context)
+    m.put(rigid+0x38,-.01045604795217514,'f')
+    m.put(setup+0x284,2.5,'f')
+    m.put(PHYSICS+0x78,1.,'f')
+    m.put(STACK+0x18,PHYSICS)
+    m.put(STACK+0x1C,1.,'f')
+    m.run(0x477775,end=0x4777BF,ecx=PHYSICS,ebx=0)
+    values=[]
+    for index in range(4):
+        wheel=0x1113000+0x1000*index
+        offset=0x38+4*index
+        m.put(PHYSICS+offset,wheel)
+        m.run(0x477A17,end=0x477B04,edi=offset)
+        values.append(m.get(wheel+0x178,'f'))
+    if m.events or 0x4773F0 not in m.visited:
+        raise RuntimeError('rear grip source not reached')
+    # Full throttle, first physical gear, four supported wheels. Exercise the
+    # real 477300 call up to the branch selecting the bump-stop loop.
+    m.allowed.extend([(0x477300,0x47732E),(0x47AA40,0x47AE6E)])
+    controls=0x1118000
+    m.put(ACTOR+0x30,controls)
+    m.put(controls+0x1DC,1.,'f')
+    m.put(ACTOR+0x3CC,4)
+    m.put(ACTOR+0x3D8,2)
+    m.put(PHYSICS+0x74,2)
+    m.put(rigid+0x140,0)
+    m.put(rigid+0x118,0)
+    m.run(0x477300,(PHYSICS,),end=0x47732E)
+    if (m.events or m.get(PHYSICS+0x74)!=0 or m.get(rigid+0x140)!=1 or
+            m.get(rigid+0x118)!=0):
+        raise RuntimeError('rest release changed the current force')
+    return values
+
+
 def style_case(image,styles,reverse=False):
     m=Machine(image)
     m.allowed=[(0x431020,0x431036),(0x456BA0,0x456C8E),(0x477775,0x4777BF),(0x494B90,0x494BE1)]
@@ -147,13 +192,15 @@ def main():
         if result!=expected or machine.events:
             raise AssertionError('original base-grip state producer changed')
         rows.append(dict(owner_mode=mode,base_grip=machine.get(STACK+0x20,'f'),bits=result,hooks=[]))
+    grips=rear_pair(image)
+    print("Original stock launch wheel grip", grips)
     producers=[style_case(image,(style,)) for style in (0,1,2)]
     producers.extend(style_case(image,styles,reverse) for styles in ((0,1),(1,0),(0,0)) for reverse in (False,True))
     gc=[archived_styles(path) for path in args.gc_state]
     if hashlib.sha256((retail/'speed.exe').read_bytes()).hexdigest()!=PC_HASH:
         raise AssertionError('retail input changed')
     output.mkdir(parents=True)
-    (output/'report.json').write_bytes((json.dumps(dict(pc_sha256=PC_HASH,tool_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),rows=rows,producers=producers,gc=gc),indent=2)+'\n').encode('ascii'))
+    (output/'report.json').write_bytes((json.dumps(dict(pc_sha256=PC_HASH,tool_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),rows=rows,producers=producers,gc=gc,rear_pair=grips),indent=2)+'\n').encode('ascii'))
     print('PASS: original431020/456BA0/494B90/477775, 9 driving-style cases, no semantic hooks; GC states',len(gc))
 
 

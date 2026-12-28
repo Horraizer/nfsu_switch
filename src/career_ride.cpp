@@ -1,11 +1,12 @@
 #include "nfsu/career_ride.h"
+#include "nfsu/m3_gtr.h"
 #include "nfsu/frontend_preset.h"
 #include "nfsu/texture.h"
 #include <algorithm>
 namespace nfsu {
 VehicleUpgradeLevels career_performance_levels(const CareerCatalog& catalog,const CareerProfile& profile) {
     VehicleUpgradeLevels levels;
-    const auto* bonus=catalog.bonus_car(profile.bonus_preset);
+    const auto* bonus=catalog.bonus_car(profile.driving_m3()?kM3Preset:profile.bonus_preset);
     const auto& v=bonus?bonus->performance:profile.ride.performance;
     levels.weight=int(v[0]);levels.suspension=int(v[1]);levels.engine_a=int(v[2]);
     levels.induction=int(v[3]);levels.nitrous=int(v[4]);levels.engine_b=int(v[5]);
@@ -34,7 +35,13 @@ VehicleUpgradeLevels career_performance_levels(const CareerCatalog& catalog,cons
 }
 
 bool resolve_career_ride(const std::vector<unsigned char>& globals,
-    const CareerCatalog& catalog,const CareerProfile& profile,CareerRideSetup& out,std::string& error) {
+    const CareerCatalog& catalog,const CareerProfile& owned,CareerRideSetup& out,std::string& error) {
+    // A separate display/physics identity, never a trade or a save conversion.
+    std::optional<CareerProfile> loaner;
+    if(owned.driving_m3()&&catalog.ng_m3_available(owned)) {
+        loaner.emplace();loaner->car=kM3Carrier;loaner->bonus_preset=kM3Preset;
+    }
+    const auto& profile=loaner?*loaner:owned;
     const auto& db=catalog.tuning().parts();
     const auto types=parse_car_type_table(globals.data(),globals.size());
     const auto type=std::find_if(types.records.begin(),types.records.end(),[&](const auto& t){return t.name==profile.car;});
@@ -43,7 +50,7 @@ bool resolve_career_ride(const std::vector<unsigned char>& globals,
     if(!select_stock_parts(db,profile.car,stock,error))return false;
     CareerRideSetup next;next.request=stock_car_request(profile.car);
     const auto* bonus=catalog.bonus_car(profile.bonus_preset);
-    if(!profile.bonus_preset.empty()&&(!catalog.free_drive()||!bonus||bonus->car!=profile.car)) {
+    if(!profile.bonus_preset.empty()&&((!catalog.free_drive()&&!loaner)||!bonus||bonus->car!=profile.car)) {
         error="invalid Quick Race bonus identity";return false;
     }
     for(unsigned slot=0;slot<120;++slot)next.request.installed_parts.records[slot]=stock.slots[slot].record;
@@ -74,6 +81,8 @@ bool resolve_career_ride(const std::vector<unsigned char>& globals,
     if(!resolve_frontend_preset_skin(globals,profile.car,db,next.request.installed_parts,next.skin.selection,error))return false;
     next.performance=career_performance_levels(catalog,profile);
     next.turbo_brand=profile.ride.turbo_brand;
+    next.m3_gtr=bonus&&bonus->preset==kM3Preset;
+    if(next.m3_gtr)next.m3_body=owned.m3_body;
     out=std::move(next);error.clear();return true;
 }
 }

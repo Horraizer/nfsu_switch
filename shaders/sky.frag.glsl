@@ -40,15 +40,16 @@ layout (std140, binding = 2) uniform Material {
 
 layout (binding = 0) uniform sampler2D baseTexture;
 
-void main()
-{
+void main() {
     vec2 uv = inTexcoord;
     if (frame.options.x != 0u) uv.y = 1.0 - uv.y;
-    uvec4 texel = uvec4(texture(baseTexture, uv) * 255.0 + 0.5);
-    // The diagnostic cutoff checks raw texel alpha in the CPU path too;
-    // the material alpha test uses the doubled source alpha below.
-    if (texel.a < frame.options.w) discard;
-    uvec4 vertex = uvec4(clamp(floor(inColor * 255.0 + 0.5), 0.0, 255.0));
-    uvec4 value = min(uvec4(255u), (texel * vertex * 2u + 127u) / 255u);
-    outColor = vec4(value) / 255.0;
+    // Keep both inputs rounded to bytes. A product divided by 255
+    // is at least 1/510 from a half-integer, well beyond float error
+    // even at 2*255. Avoid integer division in every sky layer/face.
+    vec4 texel = floor(texture(baseTexture, uv) * 255.0 + 0.5);
+    // Test the raw texel before the doubled source alpha.
+    if (texel.a < float(frame.options.w)) discard;
+    vec4 vertex = clamp(floor(inColor * 255.0 + 0.5), 0.0, 255.0);
+    vec4 value = min(vec4(255.0), floor(texel * vertex * (2.0 / 255.0) + 0.5));
+    outColor = value / 255.0;
 }

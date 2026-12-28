@@ -1,5 +1,6 @@
 #include "nfsu/race_leaderboard.h"
 #include "nfsu/race_timing.h"
+#include "nfsu/race_standings.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -95,6 +96,27 @@ std::string race_gap_text(std::int32_t ticks) {
     else std::snprintf(text,sizeof text,"%c%lld:%02lld.%02lld",ticks<0?'-':'+',
         static_cast<long long>(seconds/60),static_cast<long long>(seconds%60),static_cast<long long>(hundredths%100));
     return text;
+}
+void RaceSplitNotice::update(const RaceGapMap& map,const std::array<RaceGapActor,4>& cars,
+    const RaceStandings& order,unsigned player,const RaceTimingState& timing) noexcept {
+    if(!timing.go_valid||!map.valid||order.count<2||player>=order.count||
+       player>=timing.racers.size()||cars[player].finished) {
+        *this={};return;
+    }
+    // 800AF50C and ShowRaceLeader (800AF600). Player first, then the
+    // reference car, so the sign is the reverse of the other car's row.
+    const auto& racer=timing.racers[player];
+    if(!racer.new_checkpoint&&!racer.new_lap)return;
+    const auto reference=order.order[order.order[0]==player?1:0];
+    since=timing.step_ticks;
+    ticks=race_gap_ticks(map,cars[player],cars[reference],since-timing.go_ticks);
+}
+float RaceSplitNotice::scale(std::int32_t now) const noexcept {
+    if(!ticks)return 0;
+    // Approximate the visible part of the ZoomIn script in world time.
+    const auto age=std::int64_t(now)-since;
+    if(age<=1440||age>=6640)return 0;
+    return std::min({1.F,float(age-1440)/800.F,float(6640-age)/800.F});
 }
 void RaceLeaderboardCycle::update(std::int32_t now) noexcept {
     if(!initialized || now<since){*this={};initialized=true;since=now;}

@@ -344,10 +344,10 @@ has authorized no new r85 upload. HEAD/index remain at the r84 identities.
 - Host commands, from this actual worktree with Strawberry tools on PATH:
 
 ```text
-cmake -S . -B build -G Ninja "-DNFSU_RETAIL_ROOT=E:/Games/nfs/Need For Speed - Underground/Need For Speed Underground"
+cmake -S . -B build -G Ninja "-DNFSU_RETAIL_ROOT=X:/Games/nfs/Need For Speed - Underground/Need For Speed Underground"
 cmake --build build -j 5
 ctest --test-dir build --output-on-failure -j 5
-cmake -S . -B build-release -G Ninja "-DNFSU_RETAIL_ROOT=E:/Games/nfs/Need For Speed - Underground/Need For Speed Underground" -DCMAKE_BUILD_TYPE=Release
+cmake -S . -B build-release -G Ninja "-DNFSU_RETAIL_ROOT=X:/Games/nfs/Need For Speed - Underground/Need For Speed Underground" -DCMAKE_BUILD_TYPE=Release
 cmake --build build-release -j 5
 ctest --test-dir build-release --output-on-failure -j 5
 ```

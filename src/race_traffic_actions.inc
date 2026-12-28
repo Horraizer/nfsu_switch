@@ -52,6 +52,15 @@ struct RaceTraffic::ActionContext {
             50+int(id-5),3,paired))return false;
         yes=!paired;return true;
     }
+    static bool offer_admitted(void* opaque,std::uint32_t id,bool& yes) {
+        auto& c=*static_cast<ActionContext*>(opaque);
+        if(id>=1&&id<=4) {
+            yes=!ai_traffic_ignore_racer(c.actor().strategy()==AiStrategyKind::special,
+                                         c.world.world_nodes_[id-1].velocity);
+            return true;
+        }
+        return admitted(opaque,id,yes);
+    }
     static bool transition(void* opaque,int from,int to,bool& yes) {
         auto& c=*static_cast<ActionContext*>(opaque);const auto& a=c.actor();yes=false;
         if(to<11||to>16)return true;
@@ -101,15 +110,6 @@ struct RaceTraffic::ActionContext {
         if(!a.road.selected||a.road.nearest<0||!a.road.chain.count)return world.retire(index,error);
         if(a.road.category<11||a.road.category>16)return false;
         a.lane=direction*6+unsigned(a.road.category-11);a.cursor=a.road.road;
-        if(a.authored_placement>=0) {
-            const auto& record=world.spawn_records_[unsigned(a.authored_placement)];
-            if(a.cursor.route==record.road) {
-                const auto* road=roads().find(a.cursor.route);
-                const int point=record.exit_points[direction];
-                const int exit=direction?(point<0?int(road->points.size())-2:point):std::max(1,point);
-                a.left_authored_road|=direction?int(a.cursor.point)>exit:int(a.cursor.point)<exit;
-            }
-        }
         if(road_result.reset_maneuver)a.maneuver={};
         if(!ai_road_locate_actor(a.road.chain,in.selection.position,a.road.category,a.location))return false;
         auto nodes=world.world_nodes_;
@@ -122,6 +122,14 @@ struct RaceTraffic::ActionContext {
         const auto& self=a.neighbors.entries[unsigned(a.neighbors.self_index)];
         bool end=false;if(!ai_road_stop_event_reached(a.road.chain,a.road.flags.event_flag,self.distance,end))return false;
         if(end)return world.retire(index,error);
+        if(a.authored_placement>=0) {
+            const auto& record=world.spawn_records_[unsigned(a.authored_placement)];
+            if(a.cursor.route==record.road) {
+                const auto* road=roads().find(a.cursor.route);
+                a.left_authored_road|=ai_traffic_authored_exit(record.exit_points,
+                    int(road->points.size()),a.cursor.point,direction!=0);
+            }
+        }
         if(!ai_traffic_intersection_reference(world.lines_,a.road.chain,a.road.flags.first_limited,
             world.intersections_.size(),intersection))return false;
         if(intersection.present) {
@@ -139,7 +147,8 @@ struct RaceTraffic::ActionContext {
             if(!ai_traffic_stop_offer(c.intersection,c.random(),c.stop_candidate))return false;
             found=c.stop_candidate.priority>=0;return true;
         }
-        return ai_traffic_avoidance_offer(c.avoidance_input(),avoidance_ops(),&c,c.avoidance_candidate,found);
+        auto ops=avoidance_ops();ops.admitted=offer_admitted;
+        return ai_traffic_avoidance_offer(c.avoidance_input(),ops,&c,c.avoidance_candidate,found);
     }
     bool allocate(int kind,int priority,AiOwnedAction& out) {
         for(auto& r:actor().action_records)if(!r.owned.handle) {

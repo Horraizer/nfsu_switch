@@ -177,8 +177,8 @@ bool apply_car_materials(PreparedCarScene& scene, const unsigned char* bytes,
 } // namespace nfsu
 
 namespace nfsu {
-FrontendLighting frontend_point_lighting(const FrontendPointLight* lights,std::size_t count,
-    const float (&car)[3],const CameraFrame* primary) noexcept {
+static FrontendLighting point_lighting(const FrontendPointLight* lights,std::size_t count,
+    const float (&car)[3],const CameraFrame* primary,bool race) noexcept {
     struct Input {float direction[3],color[4];};Input input[14]{};unsigned used=3;
     // Genuine542E40 replaces its fallback basis with scene+0x40, the
     // active primary CView. These default directions retain the bounded
@@ -188,13 +188,15 @@ FrontendLighting frontend_point_lighting(const FrontendPointLight* lights,std::s
         {.9293131232261658F,-.3390888571739197F,.1462731659412384F,144.58999633789062F},
         {-.37582290172576904F,-.5062289834022522F,.7762018442153931F,67.66000366210938F}};
     // Native542360/542E40 output before inverse CView, independently
-    // captured with an identity view. Intensities are the same FE table.
+    // captured with an identity view. 542E40 selects 6F3E18 for the FE
+    // and 6F3E78 for races. The angles agree, the intensities differ.
+    constexpr float race_intensity[3]={172.F,123.F,141.F};
     const float camera_directions[3][3]={
         {.5566003918647766F,-.5000553131103516F,-.6634309887886047F},
         {-.875423014163971F,-.2588496804237366F,-.4082050323486328F},
         {0.F,-.7660923600196838F,.6427304744720459F}};
     for(unsigned i=0;i<3;++i) {
-        for(unsigned c=0;c<3;++c){input[i].direction[c]=directions[i][c];input[i].color[c]=directions[i][3];}
+        for(unsigned c=0;c<3;++c){input[i].direction[c]=directions[i][c];input[i].color[c]=race?race_intensity[i]:directions[i][3];}
         if(primary) {
             const auto* d=camera_directions[i];
             // Raw CView columns are right, down and forward. Convert its
@@ -206,7 +208,10 @@ FrontendLighting frontend_point_lighting(const FrontendPointLight* lights,std::s
         }
     }
     // Genuine5411B0 range/inner-radius selector, in stable road pool order.
-    for(std::size_t i=0;lights && i<std::min<std::size_t>(count,32) && used<14;++i) {
+    // The FE road pool has 32 slots. A race track can have hundreds of
+    // records. Apply the local influence limit only after the radius test.
+    const auto end=race?count:std::min<std::size_t>(count,32);
+    for(std::size_t i=0;lights && i<end && used<(race?13U:14U);++i) {
         const auto& light=lights[i];float delta[3];double squared=0;
         for(unsigned c=0;c<3;++c){delta[c]=light.position[c]-car[c];squared+=double(delta[c])*delta[c];}
         const double radius=double(light.radius)*light.radius;
@@ -256,6 +261,14 @@ FrontendLighting frontend_point_lighting(const FrontendPointLight* lights,std::s
     double squared=0;for(const auto& vector:result.harmonic)squared+=double(vector[3])*vector[3];
     if(squared>0)for(auto& vector:result.harmonic)vector[3]=float(vector[3]*.800000011920929/std::sqrt(squared));
     return result;
+}
+FrontendLighting frontend_point_lighting(const FrontendPointLight* lights,std::size_t count,
+    const float (&car)[3],const CameraFrame* primary) noexcept {
+    return point_lighting(lights,count,car,primary,false);
+}
+FrontendLighting race_point_lighting(const FrontendPointLight* lights,std::size_t count,
+    const float (&car)[3],const CameraFrame& primary) noexcept {
+    return point_lighting(lights,count,car,&primary,true);
 }
 FrontendLighting frontend_startup_lighting() noexcept {
     const float origin[3]={0,0,.20027998089790344F};

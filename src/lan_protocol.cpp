@@ -39,6 +39,14 @@ bool valid_lan_frame(const LanRaceFrame& f) noexcept {
        f.world_ticks<0||f.world_ticks>536870912||f.race_ticks<0||f.race_ticks>536870912||
        f.start_ticks<0||f.start_ticks>536870912||f.countdown_start<0||f.countdown_start>536870912)return false;
     if(f.finish_ready&&f.outcome!=unsigned(RaceOutcome::finished))return false;
+    const auto& sound=f.sound;
+    if(sound.count>sound.hits.size()||sound.step>32000000||sound.reset>sound.step)return false;
+    for(auto slip:sound.longitudinal)if(!std::isfinite(slip)||slip<0||slip>1)return false;
+    for(auto slip:sound.lateral)if(!std::isfinite(slip)||slip<0||slip>1)return false;
+    for(unsigned i=0;i<sound.count;++i) {
+        const auto& hit=sound.hits[i];
+        if(hit.step<=sound.reset||hit.step>sound.step||!valid_lan_contact_sound(hit))return false;
+    }
     for(const auto& c:f.cars){
         if(f.finish_ready&&!(c.status==unsigned(RacerStatus::normal_completion)&&c.finished)&&
            c.status!=unsigned(RacerStatus::knocked_out)&&c.status!=unsigned(RacerStatus::blown_engine)&&
@@ -57,6 +65,8 @@ bool valid_lan_frame(const LanRaceFrame& f) noexcept {
            c.lap< -128||c.lap>127||c.highest_lap<0||c.highest_lap>127||c.checkpoint< -32768||c.checkpoint>32767||
            c.highest_checkpoint< -1||c.highest_checkpoint>32767||c.place>2||c.status>8||
            c.lap_start<0||c.lap_start>536870912||c.best_lap<0||c.best_lap>536870912||
+           c.lap_shown_since<0||c.lap_shown_since>f.world_ticks||
+           c.lap_shown_ticks<0||c.lap_shown_ticks>536870912||
            c.finish_ticks<0||c.finish_ticks>536870912||c.nitrous_capacity>536870912||
            c.nitrous_remaining>c.nitrous_capacity)return false;
         for(auto ticks:c.lap_ticks)if(ticks<0||ticks>536870912)return false;
@@ -86,6 +96,7 @@ void write_car(Writer& w,const LanCarFrame& c){
     w.u8(c.place);w.u8(c.status);w.u8(c.braking);w.u8(c.finished);w.u8(c.nitrous_active);
     for(auto ticks:c.lap_ticks)w.i32(ticks);
     for(auto ticks:c.lap_total_ticks)w.i32(ticks);
+    w.u8(c.lap_shown_valid);w.i32(c.lap_shown_since);w.i32(c.lap_shown_ticks);
 }
 void read_car(Reader& r,LanCarFrame& c){
     for(auto& x:c.position)x=r.real();
@@ -103,6 +114,8 @@ void read_car(Reader& r,LanCarFrame& c){
     c.braking=b!=0;c.finished=f!=0;c.nitrous_active=nitrous!=0;
     for(auto& ticks:c.lap_ticks)ticks=r.i32();
     for(auto& ticks:c.lap_total_ticks)ticks=r.i32();
+    const auto shown=r.u8();if(shown>1)r.good=false;
+    c.lap_shown_valid=shown!=0;c.lap_shown_since=r.i32();c.lap_shown_ticks=r.i32();
 }
 void write_statistics(Writer& w,const RaceStatisticsSample& sample) {
     w.u8(sample.done);w.real64(sample.top);w.real64(sample.distance);w.real64(sample.seconds);
@@ -156,6 +169,20 @@ bool lan_encode(const LanMessage& m,std::vector<std::uint8_t>& out,std::string& 
         w.u8(f.stage);w.u8(f.outcome);w.u8(f.countdown);w.u8(f.go);w.u8(f.finish_ready);
         for(const auto& c:f.cars)write_car(w,c);
         w.u8(f.statistics_valid);for(const auto& sample:f.statistics)write_statistics(w,sample);
+        const auto& s=f.sound;
+        w.u32(s.step);w.u32(s.reset);
+        for(float v:s.longitudinal)w.real(v);
+        for(float v:s.lateral)w.real(v);
+        w.u8(s.count);
+        for(unsigned i=0;i<s.count;++i){
+            const auto& hit=s.hits[i];
+            w.u32(hit.step);w.u32(hit.pair);w.u8(hit.kind);w.u8(hit.subtype);
+            for(float v:hit.impulse)w.real(v);
+            for(float v:hit.point)w.real(v);
+            for(float v:hit.forward)w.real(v);
+            for(float v:hit.up)w.real(v);
+            w.real(hit.slide);
+        }
     }
     if(w.b.size()>kLanDatagramLimit){error="LAN datagram too large";return false;}
     out=std::move(w.b);error.clear();return true;
@@ -195,6 +222,21 @@ bool lan_decode(const std::uint8_t* bytes,std::size_t size,LanMessage& out,std::
     for(auto& c:f.cars)read_car(r,c);
         const auto statistics=r.u8();if(statistics>1)r.good=false;f.statistics_valid=statistics!=0;
         for(auto& sample:f.statistics)read_statistics(r,sample);
+        auto& s=f.sound;
+        s.step=r.u32();s.reset=r.u32();
+        for(auto& v:s.longitudinal)v=r.real();
+        for(auto& v:s.lateral)v=r.real();
+        s.count=std::uint8_t(r.u8());
+        if(s.count>s.hits.size())r.good=false;
+        for(unsigned i=0;r.good&&i<s.count;++i){
+            auto& hit=s.hits[i];
+            hit.step=r.u32();hit.pair=r.u32();hit.kind=std::uint8_t(r.u8());hit.subtype=std::uint8_t(r.u8());
+            for(auto& v:hit.impulse)v=r.real();
+            for(auto& v:hit.point)v=r.real();
+            for(auto& v:hit.forward)v=r.real();
+            for(auto& v:hit.up)v=r.real();
+            hit.slide=r.real();
+        }
     }
     if(!r.good||r.at!=size||(m.kind==LanMessageKind::input&&!valid_input(m.input))||
        (m.kind==LanMessageKind::snapshot&&!valid_lan_frame(m.frame))){error="invalid LAN payload";return false;}

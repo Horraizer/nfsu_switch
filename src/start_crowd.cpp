@@ -67,13 +67,18 @@ std::vector<Chunk> chunks(View b,std::size_t first,std::size_t end,bool recurse=
         }
     }return out;
 }
-struct FileChunk {std::uint32_t id;std::uint64_t at,end;std::uint32_t mesh_hash=0;};
+using FileChunk=StartSceneIndex::Chunk;
 Bytes read_range(FileSystemService& fs,const std::filesystem::path& path,std::uint64_t at,std::size_t n) {
     need(n<=64*1024*1024,"start scene chunk size limit");Bytes b(n);std::size_t got=0;std::string error;
     need(fs.read_file(path,at,b.data(),n,got,error)&&got==n,"start camera chunk read");return b;
 }
-std::vector<FileChunk> file_chunks(FileSystemService& fs,const std::filesystem::path& path) {
+std::uint64_t scene_length(FileSystemService& fs,const std::filesystem::path& path) {
     std::uint64_t length=0;std::string error;need(fs.file_size(path,length,error)&&length>=8,"start scene file absent");
+    return length;
+}
+std::vector<FileChunk> file_chunks(FileSystemService& fs,const std::filesystem::path& path,std::uint64_t length=0) {
+    if(!length)length=scene_length(fs,path);
+    std::string error;
     std::vector<FileChunk> out;
     // FileSystemService closes every read. A city has tens of thousands of
     // tiny headers; read ahead within this traversal instead of reopening
@@ -103,6 +108,7 @@ std::vector<FileChunk> file_chunks(FileSystemService& fs,const std::filesystem::
                 need(header+20<=at+8+size,"start scene solid header length");
                 mesh_hash=peek(header,20).u32(16);
             }
+            if(id==0x34035&&size>=8)mesh_hash=peek(at+8,8).u32(4);
             out.push_back({id,at+8,at+8+size,mesh_hash});
             if(id&0x80000000U)walk(at+8,at+8+size,depth+1);
             at+=8+size;
@@ -333,7 +339,7 @@ struct StartCrowd::Data {
         std::vector<std::vector<Pose>> frames;
         std::vector<Pose> pose;std::vector<Matrix> world,skin;
         std::vector<MeshVertex> vertices;
-        std::size_t vertex=0,index=0;
+        std::size_t vertex=0,index=0,live_vertices=0;
         float speed=1;double sampled=-1;
     };
     struct Actor {
@@ -369,7 +375,31 @@ struct StartCrowd::Data {
         return size+(car_keys?car_keys->bytes():0);
     }
 };
-StartCrowd::StartCrowd():data_(std::make_unique<Data>()){}
+const std::vector<StartSceneIndex::Chunk>& StartSceneIndex::loadChunks(
+        FileSystemService& fs,const std::filesystem::path& path,std::vector<Chunk>& scratch,bool camera) {
+    const auto length=scene_length(fs,path);
+    if(files_==&fs && path_==path && length_==length && (camera || !cameras_only_))return chunks_;
+    // Do not publish a partial directory on a failed walk. Oversized
+    // directories still use the normal one-shot loader.
+    *this={};
+    scratch=file_chunks(fs,path,length);
+    if(scratch.size()>65536)return scratch;
+    try {path_=path;} catch(const std::bad_alloc&) {return scratch;}
+    length_=length;files_=&fs;chunks_.swap(scratch);
+    return chunks_;
+}
+void StartSceneIndex::retain_cameras() noexcept {
+    if(!files_||cameras_only_)return;
+    std::vector<Chunk> headers;
+    try {
+        for(const auto& c:chunks_)if(c.id==0x34035||c.id==0xe34010) {
+            if(headers.size()==4096){*this={};return;}
+            headers.push_back(c);
+        }
+    } catch(const std::bad_alloc&) {*this={};return;}
+    chunks_.swap(headers);cameras_only_=true;
+}
+StartCrowd::StartCrowd(StartSceneIndex* city):city_(city),data_(std::make_unique<Data>()){}
 StartCrowd::~StartCrowd()=default;
 const RecordedCommands& StartCrowd::commands()const{return data_->commands;}
 std::size_t StartCrowd::draw_count()const{return data_->active;}
@@ -457,13 +487,16 @@ bool StartCrowd::load_camera_clip(FileSystemService& fs,const std::filesystem::p
     try {
         need(data_->actors.empty(),"start camera cannot replace crowd actors");
         need(region.size()==4 && std::all_of(region.begin(),region.end(),[](unsigned char c){return (c>='A'&&c<='Z')||(c>='0'&&c<='9');}),"start camera region");
-        const auto path=root/("Tracks/STREAM"+region+".BUN");const auto parts=file_chunks(fs,path);
+        const auto path=root/("Tracks/STREAM"+region+".BUN");
+        std::vector<FileChunk> scratch;
+        StartSceneIndex local;
+        const auto& parts=(city_?*city_:local).loadChunks(fs,path,scratch,true);
         auto next=std::make_unique<Data>();RaceStartClock timing;std::vector<unsigned> hashes;
         std::uint64_t scene_begin=0,scene_end=0;
         const std::size_t header_size=finish?0x7c:0x70;
         for(const auto& c:parts)if(c.id==0x34035) {
             if(scene_begin && !scene_end)scene_end=c.at;
-            if(c.end-c.at<header_size)continue;
+            if(c.end-c.at<header_size || c.mesh_hash!=scene)continue;
             const auto bytes=read_range(fs,path,c.at,header_size);const View b(bytes);if(b.u32(4)!=scene)continue;
             need(!scene_begin,"duplicate race camera scene");scene_begin=c.at;
             if(finish) {
@@ -570,6 +603,7 @@ bool StartCrowd::load_camera_clip(FileSystemService& fs,const std::filesystem::p
         next->go_frame=timing.go;next->release_frame=timing.release;next->post_go_frames=timing.end-timing.go;
         next->resident=next->motion_bytes();
         need(next->resident<=16*1024*1024,"camera motion payload exceeds budget");
+        if(city_)city_->retain_cameras();
         data_=std::move(next);clock=timing;error.clear();return true;
     }catch(const std::exception& e){error=e.what();return false;}
 }
@@ -608,8 +642,9 @@ bool StartCrowd::load_models(FileSystemService& fs,const std::filesystem::path& 
             r.scene=tb.u32(a+12);r.identity=tb.u32(a+4);
             if(scene_models)r.speed=1;
             need(r.speed>0 && r.speed<=4,"crowd playback speed");
-            // 5799AE: compound skeletal clips use half the 30Hz clock.
-            if(starter)r.speed*=.5F;
+            // 579994..5799BC checks both the skeleton and compound clip.
+            // NISCrowd and NISFlagGirl share this mover; only grounding differs.
+            if(r.skeleton && r.animation)r.speed*=.5F;
             r.starter=starter;
             records.push_back(r);
         }
@@ -625,7 +660,10 @@ bool StartCrowd::load_models(FileSystemService& fs,const std::filesystem::path& 
         // Retain only this scene's mesh/texture chunks and animation banks.
         // Copy the original header alignment so ELF/geometry offsets remain
         // unchanged, without keeping the entire city stream in the heap.
-        const auto stream_path=root/("Tracks/STREAM"+region+".BUN");const auto parts=file_chunks(fs,stream_path);
+        const auto stream_path=root/("Tracks/STREAM"+region+".BUN");
+        std::vector<FileChunk> scratch;
+        StartSceneIndex local;
+        const auto& parts=(city_?*city_:local).loadChunks(fs,stream_path,scratch,false);
         Bytes stream;std::vector<std::uint32_t> crowd_textures;
         const auto append=[&](std::uint64_t at,const Bytes& bytes) {
             const auto delta=std::size_t((at-stream.size())&127);
@@ -638,7 +676,10 @@ bool StartCrowd::load_models(FileSystemService& fs,const std::filesystem::path& 
         std::vector<std::uint32_t> available_models;
         for(const auto& c:parts)if(c.id==0x80134010) {
             bool wanted=false;
-            for(const auto& h:parts)if(h.id==0x134011 && h.at>=c.at && h.end<=c.end) {
+            // file_chunks emits each parent immediately before its children.
+            for(auto child=&c+1;child!=parts.data()+parts.size() && child->at<=c.end;++child) {
+                const auto& h=*child;
+                if(h.id!=0x134011 || h.end>c.end)continue;
                 wanted=std::any_of(records.begin(),records.end(),[&](const Record& r){return r.mesh==h.mesh_hash;});
                 if(wanted)available_models.push_back(h.mesh_hash);
                 break;
@@ -662,11 +703,13 @@ bool StartCrowd::load_models(FileSystemService& fs,const std::filesystem::path& 
         bool in_scene=false;
         std::vector<std::size_t> scene_banks;
         for(const auto& c:parts)if(!scene_models&&(c.id==0xe34010 || c.id==0x34035)) {
-            const auto header=c.at-8;auto bytes=read_range(fs,stream_path,header,std::size_t(c.end-header));
+            // The index already read the scene ID. Skip unrelated headers,
+            // but keep every animation bank for cross-scene clip references.
             if(c.id==0x34035) {
-                in_scene=bytes.size()>=16&&View(bytes).u32(12)==scene;
+                in_scene=c.end-c.at>=8&&c.mesh_hash==scene;
                 if(!in_scene)continue;
             }
+            const auto header=c.at-8;auto bytes=read_range(fs,stream_path,header,std::size_t(c.end-header));
             const auto position=append(header,bytes);
             if(c.id==0xe34010&&in_scene)scene_banks.push_back(position);
         }
@@ -827,6 +870,9 @@ bool StartCrowd::load_models(FileSystemService& fs,const std::filesystem::path& 
         for(auto& c:next->clips) {
             c.vertex=table.resources.size();UploadResource r;r.name="crowd/current-pose";
             r.kind=UploadResourceKind::vertex_buffer;r.memory=UploadMemory::buffer;r.streamed_vertices=!scene_models;
+            // Clips are final before publication. Both frame slots borrow
+            // this count and keep their original buffer reservations.
+            if(!scene_models)r.streamed_elements=&c.live_vertices;
             r.data=reinterpret_cast<const unsigned char*>(c.vertices.data());r.bytes=c.vertices.size()*sizeof(MeshVertex);
             r.element_bytes=sizeof(MeshVertex);r.elements=c.vertices.size();r.alignment=alignof(MeshVertex);
             table.resources.push_back(r);++table.totals.vertex_buffers;table.totals.vertex_bytes+=r.bytes;
@@ -870,9 +916,12 @@ void StartCrowd::frame(const RaceSession& session) {
     // 47F4C0 completes at the scene end; 423611 then destroys the NIS
     // controller and its crowd. GO alone does not retire these actors.
     // Both clocks include the authored cinematic when enabled.
+    const bool was_active=data_->active!=0;
     const bool ended=session.start_scene_finished(data_->post_go_frames);
     data_->active=!ended && timing.outcome==RaceOutcome::running?
         data_->commands.owning_draws().size():0;
+    if(was_active!=(data_->active!=0))
+        for(auto& clip:data_->clips)clip.live_vertices=data_->active?clip.vertices.size():0;
     // Keep the dynamic definitions from upload through scene retirement.
     // During the initial world interval they have no visible geometry.
     data_->visible=data_->active&&timing.stage!=RaceStage::none;
@@ -1009,13 +1058,13 @@ float road_start_wheel_phase(float previous,float distance,float radius) noexcep
     constexpr float pi=3.141590118408203125F;
     const float circumference=(radius+radius)*pi;
     const float turns=distance/circumference;
-    // Use the double overload before the binary32 store, as in car_shadow:
-    // the host MinGW fmaf routine does not preserve the fused result.
-    return float(std::fma(double(turns+turns),double(pi),double(previous)));
+    // Both multipliers fit binary32, so their product is exact in binary64.
+    // As in car_shadow, add in binary64 before the binary32 store.
+    return float(double(turns+turns)*double(pi)+double(previous));
 }
 bool advance_road_start_car(float& frame,float seconds,unsigned key_count) noexcept {
     const float end=float(key_count);
-    const bool finished=float(std::fma(double(frame/30.F),.5,double(seconds)))>(end/30.F)*.5F;
+    const bool finished=float(double(frame/30.F)*.5+double(seconds))>(end/30.F)*.5F;
     frame=finished?end:frame+(.5F*seconds)*30.F;
     return finished;
 }
@@ -1048,6 +1097,16 @@ bool load_drift_start_pose(const std::filesystem::path& root,const VehicleTrackC
         out={};out.ground={m[12],m[13],contact.point[2]};out.heading=std::atan2(m[1],m[0]);
         error.clear();return true;
     }catch(const std::exception& e){error=e.what();return false;}
+}
+// Apply the terminal root travel to a fresh presentation copy. This also
+// handles skipped starts and repeated views without feeding phase into physics.
+void StartCrowd::released_wheels(const RaceSession& session,CarAnimationState& animation) const {
+    if(data_->car_travel.empty()||session.start_cinematic())return;
+    for(unsigned w=0;w<kVehicleWheelCount;++w) {
+        const auto radius=session.spec().handling.wheels[w].radius;
+        if(radius>0)animation.wheel_phase[w]=std::remainder(session.animation().wheel_phase[w]+
+            data_->car_travel.back()/radius,6.28318530717958647692);
+    }
 }
 bool StartCrowd::car(const RaceSession& session,VehicleState& out,CarAnimationState* animation) const {
     if(!data_->anchored || data_->car_poses.empty() || !session.start_cinematic())return false;

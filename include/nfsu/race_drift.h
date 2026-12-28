@@ -4,6 +4,8 @@
 #include "nfsu/race_route.h"
 namespace nfsu {
 struct VehicleHandling;
+// The first human retains the lead on equal scores in the two-driver table.
+inline unsigned drift_duel_leader(float first,float second) noexcept {return second>first?1U:0U;}
 struct DriftStanding { std::string name; float score=0; unsigned actor=0; };
 // Virtual opponents: authored zone awards, no physical rival vehicles.
 class DriftCompetition {
@@ -12,6 +14,7 @@ public:
               unsigned grade,float performance,std::uint32_t seed,std::string& error,
               const std::string& player_name="YOU");
     void update(const RaceRouteTrack&,bool reverse,const float position[2],int highest_lap,float player_score);
+    void publish_player(float player_score) noexcept;
     unsigned position() const noexcept;
     const std::array<DriftStanding,4>& standings() const {return standings_;}
 private:

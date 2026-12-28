@@ -150,7 +150,9 @@ foreach(stage IN LISTS NFSU_FRONTEND_PROBE_STAGES)
         VERBATIM)
     list(APPEND NFSU_FRONTEND_PROBE_BLOBS ${blob})
 endforeach()
-add_custom_target(nfsu_switch_frontend_probe_shaders ALL DEPENDS ${NFSU_FRONTEND_PROBE_BLOBS})
+if(NFSU_BUILD_TESTS)
+    add_custom_target(nfsu_switch_frontend_probe_shaders ALL DEPENDS ${NFSU_FRONTEND_PROBE_BLOBS})
+endif()
 
 # This stage may discard only read-only, alpha-blended particle fragments.
 set(race_particle ${NFSU_SHADER_OUTPUT}/race_particle.frag)
@@ -204,7 +206,7 @@ add_custom_target(nfsu_switch_postprocess_shaders ALL DEPENDS ${NFSU_POSTPROCESS
 
 # Water instances select one of sixteen disjoint scissors. Everything else
 # in the vertex stage, including the original projection, is shared.
-set(NFSU_HEAVY_WATER_STAGES water_accumulate.frag water_seed.frag water_resolve.frag)
+set(NFSU_HEAVY_WATER_STAGES water_accumulate.frag water_seed.frag water_resolve.frag smoke_depth.frag smoke_resolve.frag)
 foreach(stage IN LISTS NFSU_HEAVY_WATER_STAGES)
     set(blob ${NFSU_SHADER_OUTPUT}/${stage}.dksh)
     add_custom_command(OUTPUT ${blob}
@@ -559,6 +561,14 @@ endif()
 # Opt-in hardware diagnostic: SDK argument checks plus immediate callback log.
 option(NFSU_SWITCH_FRONTEND_PREFLIGHT "Run isolated first-mesh GPU diagnostic stages" OFF)
 option(NFSU_SWITCH_SPEED_BLUR_PROBE "Compare full RGBA pass pixels from one active NOS frame" OFF)
+option(NFSU_SWITCH_SPIKE_PROBE "Trace per-frame racing spikes" OFF)
+option(NFSU_SWITCH_GRID_PROBE "Include the starting grid in the per-frame spike trace" OFF)
+option(NFSU_SWITCH_DRAG_START_TRACE "Require an event 4 startup journal" OFF)
+foreach(flag IN ITEMS NFSU_SWITCH_SPIKE_PROBE NFSU_SWITCH_GRID_PROBE NFSU_SWITCH_DRAG_START_TRACE)
+    if(${flag})
+        target_compile_definitions(nfsu_switch_race PRIVATE ${flag}=1)
+    endif()
+endforeach()
 option(NFSU_SWITCH_CAMPAIGN_SWEEP "Start the resumable hardware campaign smoke on launch" OFF)
 option(NFSU_SWITCH_CAMPAIGN_FINISH_SWEEP "Exercise finish, results and saves in the campaign sweep" OFF)
 option(NFSU_SWITCH_DEKO_DEBUG "Use deko3d debug validation for the race application" OFF)
@@ -596,7 +606,7 @@ endif()
 if(NFSU_RACE_FXAA)
     target_compile_definitions(nfsu_switch_race PRIVATE NFSU_RACE_FXAA=1)
 endif()
-target_link_libraries(nfsu_switch_race PRIVATE nfsu_race_run nfsu_race_hud nfsu_posix_file_system nfsu_screen_text nfsu_stock_view nfsu_race_audio nfsu_frontend nfsu_frontend_music nfsu_intro_movie nfsu_lan_scene ${NFSU_SWITCH_RACE_DEKO_LIBRARY})
+target_link_libraries(nfsu_switch_race PRIVATE nfsu_race_run nfsu_race_hud nfsu_assets nfsu_posix_file_system nfsu_screen_text nfsu_stock_view nfsu_race_audio nfsu_frontend nfsu_frontend_music nfsu_intro_movie nfsu_lan_scene ${NFSU_SWITCH_RACE_DEKO_LIBRARY})
 if(NFSU_SWITCH_DEKO_DEBUG)
     target_compile_definitions(nfsu_switch_race PRIVATE NFSU_DEKO_DEBUG_DIAGNOSTICS=1)
 endif()
@@ -613,8 +623,47 @@ endif()
 target_compile_definitions(nfsu_switch_race PRIVATE NFSU_RACE_BUILD_TAG="${NFSU_RACE_BUILD_TAG}" NFSU_RACE_WORLD_SHADER=1)
 set_target_properties(nfsu_switch_race PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS ON)
 nfsu_enable_warnings(nfsu_switch_race)
-set(NFSU_RACE_ROMFS ${CMAKE_CURRENT_BINARY_DIR}/race_romfs)
+# Keep the probe contract in the full SDK test build. Only a preflight
+# NRO should depend on those stages or see them in its staging directory.
+if(NFSU_SWITCH_FRONTEND_PREFLIGHT)
+    set(race_folder race_romfs_preflight)
+else()
+    set(race_folder race_romfs_gameplay)
+endif()
+set(NFSU_RACE_ROMFS ${CMAKE_CURRENT_BINARY_DIR}/${race_folder})
 set(NFSU_RACE_ASSETS "")
+# Keep material layouts, environment sampling and lamp projection in sync
+# with the generic shaders. Compile just the selected main function.
+function(nfsu_fast_fragment stage)
+    set(src ${PROJECT_SOURCE_DIR}/shaders/${stage}.glsl)
+    if(ARGC GREATER 1)
+        set(common ${PROJECT_SOURCE_DIR}/shaders/${ARGV1}.frag.glsl)
+        set(entry ${PROJECT_SOURCE_DIR}/shaders/${stage}.inc)
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${common} ${entry})
+        file(READ ${common} original)
+        string(FIND "${original}" "${ARGV2}" boundary)
+        if(boundary LESS 0)
+            message(FATAL_ERROR "Missing fragment specialization boundary in ${common}")
+        endif()
+        string(SUBSTRING "${original}" 0 ${boundary} prefix)
+        file(READ ${entry} body)
+        set(src ${CMAKE_CURRENT_BINARY_DIR}/${stage}.glsl)
+        file(GENERATE OUTPUT ${src} CONTENT "${prefix}${body}")
+    endif()
+    add_custom_command(OUTPUT ${NFSU_SHADER_OUTPUT}/${stage}.dksh
+        COMMAND ${CMAKE_COMMAND} -E make_directory ${NFSU_SHADER_OUTPUT}
+        COMMAND ${NX_UAM_EXE} -s frag -o ${NFSU_SHADER_OUTPUT}/${stage}.dksh ${src}
+        DEPENDS ${src} ${NX_UAM_EXE} VERBATIM)
+    set(NFSU_FAST_STAGES ${NFSU_FAST_STAGES} ${stage} PARENT_SCOPE)
+endfunction()
+set(NFSU_FAST_STAGES "")
+nfsu_fast_fragment(frontend_room.frag)
+nfsu_fast_fragment(frontend_sprite.frag)
+nfsu_fast_fragment(frontend_body.frag frontend_car "void main()")
+nfsu_fast_fragment(race_body.frag car_shaded "// Rounded modulation")
+nfsu_fast_fragment(race_glow.frag textured_opaque "// Renderer-only marker fallback.w=3")
+nfsu_fast_fragment(race_diffuse.frag textured_opaque "// The Switch build selects")
+nfsu_fast_fragment(race_receiver.frag textured_opaque "// The Switch build selects")
 set(race_world_source ${PROJECT_SOURCE_DIR}/shaders/textured_opaque.frag.glsl)
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${race_world_source})
 file(READ ${race_world_source} race_world_glsl)
@@ -623,6 +672,15 @@ if(race_world_generic_main LESS 0)
     message(FATAL_ERROR "Missing generic textured shader entry point")
 endif()
 string(SUBSTRING "${race_world_glsl}" 0 ${race_world_generic_main} race_world_glsl)
+# Use the same HUD equation as the generic 1024u branch, without its
+# unrelated material dispatch. Only race targets package this variant.
+string(REPLACE "void raceHudMain()" "void main()" race_hud_glsl "${race_world_glsl}")
+set(race_hud ${NFSU_SHADER_OUTPUT}/race_hud.frag)
+file(GENERATE OUTPUT ${race_hud}.glsl CONTENT "${race_hud_glsl}\n")
+add_custom_command(OUTPUT ${race_hud}.dksh
+    COMMAND ${NX_UAM_EXE} -s frag -o ${race_hud}.dksh ${race_hud}.glsl
+    DEPENDS ${race_hud}.glsl ${NX_UAM_EXE} VERBATIM)
+list(APPEND NFSU_FAST_STAGES race_hud.frag)
 string(REPLACE "void raceWorldMain()" "void main()" race_world_glsl "${race_world_glsl}")
 set(race_world ${NFSU_SHADER_OUTPUT}/race_world.frag)
 file(GENERATE OUTPUT ${race_world}.glsl CONTENT "${race_world_glsl}\n")
@@ -636,7 +694,36 @@ add_custom_command(OUTPUT ${race_world}.dksh ${race_world}.tgsi
     BYPRODUCTS ${race_world}.raw
     DEPENDS ${race_world}.glsl ${NFSU_SHADER_OUTPUT}/placed_headlight.vert.dksh ${NFSU_SHADER_STAMPS}
         ${NFSU_SHADER_CHECKER} ${NFSU_SHADER_DERIVATIVES} ${NX_UAM_EXE} VERBATIM)
-foreach(stage IN ITEMS placed.vert placed_headlight.vert car_shadow.vert car_shadow.frag textured.frag textured_opaque.frag race_particle.frag race_particle_flat.vert race_particle_flat.frag water_spans.vert ${NFSU_HEAVY_WATER_STAGES} race_world.frag frontend_ui.vert frontend_ui.frag fallback.frag car_shaded.vert car_shaded.frag frontend_car.vert frontend_car.frag sky.vert sky.frag ${NFSU_FRONTEND_PROBE_STAGES} ${NFSU_POSTPROCESS_STAGES})
+# Narrow world variant for unblended, static-UV, alpha-tested foliage.
+string(FIND "${race_world_glsl}" "void main() {" foliage_main)
+if(foliage_main LESS 0)
+    message(FATAL_ERROR "race world main not found")
+endif()
+string(SUBSTRING "${race_world_glsl}" 0 ${foliage_main} foliage_glsl)
+set(foliage_shader ${NFSU_SHADER_OUTPUT}/leaf_kill.frag)
+file(GENERATE OUTPUT ${foliage_shader}.glsl CONTENT "${foliage_glsl}void main() {
+    vec2 uv=inTexcoord;
+    if(frame.options.x!=0u)uv.y=1.0-uv.y;
+    vec4 sampled=texture(baseTexture,uv);
+    uint a=uint(sampled.a*255.0+0.5);
+    if(a<=170u) discard;
+    shadeWorldDiffuse(sampled,a);
+}
+")
+add_custom_command(OUTPUT ${foliage_shader}.dksh ${foliage_shader}.tgsi
+    COMMAND ${NX_UAM_EXE} -s frag -o ${foliage_shader}.raw -t ${foliage_shader}.tgsi ${foliage_shader}.glsl
+    COMMAND ${Python3_EXECUTABLE} ${NFSU_SHADER_DERIVATIVES} ${foliage_shader}.raw ${foliage_shader}.tgsi ${foliage_shader}.dksh
+    COMMAND ${Python3_EXECUTABLE} ${NFSU_SHADER_DERIVATIVES} --check ${foliage_shader}.dksh ${foliage_shader}.tgsi
+    COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/tools/check_cutout_shader.py
+        ${race_world}.dksh ${foliage_shader}.dksh ${foliage_shader}.tgsi
+    BYPRODUCTS ${foliage_shader}.raw
+    DEPENDS ${foliage_shader}.glsl ${race_world}.dksh ${PROJECT_SOURCE_DIR}/tools/check_cutout_shader.py
+        ${NFSU_SHADER_DERIVATIVES} ${NX_UAM_EXE} VERBATIM)
+set(NFSU_RACE_STAGES placed.vert placed_headlight.vert car_shadow.vert car_shadow.frag textured.frag textured_opaque.frag race_particle.frag race_particle_flat.vert race_particle_flat.frag water_spans.vert ${NFSU_HEAVY_WATER_STAGES} race_world.frag leaf_kill.frag ${NFSU_FAST_STAGES} frontend_ui.vert frontend_ui.frag fallback.frag car_shaded.vert car_shaded.frag frontend_car.vert frontend_car.frag sky.vert sky.frag ${NFSU_POSTPROCESS_STAGES})
+if(NFSU_SWITCH_FRONTEND_PREFLIGHT)
+    list(APPEND NFSU_RACE_STAGES ${NFSU_FRONTEND_PROBE_STAGES})
+endif()
+foreach(stage IN LISTS NFSU_RACE_STAGES)
     set(blob ${NFSU_RACE_ROMFS}/shaders/${stage}.dksh)
     add_custom_command(OUTPUT ${blob}
         COMMAND ${CMAKE_COMMAND} -E make_directory ${NFSU_RACE_ROMFS}/shaders
@@ -657,9 +744,11 @@ add_custom_command(OUTPUT ${NFSU_RACE_ROMFS}/performance1.txt
 list(APPEND NFSU_RACE_ASSETS ${NFSU_RACE_ROMFS}/performance1.txt)
 add_custom_target(nfsu_switch_race_romfs DEPENDS ${NFSU_RACE_ASSETS})
 set_target_properties(nfsu_switch_race_romfs PROPERTIES
-    DKP_ASSET_FOLDER race_romfs DKP_ASSET_FILES "${NFSU_RACE_ASSETS}")
+    DKP_ASSET_FOLDER ${race_folder} DKP_ASSET_FILES "${NFSU_RACE_ASSETS}")
+# libnx NACP display_version is a NUL-terminated 16-byte field.
+string(SUBSTRING "${NFSU_RACE_BUILD_TAG}" 0 15 race_display_version)
 nx_generate_nacp(OUTPUT nfsu_switch_race.nacp NAME "nfsu_switch_race"
-    AUTHOR "nfsu_switch contributors" VERSION "0.1.0")
+    AUTHOR "nfsu_switch contributors" VERSION "${race_display_version}")
 nx_create_nro(nfsu_switch_race NACP nfsu_switch_race.nacp ROMFS nfsu_switch_race_romfs)
 
 # Standalone engineering room. No career menu or save changes are involved.
@@ -735,10 +824,45 @@ if(NFSU_BUILD_TESTS)
     add_test(NAME nfsu_switch_race_embedded_shaders
         COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/tests/switch_embedded_shaders_tests.py
             --nro ${CMAKE_CURRENT_BINARY_DIR}/nfsu_switch_race.nro
+            --replay ${NFSU_RACE_INPUT} --performance-replay ${NFSU_PERFORMANCE_INPUT}
+            --stages ${NFSU_RACE_STAGES} --preflight $<BOOL:${NFSU_SWITCH_FRONTEND_PREFLIGHT}>
             --shaders ${NFSU_SHADER_OUTPUT}
             --source ${CMAKE_CURRENT_SOURCE_DIR}/race_main.cpp
             --renderer ${CMAKE_CURRENT_SOURCE_DIR}/deko_renderer.cpp)
     set_tests_properties(nfsu_switch_race_embedded_shaders PROPERTIES TIMEOUT 60)
+
+    # Never stage a diagnostic NRO, including settings inherited from a
+    # reused SDK build tree. The engineering targets remain independent.
+    set(race_overrides "")
+    foreach(flag IN ITEMS NFSU_SWITCH_FRONTEND_PREFLIGHT NFSU_SWITCH_SPEED_BLUR_PROBE
+            NFSU_SWITCH_CAMPAIGN_SWEEP NFSU_SWITCH_CAMPAIGN_FINISH_SWEEP
+            NFSU_SWITCH_SPIKE_PROBE NFSU_SWITCH_GRID_PROBE NFSU_SWITCH_DRAG_START_TRACE
+            NFSU_SWITCH_DEKO_DEBUG NFSU_SPLIT_DIAGNOSTICS NFSU_RACE_FPS_OVERLAY
+            NFSU_RACE_FXAA NFSU_RACE_MSAA2 NFSU_RACE_MSAA8)
+        if(${flag})
+            string(APPEND race_overrides " ${flag}")
+        endif()
+    endforeach()
+    if(race_overrides STREQUAL "")
+        # The cache alone cannot see -D switches injected by CXXFLAGS,
+        # toolchain flags or response files. Check the actual preprocessing
+        # environment of every race translation unit before creating its NRO.
+        target_compile_options(nfsu_switch_race PRIVATE
+            -include "${CMAKE_CURRENT_SOURCE_DIR}/gameplay_flags.h")
+        set(flags_probe "${CMAKE_CURRENT_BINARY_DIR}/release_flags_probe.cpp")
+        file(GENERATE OUTPUT "${flags_probe}" CONTENT "// Probe the actual gameplay compile options.\n")
+        add_test(NAME nfsu_switch_release_flags COMMAND ${CMAKE_COMMAND}
+            "-DCXX=${CMAKE_CXX_COMPILER}" "-DSOURCE=${flags_probe}"
+            "-DFLAGS=${CMAKE_CXX_FLAGS} $<$<CONFIG:Release>:${CMAKE_CXX_FLAGS_RELEASE}>"
+            "-DOPTIONS=$<TARGET_PROPERTY:nfsu_switch_race,COMPILE_OPTIONS>"
+            -P "${PROJECT_SOURCE_DIR}/tests/switch_release_flags.cmake")
+    endif()
+    add_custom_target(nfsu_switch_release
+        COMMAND ${CMAKE_COMMAND} "-DOVERRIDES=${race_overrides}" "-DCONFIG=$<CONFIG>"
+            "-DBUILD_DIR=${CMAKE_BINARY_DIR}" "-DCTEST=${CMAKE_CTEST_COMMAND}"
+            -P ${PROJECT_SOURCE_DIR}/cmake/switch_release.cmake
+        DEPENDS nfsu_switch_race_nro USES_TERMINAL VERBATIM)
+
     add_test(NAME nfsu_switch_vertex_locations
         COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/tests/switch_vertex_locations_tests.py
             --root ${PROJECT_SOURCE_DIR})

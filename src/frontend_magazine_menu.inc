@@ -15,8 +15,9 @@ void FrontendArt::Impl::draw_magazine_menu(Canvas canvas,const CareerProfile& pr
         {"Mag_Title_DATA",magazine_names.at(index)},{"Mag_blurb",earned?magazine_blurbs.at(index):magazine_locked},
         {"MagazineScreen_Title","MAGAZINES"},{"HelpIcon",""},{"button_icon",""},{"button","OK"},
         {"VIEWMAGAZINEINSTRUCTION","View Magazine"},
-        {"Controls",menu.notice()?"A: Continue   B: Skip rewards":menu.album()?
-            "D-pad: Select   A: View   B: Underground menu":"Left / Right: Select   A: View   B: Skip rewards"}
+        {"Controls",menu.notice()?"A: Continue   B: Back":menu.album()?
+            "D-pad: Select   A: View   B: Underground menu":
+            menu.count()==1?"A: View   B: Back":"Left / Right: Select   A: View   B: Back"}
     };
     for(unsigned row=0;row<8;++row) {
         const auto number=menu.first_visible()+row+1;

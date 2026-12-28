@@ -28,6 +28,34 @@ void check(bool okay, const char* name) {
     if (!okay) { std::fprintf(stderr, "race HUD: %s\n", name); ++failures; }
 }
 
+void test_boost_order() {
+    using namespace nfsu;
+    RaceHudAtlas atlas;
+    atlas.boost_ready=true;
+    for(unsigned bars:{2U,6U})for(unsigned charge:{0U,3000U,8000U}) {
+        const NitrousSnapshot nos{8000,charge,false,true};
+        RaceHudFrame sprites;
+        append_race_boost_hud(atlas,nos,false,0,1280,720,sprites,bars);
+        check(sprites.quads==bars+1,"NOS bars and label generated");
+        constexpr unsigned capacity=kRaceHudMaxQuads;
+        for(unsigned base:{1U,9U,capacity-bars,capacity-1,capacity}) {
+            RaceHudFrame frame;
+            frame.quads=base;
+            for(unsigned i=0;i<base*4;++i)frame.vertices[i].px=float(i+1);
+            append_race_boost_hud(atlas,nos,false,0,1280,720,frame,bars);
+            const unsigned added=std::min(bars,capacity-base);
+            check(frame.quads==std::min(capacity,base+bars+1),"boost respects HUD capacity");
+            check(!std::memcmp(&frame.vertices[4],sprites.vertices.data(),added*4*sizeof(TrackVertex)),
+                  "NOS segments follow first gauge quad in authored order");
+            for(unsigned i=0;i<base*4;++i)
+                check(frame.vertices[i+(i<4?0:added*4)].px==float(i+1),"active gauge vertices stay ordered");
+            if(base+bars<capacity)
+                check(!std::memcmp(&frame.vertices[(base+bars)*4],&sprites.vertices[bars*4],4*sizeof(TrackVertex)),
+                      "NOS label remains above the gauge");
+        }
+    }
+}
+
 struct Point { double x, y; };
 
 std::pair<Point, Point> needle_ends(const nfsu::RaceHudFrame& frame,
@@ -475,6 +503,10 @@ bool fresh_capture_outside(const std::filesystem::path& root,
     namespace fs=std::filesystem;
     std::error_code error;
     if (!fs::is_directory(root,error) || error) return false;
+    // Resolve both ends before comparing identities. In particular a build
+    // directory can be a junction to a different drive on Windows.
+    fs::path protected_dir;
+    if (!resolved_directory(root,protected_dir)) return false;
     const auto target=fs::absolute(out,error);
     if (error) return false;
 #ifdef _WIN32
@@ -496,7 +528,7 @@ bool fresh_capture_outside(const std::filesystem::path& root,
             fs::path physical;
             if (!resolved_directory(parent,physical)) return false;
             while (!physical.empty()) {
-                if (fs::equivalent(root,physical,error) || error) return false;
+                if (fs::equivalent(protected_dir,physical,error) || error) return false;
                 const auto next=physical.parent_path();
                 if (next==physical) break;
                 physical=next;
@@ -646,6 +678,36 @@ void test_standings() {
         RaceGapActor player{.5F,false,0,0},ahead{.55F,false,0,0},behind{.45F,false,0,0};
         check(race_gap_ticks(map,ahead,player,20000)<-19990,"ahead gap is negative");
         check(race_gap_ticks(map,behind,player,20000)>19990,"behind gap is positive");
+        RaceSplitNotice split;
+        RaceStandings order;order.count=3;order.order={{1,0,2,3}};
+        std::array<RaceGapActor,4> cars{{player,ahead,behind,{}}};
+        RaceTimingState timing;timing.racers.resize(3);timing.go_valid=true;
+        timing.step_ticks=20000;timing.now_ticks=20067;
+        split.update(map,cars,order,0,timing);
+        check(!split.ticks,"no split without a pulse");
+        timing.racers[0].new_checkpoint=true;
+        split.update(map,cars,order,0,timing);
+        check(split.ticks>19990&&split.scale(20000)==0,"red deficit starts on checkpoint");
+        timing.racers[0].new_checkpoint=false;
+        cars[1].progress=.65F;timing.now_ticks+=4000;
+        split.update(map,cars,order,0,timing);
+        check(split.ticks<20010&&split.ticks>19990&&split.scale(timing.now_ticks)==1,
+              "split holds the crossing despite live gap changes");
+        check(split.scale(27000)==0,"split animation expires");
+        timing.racers[1].new_lap=true;
+        split.update(map,cars,order,1,timing);
+        check(split.ticks<-59990&&split.ticks>-60010,"leader sees green gap to second on lap");
+        cars[1]={1,true,1,19000};
+        timing.racers[0].new_checkpoint=true;
+        split.update(map,cars,order,0,timing);
+        check(split.since==timing.step_ticks&&split.ticks==race_gap_ticks(map,cars[0],cars[1],20000),
+              "finished leader gap uses crossing time, not the following step");
+        cars[1]=player;
+        split.update(map,cars,order,1,timing);
+        check(!split.ticks,"no split when tied");
+        order.count=1;order.order[0]=0;timing.racers[0].new_checkpoint=true;
+        split.update(map,cars,order,0,timing);
+        check(!split.ticks,"solo driver has no leader split");
         player.progress=1.01F;ahead.progress=.99F;
         check(std::abs(race_gap_ticks(map,ahead,player,0)-8000)<10,"gap continuous across finish line");
         player={2,true,2,400000};ahead={2,true,2,392000};
@@ -762,6 +824,7 @@ int main(int argc,char** argv) {
     test_dial();
     test_rpm();
     test_needle_cadence();
+    test_boost_order();
     test_published_speed();
     test_needle_over_scale();
     test_gear_and_speed();

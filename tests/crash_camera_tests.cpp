@@ -25,6 +25,245 @@ struct Road:CrashCameraRoadSource {
 }
 namespace nfsu {
 struct RaceWorldContactProbe {
+    static void rollover_clock(const VehicleTrackCourse& course) {
+        // Hold a slow inverted pose. Isolate the frame policy from roof
+        // bounce, wheel support, camera placement and solver subdivision.
+        auto race=std::make_unique<RaceSession>(course);
+        auto& v=race->vehicle_;
+        for(unsigned hz:{20U,30U,60U,150U,0U}) {
+            check(v.start(course.start),"rollover clock setup");
+            auto car=v.state_;car.position.z+=2;car.velocity={};
+            car.orientation={0,1,0,0};
+            VehicleInput input;input.world_clock_valid=true;
+            const auto frame=[&](float dt) {
+                input.world_frame_seconds=dt;
+                VehicleTrackTelemetry t{};
+                v.run_tick(car,input,t);
+                return t.reset;
+            };
+            // A brief upright interval cancels the previous exposure.
+            for(int i=0;i<8;++i)frame(1.F/20.F);
+            car.orientation={1,0,0,0};frame(1.F/60.F);
+            car.orientation={0,1,0,0};
+            const unsigned count=hz?hz:40;
+            bool early=false;
+            for(unsigned i=0;i<count;++i) {
+                const float dt=hz?1.F/hz:(i%2?1.F/30.F:1.F/60.F);
+                early|=frame(dt)!=VehicleTrackReset::none;
+            }
+            check(!early&&v.pending_==VehicleTrackReset::upside_down,
+                  "one world second queues rollover recovery at every frame rate");
+            check(frame(1.F/60.F)==VehicleTrackReset::upside_down&&v.last_reset().performed,
+                  "rollover recovery remains deferred until the next tick");
+        }
+    }
+
+    static void clean_contact(const VehicleTrackCourse& course,unsigned first,unsigned second,
+                              float impulse,unsigned kind,bool clean) {
+        auto s=std::make_unique<RaceSession>(course);
+        std::string error;
+        if(!s->start(error)){check(false,"clean-contact fixture starts");return;}
+        std::array<RaceStyleRule,kRaceStyleKinds> rules{};
+        for(unsigned i:{17U,18U,19U}) {rules[i].enabled=true;rules[i].rate=1;}
+        s->style_.configure(rules);
+        auto& t=s->timing_;auto& row=t.racers[0];
+        t.stage=RaceStage::racing;t.outcome=RaceOutcome::running;
+        row.new_checkpoint=row.new_lap=true;s->update_style();
+        row.new_checkpoint=row.new_lap=false;
+        auto& pair=s->pair_frame_.pairs[0];s->pair_frame_.count=1;
+        pair.first=first;pair.second=second;pair.other_kind=std::uint8_t(kind);
+        pair.contact.applied=true;pair.contact.impulse[0]=impulse;
+        s->update_style();
+        s->pair_frame_.count=0;
+        row.new_checkpoint=row.new_lap=true;row.status=RacerStatus::normal_completion;
+        row.finish_valid=true;row.position=1;t.outcome=RaceOutcome::finished;s->update_style();
+        for(unsigned i:{17U,18U,19U})check(s->style().item(i).total==(clean?1:0),
+            "clean section/lap/race uses either car slot but ignores unrelated and weak impacts");
+    }
+    static void knockout_statistics(const VehicleTrackCourse& course,const RaceRivalSetup& rival) {
+        const auto& route=course.route;
+        for(unsigned winner:{0U,1U})for(bool equal:{false,true}) {
+            auto s=std::make_unique<RaceSession>(course);
+            std::string error;
+            if(!s->set_lap_knockout(true,error,1)||!s->set_rivals({rival},error)||!s->start(error)) {
+                check(false,"two-driver knockout starts");return;
+            }
+            auto& t=s->timing_;
+            t.stage=RaceStage::racing;t.go_valid=t.race_start_valid=true;
+            t.step=100;t.race_start_ticks=4000;t.now_ticks=204000;
+            RaceProgressEvent events[2][2]{};
+            RaceTimingInput inputs[2]{};
+            for(unsigned i=0;i<2;++i) {
+                auto& r=t.racers[i];r.crossing_valid[0]=true;r.crossing_ticks[0]=t.race_start_ticks;
+                // The slower car can cross earlier but be behind at the cut.
+                const float metres=equal?(i==winner?.14F:.12F):(i==winner?.8F:.4F);
+                const float percent=route.boundaries.at(route.finish).percent+100*metres/route.spline.path_length;
+                auto& p=const_cast<RaceProgress&>((i?s->rival(0):*s).progress());
+                p.lap=p.max_lap=1;p.previous_percent=percent;
+                events[i][0].kind=RaceEventKind::crossed_forward;
+                events[i][0].index=route.finish;events[i][0].lap=1;events[i][0].percent=percent;
+                events[i][1]=events[i][0];events[i][1].kind=RaceEventKind::lap_complete;
+                inputs[i]={events[i],2,equal?40.F:i==winner?80.F:20.F};
+            }
+            s->update_standings();
+            auto config=s->timing_config_;config.ticks_per_step=133;
+            std::vector<RaceTimingEvent> notices;
+            if(!step_race_timing(route,config,t,inputs,notices,error,s->standings_.order.data())) {
+                check(false,"same-step knockout timing");return;
+            }
+            const auto& lead=t.racers[winner];const auto& out=t.racers[1-winner];
+            check(lead.position==1&&lead.finish_valid&&out.position==2&&!out.finish_valid&&
+                out.status==RacerStatus::knocked_out&&out.lap_ticks[1]>0&&
+                (equal?lead.lap_ticks[1]==out.lap_ticks[1]:lead.lap_ticks[1]>out.lap_ticks[1]),
+                "classification by progress despite tied or earlier eliminated crossing");
+            RaceResultStatistics stats;stats.observe(*s);
+            const auto a=stats.values(*s,"winner",winner),b=stats.values(*s,"out",1-winner);
+            check(a.at("PositionAfterEachLap_1")=="1"&&a.at("Data_7")=="1"&&
+                b.at("PositionAfterEachLap_1")=="2"&&b.at("Data_7")=="0"&&
+                b.at("Data_2")=="Knocked Out"&&b.at("AllLapTimes_1")==format_race_ticks(out.lap_ticks[1]),
+                "knockout has one final lap leader and preserves the losing split and status");
+        }
+    }
+    static void knockout_intermediate_statistics(const VehicleTrackCourse& course,const RaceRivalSetup& rival) {
+        auto third=rival;third.pose.ground.y+=8;third.name="third";
+        const auto& route=course.route;
+        for(unsigned scenario:{0U,1U,2U}) {
+            auto s=std::make_unique<RaceSession>(course);
+            std::string error;
+            if(!s->set_lap_knockout(true,error,2)||!s->set_rivals({rival,third},error)||!s->start(error)) {
+                check(false,"three-driver knockout starts");return;
+            }
+            auto& t=s->timing_;
+            t.stage=RaceStage::racing;t.go_valid=t.race_start_valid=true;
+            t.step=100;t.race_start_ticks=4000;
+            auto config=s->timing_config_;config.ticks_per_step=133;
+            const unsigned last=scenario?2:0,first=scenario?0:1,second=first+1;
+            RaceResultStatistics stats;
+            for(int lap:{1,2}) {
+                t.now_ticks=t.race_start_ticks+lap*200000;
+                RaceProgressEvent events[3][2]{};
+                RaceTimingInput inputs[3]{};
+                for(unsigned i=0;i<3;++i) {
+                    auto& r=t.racers[i];
+                    if(lap==1){r.crossing_valid[0]=true;r.crossing_ticks[0]=t.race_start_ticks;}
+                    else if(i==last||(scenario==2&&i==first))continue;
+                    const bool behind=i==(lap==1?last:first);
+                    const bool tie=lap==1&&scenario==0;
+                    const float metres=tie?(behind?.12F:.14F):(behind?.4F:.8F);
+                    const float percent=route.boundaries.at(route.finish).percent+100*metres/route.spline.path_length;
+                    auto& p=const_cast<RaceProgress&>((i?s->rival(i-1):*s).progress());
+                    p.lap=p.max_lap=lap;p.previous_percent=percent;
+                    events[i][0].kind=RaceEventKind::crossed_forward;
+                    events[i][0].index=route.finish;events[i][0].lap=lap;events[i][0].percent=percent;
+                    events[i][1]=events[i][0];events[i][1].kind=RaceEventKind::lap_complete;
+                    inputs[i]={events[i],2,tie?40.F:behind?20.F:80.F};
+                }
+                s->update_standings();
+                std::vector<RaceTimingEvent> notices;
+                if(!step_race_timing(route,config,t,inputs,notices,error,s->standings_.order.data())) {
+                    check(false,"three-driver knockout timing");return;
+                }
+                stats.observe(*s);
+                const auto stamp=t.racers[first].lap_ticks[1];
+                check(t.racers[last].position==3&&t.racers[last].status==RacerStatus::knocked_out&&
+                      stamp==t.racers[second].lap_ticks[1]&&
+                      (scenario?t.racers[last].lap_ticks[1]<stamp:t.racers[last].lap_ticks[1]==stamp),
+                      "third place despite a tied or earlier first lap");
+                check(stats.sample(first).positions[1]==1&&stats.sample(second).positions[1]==2&&
+                      stats.sample(last).positions[1]==3&&stats.values(*s,"out",last).at("Data_7")=="0",
+                      "first cut reserves third and ranks tied survivors without duplicates");
+            }
+            check(stats.sample(second).positions[2]==1&&stats.sample(first).positions[2]==(scenario==2?0U:2U)&&
+                  stats.values(*s,"first",first).at("Data_7")=="1"&&stats.values(*s,"second",second).at("Data_7")=="1",
+                  "second cut preserves the first leader even when it loses before the finish line");
+            RaceResultStatistics late;late.observe(*s);
+            for(unsigned i=0;i<3;++i)check(late.sample(i).positions==stats.sample(i).positions,
+                "later elimination does not change a previous lap when sampling at the finish");
+        }
+    }
+    static void knockout_mass_cut(const VehicleTrackCourse& course,const RaceRivalSetup& rival) {
+        auto third=rival,fourth=rival;third.pose.ground.y+=8;fourth.pose.ground.y+=16;
+        third.name="third";fourth.name="fourth";
+        auto s=std::make_unique<RaceSession>(course);
+        std::string error;
+        if(!s->set_lap_knockout(true,error,3)||!s->set_rivals({rival,third,fourth},error)||!s->start(error)) {
+            check(false,"four-driver knockout starts");return;
+        }
+        auto& t=s->timing_;
+        t.stage=RaceStage::racing;t.go_valid=t.race_start_valid=true;
+        t.step=100;t.now_ticks=t.race_start_ticks=4000;
+        for(auto& r:t.racers){r.crossing_valid[0]=true;r.crossing_ticks[0]=t.race_start_ticks;}
+        RaceResultStatistics stats;
+        const auto cross=[&](std::array<int,4> laps) {
+            t.now_ticks+=100000;
+            RaceProgressEvent events[4][2]{};
+            RaceTimingInput inputs[4]{};
+            for(unsigned i=0;i<4;++i)if(laps[i]) {
+                const int finish=course.route.finish;
+                events[i][0]={RaceEventKind::crossed_forward,0,finish,laps[i],course.route.boundaries.at(finish).percent};
+                events[i][1]=events[i][0];events[i][1].kind=RaceEventKind::lap_complete;
+                inputs[i]={events[i],2,40.F};
+            }
+            const unsigned order[]={1,2,3,0};
+            std::vector<RaceTimingEvent> notices;
+            if(!step_race_timing(course.route,s->timing_config_,t,inputs,notices,error,order))return false;
+            stats.observe(*s);return true;
+        };
+        // No cut until the winner finishes. Both stragglers cross lap one
+        // on that tick, ahead of its original leader but two laps down.
+        check(cross({1,0,0,0})&&cross({0,1,0,0})&&cross({0,2,0,0})&&
+              stats.sample(0).positions[1]==1&&!t.racers[0].position,"lap one led before mass cut");
+        check(cross({0,3,1,1})&&t.racers[0].position==4&&t.racers[1].position==1&&
+              t.racers[2].position==2&&t.racers[3].position==3,"three eliminations at the final cut");
+        RaceResultStatistics late;late.observe(*s);
+        for(unsigned i=0;i<4;++i)check(stats.sample(i).positions[1]==i+1&&late.sample(i).positions[1]==i+1,
+            "final mass cut preserves all first lap ranks when late crossings trigger a recount");
+        check(stats.values(*s,"fourth",0).at("Data_7")=="1"&&stats.values(*s,"winner",1).at("Data_7")=="2",
+              "lapped first leader keeps its lap led");
+    }
+    static void result_consistency(const VehicleTrackCourse& course,const RaceRivalSetup& rival) {
+        auto third=rival;third.pose.ground.y+=8;third.name="third";
+        auto session=std::make_unique<RaceSession>(course);
+        auto& s=*session;
+        std::string error;
+        if(!s.set_rivals({rival,third},error)||!s.start(error)){check(false,"three-driver result fixture");return;}
+        auto& t=s.timing_;auto& a=t.racers[0];auto& b=t.racers[1];auto& c=t.racers[2];
+        statistics_clock(s);t.step=100;
+        RaceResultStatistics stats;
+        b.lap_ticks[1]=b.lap_total_ticks[1]=200000;stats.observe(s);
+        a.lap_ticks[1]=a.lap_total_ticks[1]=200000;++t.step;stats.observe(s);
+        check(stats.sample(0).positions[1]==1&&stats.sample(1).positions[1]==2,
+            "equal intermediate totals in adjacent updates use authority order");
+        t.race_start_valid=true;t.race_start_ticks=0;t.now_ticks=400000;
+        t.outcome=RaceOutcome::finished;
+        a.status=RacerStatus::normal_completion;a.finish_valid=true;a.position=1;a.finish_ticks=400000;
+        s.gap_map_.valid=true;s.gap_map_.rate.fill(1);s.gap_map_.lap_seconds=50;
+        s.gap_actors_[0]={2,true,2,400000};s.gap_actors_[1]={1,false,1,0};
+        const auto rows=s.result_rows();
+        const auto table=post_race_report(s,{},{},0);
+        const auto details=stats.values(s,"other",1);
+        check(rows.size()==3&&rows[1].total_estimated&&!rows[1].total_valid&&
+            details.at("Data_1")==format_race_ticks(rows[1].total_ticks)&&
+            details.at("Data_2")==table.at("Lead2")&&details.at("RaceFinishedPosition")=="02",
+            "projected rival keeps total, place and gap in Statistics");
+        // The second car crosses earlier by clock but loses by progress.
+        b.status=RacerStatus::normal_completion;b.position=2;b.finish_valid=true;b.finish_ticks=399920;
+        s.drag_=true;
+        check(stats.values(s,"other",1).at("Data_2")==post_race_time(0,true),
+            "negative drag gap clamps just like the standings");
+        s.drag_=false;
+        c.status=RacerStatus::normal_completion;c.position=3;c.finish_valid=true;c.finish_ticks=440000;
+        check(stats.values(s,"third",2).at("Data_2")==post_race_time(40000,true),
+            "third driver measures gap from classified winner rather than minimum stamp");
+        a.highest_lap=b.highest_lap=2;
+        a.lap_ticks[2]=200000;b.lap_ticks[2]=199920;
+        a.lap_total_ticks[2]=a.finish_ticks;b.lap_total_ticks[2]=b.finish_ticks;
+        ++t.step;stats.observe(s);
+        const auto winner=stats.values(s,"winner"),loser=stats.values(s,"other",1);
+        check(winner.at("Data_7")=="2"&&loser.at("Data_7")=="0"&&
+            winner.at("PositionAfterEachLap_2")=="1"&&loser.at("PositionAfterEachLap_2")=="2"&&
+            loser.at("PositionAfterEachLap_1")=="2","unique intermediate ranks and classified final lap");
+    }
     static void statistics_clock(RaceSession& s) {
         s.frame_seconds_=double(1.F/60.F*.4F);s.timing_.go_valid=true;s.timing_.go_step=0;
         const_cast<VehicleState&>(s.car()).velocity={400,0,0};
@@ -44,13 +283,53 @@ struct RaceWorldContactProbe {
         check(s.vehicle_.start(c),"airborne session placement accepted");
         s.crash_camera_.contact(35,true,s.timing_.now_ticks,true,c,0,r,s.camera_world_);
     }
+    static void contact_direction(RaceSession& run,unsigned before,unsigned after) {
+        auto& v=run.vehicle_;
+        auto& car=v.state_;
+        car.position={80,40,12};car.velocity={-40,0,0};
+        car.owner_motion.heading=32768;car.owner_speeds.forward=40;
+        car.published_support=before;
+        v.defer_body_contacts(true);
+        VehicleTrackTelemetry t{};
+        v.run_tick(car,{},t);
+        check(!v.progress().wrong_way,"no transient direction before shared contacts");
+        car.published_support=after;
+        v.publish_world_direction();
+        check(v.progress().wrong_way==(after==4),"wrong way reads final contact count");
+        unsigned on=0,off=0;
+        for(const auto& e:v.events()) {
+            on+=e.kind==RaceEventKind::wrong_way_on;
+            off+=e.kind==RaceEventKind::wrong_way_off;
+        }
+        check(on==unsigned(after==4)&&!off,"no stale direction events");
+    }
+    static void flight_direction(RaceSession& s,bool wrong,bool backwards,bool accelerate=false) {
+        auto c=s.car();
+        c.position={80,40,22};c.velocity={backwards?-40.:40.,0,3};
+        if(backwards)c.orientation={0,0,0,1};else c.orientation={1,0,0,0};
+        c.collision_state=0;c.published_support=0;c.rigid_body_ready=false;
+        if(accelerate) {
+            c.wheels[0].spin=150;
+            c.wheels[0].prepared_torque=800;
+            c.wheels[0].prepared_sliding=true;
+        }
+        check(s.vehicle_.start(c),"flight direction placement");
+        s.vehicle_.progress_.wrong_way=wrong;
+    }
     static void split_flight(RaceSession& s) {
+        // P2 just turned back on course. Its own clock runs before the
+        // shared contact pass that clears the world's wrong-way flag.
         for(auto* driver:{&s,s.rivals_[0].get()}) {
-            auto c=driver->car();c.position.z+=40;c.velocity={40,0,10};
+            auto c=driver->car();
+            c.position={80,driver==&s?40.:52.,42};c.velocity={40,0,10};
+            c.orientation={1,0,0,0};
             c.collision_state=0;c.published_support=0;c.rigid_body_ready=false;
             c.owner_speeds.magnitude=41;
             check(driver->vehicle_.start(c),"split airborne actor placement accepted");
         }
+        s.rivals_[0]->vehicle_.progress_.wrong_way=true;
+        s.rivals_[0]->timing_.racers[0].wrong_way=true;
+        s.timing_.racers[1].wrong_way=true;
     }
 };
 }
@@ -129,8 +408,8 @@ int main(){
         "sample below converted three-second threshold retains first shot");
     check(camera.update(36000,6,true,c,stock_240sx_handling(),0,20,road,world,{},view)&&camera.event()==6,
         "an unsampled frame cannot switch to the second shot");
-    check(camera.update(36400,13,true,c,stock_240sx_handling(),0,20,road,world,{},view)&&camera.event()==7,
-        "next sampled frame above threshold starts the second shot");
+    check(camera.update(36400,13,true,c,stock_240sx_handling(),0,20,road,world,{},view,false,true)&&camera.event()==7,
+        "wrong way does not block an active impact shot from switching to the second view");
     check(!camera.consume_damage_reset(),"second shot preserves the cracked glass");
     check(view.eye.z==12,"second shot retains the falling car height sampled during the first shot");
     check(!camera.update(36002,2,false,c,stock_240sx_handling(),0,20,road,world,{},view)&&camera.event()==0,"finish or disabled mode restores ordinary view immediately");
@@ -152,6 +431,14 @@ int main(){
     // Real RaceSession: change slice count4->2->4 without losing a publication.
     std::string error;VehicleTrackCourse course;
     check(build_vehicle_proving_ground(course,error),"shared-world fixture loads");
+    RaceWorldContactProbe::rollover_clock(course);
+    for(unsigned other:{1U,50U}) {
+        RaceWorldContactProbe::clean_contact(course,0,other,11,0,false);
+        RaceWorldContactProbe::clean_contact(course,other,0,11,0,false);
+        RaceWorldContactProbe::clean_contact(course,other,0,10,0,true);
+    }
+    RaceWorldContactProbe::clean_contact(course,1,2,11,0,true);
+    RaceWorldContactProbe::clean_contact(course,1,0,11,1,true);
     RaceCameraWorld native_ground(course.world);float ground_height=99.F;
     check(native_ground.ground({{100000.F,100000.F,20.F}},ground_height)&&ground_height==0.F,
         "original valid no-hit returns height zero instead of aborting camera prediction");
@@ -168,6 +455,65 @@ int main(){
         RaceCrashCamera jump;jump.configure(1003,kCrashCameraDefaultIntensity);
         check(jump.update(4000,5,true,airborne,stock_240sx_handling(),0,0,road,native_ground,{},view)&&jump.event()==6,
             "airborne periodic update requests a jump cinematic through the real ground adapter");
+    }
+    // 430E00 on the eastbound straight. Heading and motion need not agree.
+    const auto direction=[&](bool was_wrong,std::uint16_t heading,float forward,float vx,unsigned wheels){
+        RaceProgress progress;
+        const float xy[]{80,40};
+        start_race_progress(course.route,course.track,xy,progress);
+        progress.wrong_way=was_wrong;
+        const RaceRouteMotion motion{heading,vx,0,forward,12,wheels};
+        std::vector<RaceProgressEvent> events;
+        RaceDirectionCheck pending;
+        step_race_progress(course.route,course.track,progress,xy,1.F/60.F,events,&pending);
+        publish_race_direction(pending,progress,motion,events);
+        return progress.wrong_way;
+    };
+    check(!direction(false,0,40,40,4),"normal approach");
+    check(direction(false,32768,40,-40,4),"backwards approach latches wrong way");
+    check(!direction(false,32768,40,-40,3),"partial contact cannot latch wrong way");
+    check(!direction(false,0,-40,-40,4),"reversing with nose forward");
+    check(!direction(false,32768,-40,40,4),"sliding with nose backwards");
+    check(direction(true,32768,2,-2,4),"slow wrong-way approach retains the flag");
+    check(direction(true,32768,40,-40,0),"wrong-way flag survives takeoff");
+    check(!direction(true,0,40,40,0),"realignment clears wrong way in the air");
+    for(unsigned before:{3U,4U}) {
+        RaceSession contact(course);
+        check(contact.start(error),"contact direction setup");
+        RaceWorldContactProbe::contact_direction(contact,before,7-before);
+    }
+    {
+        RaceSession run(course);
+        check(run.start(error),"wheel derivative setup");
+        while(race_car_held(run.timing()))check(run.advance({},error),"wheel derivative countdown");
+        RaceWorldContactProbe::flight_direction(run,false,false,true);
+        const float initial_phase=float(run.animation().wheel_phase[0]);
+        const float initial_spin=float(run.car().wheels[0].spin);
+        check(run.advance({},error),"wheel derivative flight");
+        float phase=initial_phase, spin=initial_spin;
+        for(const auto& slice:run.physics_telemetry()) {
+            phase=float(double(phase)+double(float(slice.model.solver_dt))*spin);
+            spin=float(slice.model.wheels[0].spin);
+        }
+        check(std::abs(spin-initial_spin)>.01F,"wheel accelerated during the frame");
+        check(std::abs(run.animation().wheel_phase[0]-phase)<1e-6,
+              "jump prediction reads the pre-acceleration integral of wheel zero");
+    }
+    // 420E3D runs the actor before the view writes its next wrong-way flag.
+    for(bool previous:{false,true})for(bool backwards:{false,true}) {
+        RaceSession run(course);
+        check(run.set_crash_camera(&road,128,1003,error)&&run.start(error),"jump direction setup");
+        while(race_car_held(run.timing())||((run.timing().step+3)&7)!=0)
+            check(run.advance({},error),"jump direction alignment");
+        RaceWorldContactProbe::flight_direction(run,previous,backwards);
+        check(run.advance({},error)&&!run.car().published_support,"jump recorded in flight");
+        check(run.crash_camera_event()==(previous?0U:6U),"jump uses previous wrong-way flag");
+        check(run.progress().wrong_way==(previous&&backwards),"airborne turn cannot arm wrong way");
+        for(unsigned j=1;j<=8;++j){
+            check(run.advance({},error),"airborne follow-up advances");
+            const bool blocked=previous&&(backwards||j<8);
+            check(run.crash_camera_event()==(blocked?0U:6U),"jump retry follows the eight-frame cadence");
+        }
     }
     RaceSession session(course);
     std::vector<RaceRivalSetup> rivals(3);
@@ -223,6 +569,12 @@ int main(){
         for(unsigned frame=0;frame<(scenario?16U:1U);++frame) {
             check(local.advance_humans(pads,error),"split camera gate advances the physical world");
             normal=normal&&local.crash_camera_event()==0&&local.rival(0).crash_camera_event()==0;
+            if(scenario&&frame==0) {
+                const auto& p2=local.rival(0).timing().racers[0];
+                const auto& world=local.timing().racers[1];
+                check(!world.wrong_way&&!p2.wrong_way&&p2.wrong_way_steps==world.wrong_way_steps,
+                      "guest and world agree on the first aligned frame");
+            }
         }
         if(!scenario)check(local.pair_impulses()>0,"split camera gate includes a real eligible car-pair impulse");
         // PC42DA40 and retail GC8002D494 reject NumPlayers==2 before
@@ -264,6 +616,13 @@ int main(){
         auto& timing=const_cast<RaceTimingState&>(sample.timing());timing.racers[1].status=RacerStatus::totalled;
         const auto terminal=stats.values(sample,"240SX",1);
         check(terminal.at("Data_1")=="--:--.--"&&terminal.at("Data_2")=="Totaled","native49D4C0/49D5B0 no-time placeholder and terminal reason");
+        course.route.laps=2;
+        RaceWorldContactProbe::result_consistency(course,rival);
+        RaceWorldContactProbe::knockout_intermediate_statistics(course,rival);
+        course.route.laps=3;
+        RaceWorldContactProbe::knockout_mass_cut(course,rival);
+        course.route.laps=1;
+        RaceWorldContactProbe::knockout_statistics(course,rival);
     }
     std::cout<<"crash camera tests: "<<failures<<" failures\n";return failures?1:0;
 }

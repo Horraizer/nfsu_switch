@@ -55,7 +55,7 @@ Use fresh exact output names; remove only your own previous outputs before
 repeating them. Bracket measurements with the repository fixture:
 
 ```powershell
-$retail = 'E:/Games/nfs/Need For Speed - Underground/Need For Speed Underground'
+$retail = 'X:/Games/nfs/Need For Speed - Underground/Need For Speed Underground'
 cmake -DMODE=before "-DROOT=$retail" -DMANIFEST=build/250-owner-manifest.txt -P tests/retail_manifest.cmake
 ./build/nfsu_race.exe --root $retail --input tests/recordings/event1.txt --performance-levels weight=0 --handling-telemetry > build/250-owner-stock.txt
 ./build/nfsu_race.exe --root $retail --input tests/recordings/performance1.txt --performance-levels engine-a=1,gearbox=1,weight=1,suspension=1,tyres=1 --handling-telemetry > build/250-owner-upgrade.txt
@@ -150,8 +150,8 @@ mode. Replay verification chooses the corresponding distinct result pins.
 With the homebrew netloader waiting, the owner can capture stdout via nxlink:
 
 ```text
-nxlink -a 192.168.1.56 -s build-switch-ascii/switch/nfsu_switch_race.nro -- sdmc:/nfsu --live --performance-levels weight=0 --handling-telemetry
-nxlink -a 192.168.1.56 -s build-switch-ascii/switch/nfsu_switch_race.nro -- sdmc:/nfsu --live --performance-levels engine-a=1,gearbox=1,weight=1,suspension=1,tyres=1 --handling-telemetry
+nxlink -a 192.0.2.1 -s build-switch-ascii/switch/nfsu_switch_race.nro -- sdmc:/nfsu --live --performance-levels weight=0 --handling-telemetry
+nxlink -a 192.0.2.1 -s build-switch-ascii/switch/nfsu_switch_race.nro -- sdmc:/nfsu --live --performance-levels engine-a=1,gearbox=1,weight=1,suspension=1,tyres=1 --handling-telemetry
 ```
 
 Use `--` to end nxlink option parsing before the application arguments.

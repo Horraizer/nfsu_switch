@@ -93,7 +93,36 @@ bool VehicleTrackSession::step_rival_path_prepared(const AiDriverPath& path,floa
     const auto heading=motion.heading;
     PlayerRigidMatrix axes;
     std::array<VehicleTrackCast,4> casts;
-    fit_road_pose(heading,s.position,axes,casts);
+    const bool supported=fit_road_pose(heading,s.position,axes,casts);
+    // 440A40 searches below each hub + 1 m. On a bank, a replacement
+    // spline can start on the low side while 463F20 still carries the
+    // car laterally on the high side. The four queries can then land on
+    // the underpass. Even one such hit can tilt the fitted pose so far
+    // that the ride-height correction raises the car above the bridge.
+    constexpr double probe_margin=1.0;
+    const double line_z=motion.position[2];
+    if(supported && rival_path_.path.count && !departure &&
+       std::abs(s.position.z-line_z)>probe_margin && line_z<state_.position.z) {
+        // A second fit must have real support at all four wheels, agree
+        // with the preceding road plane and be closer to the new line.
+        // Never copy the old height to the body or clamp its velocity.
+        const auto& up=state_.owner_motion.axes[2];
+        if(up[2]>0.F) {
+            auto upper=s.position;
+            upper.z=state_.position.z-((upper.x-state_.position.x)*up[0]+
+                                      (upper.y-state_.position.y)*up[1])/up[2];
+            const double projected=upper.z;
+            const auto saved=ground_;
+            PlayerRigidMatrix upper_axes;
+            std::array<VehicleTrackCast,4> upper_casts;
+            // The last polygon cache bypasses the height test on a hit.
+            if(fit_road_pose(heading,upper,upper_axes,upper_casts,true) &&
+               std::abs(upper.z-projected)<probe_margin &&
+               std::abs(upper.z-line_z)<std::abs(s.position.z-line_z)) {
+                s.position=upper;axes=upper_axes;casts=upper_casts;
+            } else ground_=saved;
+        }
+    }
     VehicleTrackTelemetry t;
     for(unsigned k=0;k<casts.size();++k) {
         if(casts[k].surface==VehicleTrackSurface::refused)return false;
@@ -346,12 +375,12 @@ bool VehicleTrackSession::reconstruct_full_physics(VehicleState& state,std::int3
     s.aero.enabled=model_->spec().aero.enabled;
     s.aero_preloads=player_aero_preloads(h,s.owner_speeds.forward,s.aero.enabled,s.collision_state);
     s.aero_ready=true;
-    //4782C0 imports published wheel speeds, but constructs new struts and
+    //4782C0 imports published wheel angles and speeds, but constructs new struts and
     //wheel torque history. Old compression rates must not damp the new body.
     for(auto& wheel:s.wheels) {
-        const float spin=float(wheel.spin);
+        const float spin=float(wheel.spin),phase=wheel.phase;
         const bool contact=wheel.contact; // published Actor350, read by Driver
-        wheel={};wheel.spin=spin;wheel.contact=contact;
+        wheel={};wheel.phase=phase;wheel.spin=spin;wheel.contact=contact;
         wheel.spin_direction=player_wheel_spin_direction(spin);
     }
     s.body_rest_state=0;s.body_gravity=true;s.grip_recovery=1.F;
@@ -500,8 +529,12 @@ bool VehicleTrackSession::step_ai(const VehicleInput& input,VehicleTrackTelemetr
     next.engine.gear_request=gear_request;
     next.engine.world_time=input.world_clock_valid?input.world_clock:static_cast<std::int32_t>((ticks_*4000)/60);
     const auto latch_aero=[&]() {
-        next.engine.grip=1; //474D40:1 minus ordinary owner traction-loss (zero).
-        next.engine.boost=ai_scale_; //474D58 actor+404, independent of6FFE54.
+        // 474BD3 passes Actor+404 to 474D40. The +28 component is aero
+        // (462F90); its +8 divisor is independent of +C drafting. The
+        // +24 wheel engine gets +138 and +13C with PC 6FFE54 enabled.
+        next.engine.grip=ai_scale_;
+        next.engine.boost=ai_scale_;
+        next.aero.speed_divisor=ai_scale_;
         next.aero.drag_scale=1.F-std::clamp(input.drafting,0.F,.8999999761581421F);
         next.aero.processed_throttle=next.engine.throttle;
         //474B87 reads the published actor-state+38C, not the freshly

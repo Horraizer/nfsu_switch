@@ -389,7 +389,7 @@ existed, and once from a stale executable a failed compile left behind.
 **There was no quiet machine to measure on, and that is a result rather
 than an excuse.** The plan was a quiet set and a loaded set. The quiet set
 could not be taken: at every attempt another agent session was compiling in
-its own worktree - `C:/Users/horra/AppData/Local/Temp/nfsu-42-probe-sub`,
+its own worktree - `C:/Users/Developer/AppData/Local/Temp/nfsu-42-probe-sub`,
 issue #42's, identified from the compiler process's own command line. That
 is exactly the condition [`CLAUDE.md`](../CLAUDE.md) describes as ordinary
 here, so the measurement was redesigned around it rather than waiting for a

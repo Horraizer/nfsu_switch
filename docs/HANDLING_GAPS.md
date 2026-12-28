@@ -409,7 +409,7 @@ MinGW; Git for Windows supplies `cmp`). Python is a standalone interpreter.
 
 ```bash
 export PATH="/c/Strawberry/c/bin:/mingw64/bin:/usr/bin:/c/Program Files/Git/usr/bin:$PATH"
-root='E:/Games/nfs/Need For Speed - Underground/Need For Speed Underground'
+root='X:/Games/nfs/Need For Speed - Underground/Need For Speed Underground'
 py='/c/ETAP 2102/ThirdParty/Python/Python384/python.exe'
 "$py" tools/handling_measure.py --probe build/nfsu_probe.exe --race build/nfsu_race.exe --root "$root" --out out/handling-measure
 "$py" tools/handling_trace.py --root "$root" --out out/handling-trace

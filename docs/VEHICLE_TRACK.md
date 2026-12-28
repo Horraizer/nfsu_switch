@@ -368,13 +368,13 @@ double as its bits, every integer and flag as a u32, little-endian;
 | which reset branch | the nearest node, 0x004314A0's no-route branch | the car's route object and the AI routes of chunk 0x00034121 are not decoded ([`RACE_ROUTE.md`](RACE_ROUTE.md)); whether the player's car has a route was not traced |
 | the reset's height | the first surface under the node from above the course | 0x00427C50 writes a height of 0, and how the car then meets the ground was not traced |
 | the grid's height | the first surface from 2 above the marker to 8 below it | retail copies the marker's height (0x00422766); on track 1003 slot 0's marker is 3 mm above the road |
-| the tick's order | the reset, then the progress, then the out-of-bounds check | the wrong-way pass 0x00430730 that finds the zones runs apart from the car update; its order against it was not traced |
+| the tick's order | the reset, then the progress, then the out-of-bounds check | the view pass 0x00430730 follows actor update 0x00426930; camera admission reads the previous flag |
 | the frame counter's phase | ticks counted from the start of the run | as in [`RACE_ROUTE.md`](RACE_ROUTE.md) |
 | walls under a wheel | no ground | the model takes any upward-facing hit as ground |
 | upside down | off unless `upside_down_steps` is set: the up axis below the horizon at under 2 m/s for that many steps asks for a reset; **on for the first lap**, 120 steps (below) | no retail rule was found; a controller can map the reset button instead |
 | stuck | off unless `stuck_steps` is set: throttle of 0.5 or more at under 0.5 m/s for that many steps | same |
 | the restitution's other halving | only the side-hit case of 0x0046C620 | none other was found |
-| the replay's previous position | moved with the car on a reset | the route layer's wrong-way stand-in reads a position step as the heading, and a reset is not a drive |
+| the replay's previous position | moved with the car on a reset | live wrong-way uses actor heading, velocity, forward speed and support; position-only replays infer direction from movement |
 
 ## The proving ground
 

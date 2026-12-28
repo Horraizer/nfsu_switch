@@ -2,6 +2,7 @@
 #include "nfsu/race_statistics_sample.h"
 #include "nfsu/input.h"
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -11,7 +12,7 @@ namespace nfsu {
 // Explicit fields for the port's LAN protocol, never ABI dumps.
 constexpr std::size_t kLanDatagramLimit=1200;
 constexpr unsigned kLanPort=34783;
-constexpr std::uint32_t kLanConfig=0x04000305;
+constexpr std::uint32_t kLanConfig=0x04000307; // Per-driver lap times and guest collision audio.
 struct LanCourseOption {const char* name;unsigned event,round;};
 constexpr LanCourseOption kLanCourses[]={
     {"Olympic Square",1,0},{"Olympic Square Reverse",6,1},
@@ -46,11 +47,43 @@ struct LanCarFrame {
     float steering=0,rpm=0,progress=0,parameter=0,throttle=0,drive_load=0,turbo=0;
     std::int32_t gear=2,lap=-1,highest_lap=0,checkpoint=-1,highest_checkpoint=-1;
     std::int32_t lap_start=0,best_lap=0,finish_ticks=0;
+    // The hold starts at the timing update, not the backdated crossing.
+    bool lap_shown_valid=false;
+    std::int32_t lap_shown_since=0,lap_shown_ticks=0;
     std::uint32_t nitrous_capacity=0,nitrous_remaining=0;
     std::uint8_t place=0,status=0;
     bool braking=false,finished=false,nitrous_active=false;
     std::array<std::int32_t,kRaceLapSlots> lap_ticks{},lap_total_ticks{};
 };
+// Host observations for the guest listener. A short history survives
+// skipped snapshots. The solver clock identifies consumed events.
+struct LanContactSound {
+    std::uint32_t step=0,pair=0;
+    std::array<float,3> impulse{},point{},forward{},up{};
+    float slide=0;
+    std::uint8_t kind=3,subtype=0;
+};
+struct LanGuestSound {
+    std::uint32_t step=0,reset=0;
+    std::array<float,2> longitudinal{},lateral{};
+    std::array<LanContactSound,6> hits{};
+    std::uint8_t count=0;
+};
+// An unusable optional event must never prevent the host publishing the
+// entire world. Validate before recording as well as after deserializing.
+inline bool valid_lan_contact_sound(const LanContactSound& hit) noexcept {
+    if(hit.subtype>1||
+       (hit.kind!=0&&hit.kind!=3&&hit.kind!=4)||
+       (hit.kind==0&&hit.pair!=0x80000000U)||
+       (hit.kind==3&&hit.pair>=0x20000000U)||
+       (hit.kind==4&&(hit.pair&0xe0000000U)!=0xc0000000U)||
+       !std::isfinite(hit.slide)||std::abs(hit.slide)>100000.F)return false;
+    for(float v:hit.point)if(!std::isfinite(v)||std::abs(v)>1000000.F)return false;
+    for(float v:hit.impulse)if(!std::isfinite(v)||std::abs(v)>1000000.F)return false;
+    for(float v:hit.forward)if(!std::isfinite(v)||std::abs(v)>2.F)return false;
+    for(float v:hit.up)if(!std::isfinite(v)||std::abs(v)>2.F)return false;
+    return true;
+}
 struct LanRaceFrame {
     std::uint32_t step=0;
     std::int32_t world_ticks=0,race_ticks=0,start_ticks=0,countdown_start=0;
@@ -62,6 +95,7 @@ struct LanRaceFrame {
     std::array<LanCarFrame,2> cars{};
     bool statistics_valid=false;
     std::array<RaceStatisticsSample,2> statistics{};
+    LanGuestSound sound;
 };
 struct LanMessage {
     LanMessageKind kind=LanMessageKind::hello;

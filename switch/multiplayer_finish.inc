@@ -8,7 +8,9 @@ struct MultiplayerFinishInput {
 std::future<std::unique_ptr<RaceLoadingArt>> prepare_multiplayer_loading(const std::filesystem::path& root) {
     return std::async(std::launch::async,[root] {
         auto art=std::make_unique<RaceLoadingArt>();std::string error;
-        require(art->load(root,error)&&art->prepare_overlay(error),error);
+        // require() writes the main thread's LAN journal. Report errors
+        // via the future instead of sharing that log with the worker.
+        if(!art->load(root,error)||!art->prepare_overlay(error))throw std::runtime_error(error);
         return art;
     });
 }
@@ -16,7 +18,7 @@ PostRaceAction show_multiplayer_finish(const std::filesystem::path& root,LanScen
     const RaceSession& world,const std::array<std::string,2>& models,RaceGpuFrame& frame,
     DekoRenderer& renderer,audio::RaceAudioService& sound,const FrontendArt& source_art,
     const RaceResultStatistics& statistics,std::future<std::unique_ptr<RaceLoadingArt>>& loading_job,
-    const MultiplayerFinishInput& controls,std::string& error) {
+    const MultiplayerFinishInput& controls,std::string& error,bool metric_speed,unsigned music_percent=100) {
     auto loading=loading_job.valid()?loading_job.get():std::make_unique<RaceLoadingArt>();
     if(loading->atlas().rgba.empty())require(loading->load(root,error)&&loading->prepare_overlay(error),error);
     require(renderer.finish_split_presentation(error),error);
@@ -24,28 +26,26 @@ PostRaceAction show_multiplayer_finish(const std::filesystem::path& root,LanScen
     RaceFinishLoadingClock phase_clock(race_presentation_clock(),armTicksToNs(armGetSystemTick()));
     FrontendUiFrame ui;
     loading->record(frame.commands.width,frame.commands.height,0,ui);
-    require(renderer.present_frontend(ui,error),error);
+    require(renderer.present_loading(ui,error),error);
     trace("multiplayer.post_loading","PC_Loading.fng; both humans terminal");
     FrontendArt art;std::string scene_error;bool prepared=false,staged=false;
     const unsigned variant=unsigned(armGetSystemTick()%3);
     auto preparing=std::async(std::launch::async,[&] {
-        std::string load_error;require(source_art.prepare_post_race(art,load_error,true),load_error);
+        std::string load_error;
+        if(!source_art.prepare_post_race(art,load_error,true))throw std::runtime_error(load_error);
         return scene.load_finish(root,world,variant,scene_error);
     });
-    audio::FrontendMusic music;std::future<bool> starting_music;
-    bool tried_music=false,playing_music=false;
+    audio::FrontendMusic music;
+    audio::ResultsAudio results_audio;
     const auto update_music=[&] {
-        if(starting_music.valid()) {
-            if(starting_music.wait_for(std::chrono::seconds(0))==std::future_status::ready)
-                playing_music=starting_music.get();
-            return;
-        }
-        if(tried_music||!sound.finish_music_drained())return;
-        tried_music=true;
-        starting_music=std::async(std::launch::async,[&] {
-            sound.stop();std::string music_error;const bool playing=music.start(root,music_error);
-            if(!playing)std::fprintf(stderr,"MULTIPLAYER_POST_MUSIC %s\n",music_error.c_str());
-            return playing;
+        results_audio.update(sound,music,[&] {
+            return std::async(std::launch::async,[&,music_percent] {
+                sound.stop();
+                std::string music_error;
+                const bool playing=music.start(root,music_error,{},music_percent);
+                if(!playing)std::fprintf(stderr,"MULTIPLAYER_POST_MUSIC %s\n",music_error.c_str());
+                return playing;
+            });
         });
     };
     double scene_seconds=0;
@@ -68,24 +68,25 @@ PostRaceAction show_multiplayer_finish(const std::filesystem::path& root,LanScen
             staged=preparing.get();prepared=true;
             trace(staged?"multiplayer.post_scene":"multiplayer.post_scene_unavailable",scene_error.c_str());
         }
-        if(prepared)record_scene();
+        // The first results frame records the scene after get(). Keep
+        // polling the peer and animate only the opaque cover until then.
         if(race_finish_loading_ready(phase_clock.original_ticks(),prepared))break;
         loading->record(frame.commands.width,frame.commands.height,scene_seconds,ui);
-        require(renderer.present_frontend(ui,error),error);update_music();
+        require(renderer.present_loading(ui,error),error);update_music();
     }
     if(!appletMainLoop())return PostRaceAction::leave;
     require(renderer.set_frontend_overlay(art.atlas(),error),error);loading.reset();
     std::array<std::string,4> car_models{{models[0],models[1],models[0],models[1]}},labels;
     require(load_race_car_labels(root,car_models,labels,error),error);
     const std::array<std::string,2> human_labels{{labels[0],labels[1]}};
-    auto values=post_race_two_human_report(world,statistics.values(world,labels[0]),human_labels);
+    auto values=post_race_two_human_report(world,statistics.values(world,labels[0],0,metric_speed),human_labels);
     const auto statistic_actors=post_race_two_human_order(world);
     PostRaceMenu menu(true,false,0,2,statistic_actors[0]==0?0:1);
     menu.allow_restart(controls.restart);menu.animate();
     FrontendClock clock;FrontendMenu song;
     const auto record_ui=[&] {
         art.record_post_race(frame.commands.width,frame.commands.height,menu,values,ui);
-        if(playing_music) {
+        if(results_audio.playing()) {
             const auto current=music.now_playing();song.song(current.artist,current.title,current.album);
             art.append_song_card(frame.commands.width,frame.commands.height,song,ui);
         }
@@ -102,7 +103,7 @@ PostRaceAction show_multiplayer_finish(const std::filesystem::path& root,LanScen
         case PostRaceCue::dialog:sound_id=audio::FrontendSound::dialog;break;
         default:return;
         }
-        if(playing_music)music.sound(sound_id);else sound.frontend_sound(sound_id);
+        results_audio.cue(sound_id,sound,music);
     };
     // The very first uncovered presentation already owns the results table.
     // No clean-NIS preview and no Accept/Start is needed to reach it.
@@ -121,7 +122,7 @@ PostRaceAction show_multiplayer_finish(const std::filesystem::path& root,LanScen
         if(action==PostRaceAction::none){action=menu.update(input);cue(menu.cue());if(menu.dialog_sound())cue(PostRaceCue::dialog);}
         if(menu.statistics()&&(before_page!=menu.page()||before_racer!=menu.racer())) {
             const auto actor=statistic_actors.at(menu.racer());
-            const auto details=statistics.values(world,labels[actor],actor);
+            const auto details=statistics.values(world,labels[actor],actor,metric_speed);
             for(auto it=values.begin();it!=values.end();) {
                 const auto& key=it->first;
                 if(key.rfind("Data",0)==0||key.rfind("LapNumber_",0)==0||key.rfind("AllLapTimes",0)==0||
@@ -133,8 +134,7 @@ PostRaceAction show_multiplayer_finish(const std::filesystem::path& root,LanScen
         if(action!=PostRaceAction::none) {
             trace("multiplayer.post_action",action==PostRaceAction::restart?"restart Quick Race":"continue");
             const auto deadline=micros()+1000000;
-            while(appletMainLoop()&&micros()<deadline&&((starting_music.valid())||
-                  (playing_music?music.sound_active():sound.frontend_sound_active()))) {
+            while(appletMainLoop()&&micros()<deadline&&results_audio.pending(sound,music)) {
                 controls.poll();update_music();record_ui();require(renderer.present_frontend(ui,error),error);
             }
             return action;

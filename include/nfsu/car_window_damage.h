@@ -12,6 +12,8 @@ namespace nfsu {
 struct CarDamageLayout {
     std::array<float,2> low{},high{};
     std::array<std::int8_t,15> sectors;
+    // Body-space attachment coordinates for panel break effects (PC 569A00).
+    std::array<std::array<float,3>,15> anchors{};
     CarDamageLayout() { sectors.fill(-1); }
     bool ready() const noexcept { return high[0]>low[0] && high[1]>low[1]; }
 

@@ -19,9 +19,8 @@
 #                count and an existing-output refusal cannot be satisfied
 #                that way.
 #
-#                The name is written as UTF-8 byte values so that this file
-#                stays ASCII; CMake decodes them and passes the characters
-#                to the program through the wide Windows API. What the
+#                The parent already exists. CMake passes the path to the
+#                programs through the wide Windows API. What the
 #                program then receives depends on the machine: an active
 #                code page that can express Cyrillic gives it the letters,
 #                one that cannot gives it '?' instead, before the program
@@ -80,37 +79,14 @@ if(NOT DEFINED VIEWER OR NOT DEFINED PROBE)
     message(FATAL_ERROR "VIEWER and PROBE must both be defined")
 endif()
 
-set(work "${CMAKE_CURRENT_BINARY_DIR}/nfsu_path_arguments")
-file(REMOVE_RECURSE "${work}")
+include("${CMAKE_CURRENT_LIST_DIR}/path_fixture.cmake")
+set(cyrillic_output "${cyrillic_input}")
+string(RANDOM LENGTH 16 ALPHABET 0123456789abcdef run_id)
+set(work "${CMAKE_CURRENT_BINARY_DIR}/nfsu_path_arguments-${run_id}")
+if(EXISTS "${work}")
+    message(FATAL_ERROR "Path test requires a fresh directory")
+endif()
 file(MAKE_DIRECTORY "${work}")
-
-# "Raz" in Cyrillic, spelled as the UTF-8 bytes of U+0420 U+0430 U+0437.
-string(ASCII 208 160 208 176 208 183 cyrillic_name)
-set(cyrillic_dir "${work}/${cyrillic_name}")
-file(MAKE_DIRECTORY "${cyrillic_dir}")
-if(NOT IS_DIRECTORY "${cyrillic_dir}")
-    message(FATAL_ERROR
-        "the directory with a Cyrillic name was not created, so the cases "
-        "below would be testing nothing")
-endif()
-
-# A real file in it, of a size no other file here has. A program that
-# decoded the path with the wrong code page names a directory that does not
-# exist and cannot report this number.
-string(REPEAT "nfsu" 1024 filler)
-set(cyrillic_input "${cyrillic_dir}/GEOMETRY.BIN")
-file(WRITE "${cyrillic_input}" "${filler}")
-file(SIZE "${cyrillic_input}" input_size)
-if(NOT input_size EQUAL 4096)
-    message(FATAL_ERROR
-        "the probe input is ${input_size} bytes, expected 4096; the byte "
-        "count below is what makes this case measure the decoded path")
-endif()
-
-# An output file that already exists, so that nfsu_viewer's refusal to
-# overwrite one proves it resolved the Cyrillic path to this very file.
-set(cyrillic_output "${cyrillic_dir}/out.tga")
-file(WRITE "${cyrillic_output}" "not a screenshot")
 
 # Every artifact a run below could write, removed by exact name first. A
 # leftover output file would make nfsu_viewer refuse to overwrite it, which
@@ -362,11 +338,11 @@ if(substituted LESS 0)
     # The active code page expressed the name, so the program had the real
     # path. It has to have read this file and no other: the byte count is
     # the measurement, not the fact that something was opened.
-    nfsu_require_text("nfsu_probe, Cyrillic directory" "${out}" "bytes: 4096")
+    nfsu_require_text("nfsu_probe, Cyrillic directory" "${out}" "bytes: ${input_size}\n")
     nfsu_forbid_text("nfsu_probe, Cyrillic directory" "${out}"
                      "failed to read file size")
     nfsu_require_code("nfsu_probe, Cyrillic directory" "${code}" 3)
-    set(reached "read the 4096 bytes of the file under it")
+    set(reached "read all ${input_size} bytes of the existing file")
 else()
     # The active code page could not, so Windows substituted before the
     # program ran and it refused what it was actually handed.
@@ -456,7 +432,7 @@ message(STATUS "acceptance: nfsu_viewer, ${reached}")
 # guard pins. Both shapes were tried with the site reverted too, and both
 # failed on that counter. Closing them properly means requiring each
 # position run to show it reached the conversion - that its output names
-# the Cyrillic path or its 4096 bytes rather than printing usage - which is
+# the Cyrillic path or its measured byte count rather than printing usage - which is
 # a larger change than issue #87 needs.
 
 function(nfsu_count_sites path out_var)
@@ -735,4 +711,8 @@ else()
         "there is nothing to refuse")
 endif()
 
+file(SHA256 "${cyrillic_input}" after_hash)
+if(NOT after_hash STREQUAL input_hash)
+    message(FATAL_ERROR "Read-only path fixture changed")
+endif()
 file(REMOVE_RECURSE "${work}")

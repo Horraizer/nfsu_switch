@@ -22,7 +22,7 @@ No retail process was launched and no retail or derived asset is tracked.
 With Python 3.8+ and Capstone, run from the worktree root:
 
 ```powershell
-python tools/world_body_trace.py --root 'E:/Games/nfs/Need For Speed - Underground/Need For Speed Underground' --out build/259-body-evidence --census
+python tools/world_body_trace.py --root 'X:/Games/nfs/Need For Speed - Underground/Need For Speed Underground' --out build/259-body-evidence --census
 ```
 
 Use a fresh ASCII output path. The tool checks the three input identities,

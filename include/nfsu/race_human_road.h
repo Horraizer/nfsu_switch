@@ -4,11 +4,17 @@
 
 namespace nfsu {
 class RaceSession;
+struct RaceGapMap;
 struct RaceControllerRoads {
+    struct GapTarget {
+        const RaceRoute& route;
+        unsigned category;
+        RaceGapMap& map;
+    };
     RacingLineTrack lines;
     std::vector<AiRoadEvent> events;
     std::array<bool,128> reverse{};
-    bool load(const std::filesystem::path& track,int direction);
+    bool load(const std::filesystem::path& track,int direction,const GapTarget* gaps=nullptr);
 };
 
 // Borrow the published controller road through the following physical step.
@@ -32,6 +38,7 @@ class HumanRaceRoad {
 public:
     bool start(const VehicleSpec&,const VehicleHull&);
     bool update(const RaceControllerRoads&,int direction,RaceSession&);
+    const AiRoadContext& context()const noexcept {return context_;}
 private:
     int category_=0;
     float half_width_=0;

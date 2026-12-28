@@ -146,8 +146,8 @@ public:
     bool used_quarter() const {return used_quarter_;}
     std::uint64_t projected_pixels() const {return static_cast<std::uint64_t>(covered_);}
     std::uint64_t kept_pixels() const {return static_cast<std::uint64_t>(covered_-saved_);}
-    bool worthwhile() const {
-        constexpr double screen=1920.*1080.;
+    bool worthwhile(unsigned width,unsigned height) const {
+        const double screen=double(width)*height;
         return !groups_.empty() && covered_>=4*screen && saved_>=screen && saved_>=covered_*.1;
     }
     std::size_t command_bytes(unsigned fixed,const std::array<unsigned,viewport_count+1>& group_bytes) const {

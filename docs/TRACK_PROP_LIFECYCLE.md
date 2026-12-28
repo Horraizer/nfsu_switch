@@ -36,7 +36,7 @@ Evidence levels in this document are:
 From the actual worktree, with standalone Python 3.8+ and Capstone:
 
 ```powershell
-python -B tools/track_prop_trace.py --root 'E:/Games/nfs/Need For Speed - Underground/Need For Speed Underground' --out build/270-fresh
+python -B tools/track_prop_trace.py --root 'X:/Games/nfs/Need For Speed - Underground/Need For Speed Underground' --out build/270-fresh
 python -B tools/track_prop_trace_test.py --report build/270-fresh/270-props.json
 ```
 

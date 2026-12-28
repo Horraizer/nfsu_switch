@@ -172,7 +172,7 @@ bool load_race_hud_atlas(const std::filesystem::path& root,
 bool load_race_drag_hud(const std::filesystem::path&,const std::string& car,const VehicleHandling&,
                         RaceHudAtlas&,std::string&,const std::string* second_car=nullptr,
                         const VehicleHandling* second_handling=nullptr);
-void append_race_drag_hud(const RaceSession&,const RaceHudAtlas&,unsigned,unsigned,RaceHudFrame&,unsigned player=0) noexcept;
+void append_race_drag_hud(const RaceSession&,const RaceHudAtlas&,unsigned,unsigned,RaceHudFrame&,unsigned player=0,bool countdown_only=false) noexcept;
 void append_race_boost_hud(const RaceHudAtlas& atlas, const NitrousSnapshot& nitrous,
                           bool turbo_installed, float turbo_pressure, unsigned width,
                           unsigned height, RaceHudFrame& frame, unsigned nitrous_count = 6) noexcept;
@@ -184,7 +184,7 @@ void build_race_hud_frame(const RaceSession& session,
 // English single-player circuit/free-lap presentation. Does not advance time.
 void build_race_hud_frame(const RaceSession& session, const RaceHudAtlas& atlas,
                           std::uint32_t width, std::uint32_t height,
-                          RaceHudFrame& frame, bool metric_speed=false,unsigned player=0) noexcept;
+                          RaceHudFrame& frame, bool metric_speed=false,unsigned player=0,bool countdown_only=false) noexcept;
 // Original HUD_SingleRace animate state, sampled at 1200 Hz after finish.
 std::string drag_finish_message(const RaceHudAtlas&,unsigned place,std::int32_t finish_ticks);
 // Original4A7D60 selection shared by ordinary and two-human FEng packages.

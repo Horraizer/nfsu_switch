@@ -1,4 +1,58 @@
 #include <set>
+// Exercise the permanent policy in addition to the all-zone finish test.
+// Neither a complete zone union nor the residency model alone tests commit().
+void verify_stadium_commits(const std::filesystem::path& root,unsigned event,unsigned round) {
+    std::string error;
+    const auto need=[&](bool ok){if(!ok)throw std::runtime_error("Stadium event "+std::to_string(event)+": "+error);};
+    RaceGpuScene scene;
+    need(scene.set_original_draw_distance(true));
+    need(scene.load(posix_file_system(),root,error,nullptr,nullptr,false,false,false,nullptr,nullptr,event,true,round));
+    const auto& track=scene.track();
+    need(track.backing_set==TrackStreamSet::permanent&&!track.route_records.empty());
+    RaceRun run;
+    need(run.set_event(event,error,round));
+    // A failed preparation may be retried with the original, complete upload.
+    TrackSlice bad;
+    bad.assets=track.assets;bad.event_number=event;bad.race_index=round;bad.track_number=track.track_number;
+    bad.sections=track.sections;bad.route_records=track.route_records;bad.input_bytes=track.input_bytes-1;
+    need(!run.start(root,bad,error)&&error=="prepared track byte coverage differs");
+    need(run.start(root,track,error));
+    need(run.resident_count()+track.route_records.size()==track.sections);
+    const auto& course=run.session().course();
+    need(course.route.reverse==(event==59));
+    const float point[]={1365.44F,-663.536F};
+    TrackPathCoordinate at;
+    update_track_path_coordinate(course.route.spline,course.track,at,point);
+    const auto& t=at.tangent;
+    for(float offset:{0.F,-.25F,.25F})for(unsigned k=0;k<16;++k) {
+        need(run.simulate(race_input_frame({0,0,0},run.session().timing().step),error));
+        auto& car=const_cast<VehicleState&>(run.session().car());
+        car.position.x=point[0]-offset*t[1];car.position.y=point[1]+offset*t[0];
+        car.velocity.x=car.velocity.y=0;
+        need(run.commit(error));
+        need(run.resident_count()<=kTrackStreamRequestLimit);
+    }
+    need(run.resident_count()==track.sections);
+    auto& camera=const_cast<ChaseCameraView&>(run.session().camera());
+    camera.eye={point[0],point[1],50};camera.forward={t[0],t[1],0};camera.up={0,0,1};
+    camera.heading=track_angle(t[0],t[1]);camera.pitch=0;camera.fov=16384;
+    RaceGpuFrame frame,reference;
+    need(scene.frame(run.session(),frame,error)&&validate_recorded_commands(frame.commands,error));
+    need(scene.frame(run.session(),reference,error,nullptr,true)&&validate_recorded_commands(reference.commands,error));
+    need(frame.track_draws>0&&frame.track_draws==reference.track_draws&&frame.triangles==reference.triangles);
+    bool drew_stadium_section=false;
+    for(std::size_t i=0;i<frame.track_draws;++i) {
+        const auto view=frame.commands.draw_view(i);
+        if(view.instance<track.scene.instances.size()&&track.scene.instances[view.instance].section_number==704)
+            drew_stadium_section=true;
+        const auto& a=view.definition;const auto& b=reference.commands.owning_draws().at(i);
+        need(a.mesh==b.mesh&&a.group==b.group&&a.index_count==b.index_count&&
+            !std::memcmp(&view.placement,&b.placement,sizeof b.placement));
+    }
+    // Only the forward camera is looking into section 704.
+    if(!course.route.reverse)need(drew_stadium_section);
+    std::cout<<"PASS Stadium commit event="<<event<<" track draws="<<frame.track_draws<<'\n';
+}
 void verify_zone_backing_finish(const std::filesystem::path& root,RaceRun& run,RaceGpuScene& scene) {
     std::string error;
     const auto need=[&](bool okay){if(!okay)throw std::runtime_error("zone backing: "+error);};
@@ -58,4 +112,8 @@ void verify_zone_backing_finish(const std::filesystem::path& root,RaceRun& run,R
         <<" cache="<<scene.cache_bytes()<<" resources="<<frame.commands.resource_table().resources.size()
         <<" live="<<run.resident_count()<<" drawn="<<frame.track_draws<<'\n';
     std::cout<<"PASS native adjacent-zone request has actual uploaded geometry; live256-record cap retained\n";
+    if(scene.track().track_number==1102) {
+        verify_stadium_commits(root,14,2);
+        verify_stadium_commits(root,59,0);
+    }
 }

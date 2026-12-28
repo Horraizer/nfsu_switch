@@ -147,7 +147,7 @@ retail after-manifests passed. No skipped retail test was accepted.
 
 Commands and results (logs in build/ai-runtime-r61):
 
-- cmake -S . -B build -G Ninja "-DNFSU_RETAIL_ROOT=E:/Games/nfs/Need For Speed - Underground/Need For Speed Underground"
+- cmake -S . -B build -G Ninja "-DNFSU_RETAIL_ROOT=X:/Games/nfs/Need For Speed - Underground/Need For Speed Underground"
   Result: exit0; root-default-configure-final-r2.log.
 - cmake --build build --parallel 6
   Result: exit0; root-default-build-final-r2.log.
@@ -155,7 +155,7 @@ Commands and results (logs in build/ai-runtime-r61):
   Result: 283 passed, platform-neutrality timeout; root-default-ctest-final-r2.log.
 - ctest --test-dir build --output-on-failure -R '^nfsu_platform_neutrality$'
   Result: 1/1 passed; root-default-platform-retry.log. No unresolved Default test.
-- cmake -S . -B build-release -G Ninja "-DNFSU_RETAIL_ROOT=E:/Games/nfs/Need For Speed - Underground/Need For Speed Underground" -DCMAKE_BUILD_TYPE=Release
+- cmake -S . -B build-release -G Ninja "-DNFSU_RETAIL_ROOT=X:/Games/nfs/Need For Speed - Underground/Need For Speed Underground" -DCMAKE_BUILD_TYPE=Release
   Result: exit0; root-release-configure-final-r2.log.
 - cmake --build build-release --parallel 6
   Result: exit0; root-release-build-final-r2.log.

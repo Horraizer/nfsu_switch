@@ -7,7 +7,7 @@
 namespace nfsu {
 struct SplitEffects {
     bool particles=true;
-    bool reflections=false;
+    bool reflections=true;
 };
 struct LocalRaceTraffic {
     unsigned density=0;
@@ -21,14 +21,20 @@ class LanScene {
 public:
     bool load(const std::filesystem::path&,const LanRaceOptions&,const std::array<std::string,2>& models,
               unsigned local_actor,std::string&);
-    bool frame(const LanRaceView&,RaceGpuFrame&,RaceHudFrame&,std::string&);
+    bool frame(const LanRaceView&,RaceGpuFrame&,RaceHudFrame&,std::string&,bool metric=false);
     bool load_local(const std::filesystem::path&,unsigned event,unsigned round,QuickRaceMode,const LanRaceOptions&,
                     const std::array<std::string,2>& models,std::string&,std::vector<IntroGridActor> traffic={},SplitEffects effects={});
-    bool check_local_budget(const RaceSession&,std::uint64_t audio_bytes,std::string&)const;
+    bool check_local_budget(const RaceSession&,std::uint64_t audio_bytes,std::string&);
+    // Loading records a view for allocation only. Seed both cubes on the first
+    // presented frame, then refresh a single face per player each frame.
+    void begin_split_presentation(LanRaceWorld& world) {
+        scene_.bind_damage_layouts(*world.session_);
+        scene_.set_low_car_reflections(true);
+    }
     void advance_local_effects(const RaceSession& world) noexcept {scene_.advance_particles(world);}
     bool split_frame(const RaceSession&,unsigned player,RaceGpuFrame&,RaceHudFrame&,
                      std::string&,bool metric=false,SplitLayout layout=SplitLayout::stacked,
-                     RaceFrameProfile* =nullptr,TimingService* =nullptr);
+                     RaceFrameProfile* =nullptr,TimingService* =nullptr,bool countdown_only=false);
     // Call once per active presentation frame, before recording either view.
     // Re-recording for culling, resize or the second viewport must not tick it.
     void advance_presentation(double seconds) noexcept {for(auto& phase:finish_phases_)phase.advance(seconds);}
@@ -37,6 +43,11 @@ public:
     void clear_finish() noexcept {scene_.clear_finish_scene();}
     unsigned finish_scene_id()const noexcept {return scene_.finish_scene_id();}
     unsigned finish_car_slot(unsigned actor)const {return scene_.finish_car_slot(actor);}
+    // Keep base atlas coordinates stable for the ordinary HUD builders.
+    // Only the final overlay maps both regions into the uploaded texture.
+    void append_song_pixels(const std::vector<unsigned char>& pixels) {
+        atlas_.rgba.insert(atlas_.rgba.end(),pixels.begin(),pixels.end());
+    }
     const RaceHudAtlas& atlas()const{return atlas_;}
     const TrackSlice& track()const noexcept{return scene_.track();}
     const RaceParticles& particles()const noexcept{return scene_.particles();}

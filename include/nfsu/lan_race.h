@@ -17,17 +17,21 @@ public:
     bool load(const std::filesystem::path&,std::string&,const LanRaceOptions& options={});
     bool load_local(const std::filesystem::path&,unsigned event,unsigned round,QuickRaceMode,
                     const LanRaceOptions&,std::string&,unsigned traffic_density=0,
-                    const std::vector<RaceTrafficSetup>& traffic={});
+                    const std::vector<RaceTrafficSetup>& traffic={},bool restarting=false,bool manual=false);
     bool advance(const std::array<GamepadFrame,2>&,std::string&,RaceSimulationProfile* =nullptr,TimingService* =nullptr);
     const RaceSession& session()const{return *session_;}
+    void consume_drift_notice(unsigned player) {
+        (player?session_->rival(0):*session_).consume_drift_notice();
+    }
     LanRaceFrame snapshot()const;
     const ChaseCameraTable& cameras(unsigned actor=0)const{return cameras_.at(actor);}
     const std::array<std::string,2>& models()const{return models_;}
     const VehicleHull& host_hull()const{return host_hull_;}
 private:
+    friend class LanScene; // Bind each local car's damage layout after both frames load.
     bool load_course(const std::filesystem::path&,unsigned event,unsigned round,
                      const LanRaceOptions&,bool split,std::string&,QuickRaceMode=QuickRaceMode::free_run,unsigned traffic_density=0,
-                     const std::vector<RaceTrafficSetup>& traffic={});
+                     const std::vector<RaceTrafficSetup>& traffic={},bool manual=false);
     VehicleTrackCourse course_;
     std::array<ChaseCameraTable,2> cameras_;
     std::array<std::string,2> models_;

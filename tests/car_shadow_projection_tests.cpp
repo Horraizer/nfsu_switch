@@ -107,6 +107,24 @@ void original_ground_cache() {
         const auto last=cache.last==std::size_t(-1)?99U:static_cast<unsigned>(cache.last);
         if(found!=expected.hit || (found&&(hit.polygon!=expected.polygon||height!=expected.height)) || last!=expected.last_after)
             throw std::runtime_error("original440A40 cache case differs: "+std::to_string(n));
+        if(n==8) {
+            CarShadowAsset asset;
+            TrafficShadowHistory history;
+            history.observe(1,asset,nullptr);
+            asset.ground_cache=cache;
+            asset.ground_cache.last=0;
+            history.observe(1,asset,nullptr);
+            need(query_car_shadow_ground(world,{0,0,.2},asset.ground_cache,hit)&&hit.point[2]==2,
+                 "continuous traffic lost native cache");
+            auto& c=world.collision;
+            c.valid=true;c.cells.resize(2);c.indices={0,1};c.cells[1].index_count=2;
+            c.nodes.resize(kCollisionTreeDepth);
+            for(unsigned j=0;j<kCollisionTreeDepth;++j)
+                c.nodes[j].entries[j?0:3]=j+1<kCollisionTreeDepth?j+1:1;
+            history.observe(2,asset,nullptr);
+            need(query_car_shadow_ground(world,{0,0,.2},asset.ground_cache,hit)&&hit.point[2]==0,
+                 "recycled traffic inherited overhead polygon");
+        }
         if(n==12)need(cache.polygons[0]==6,"original hit beyond index4 moves to front");
     }
 }

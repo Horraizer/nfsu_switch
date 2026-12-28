@@ -11,7 +11,7 @@ std::uint32_t u32(const unsigned char* p) {return p[0]|std::uint32_t(p[1])<<8|st
 float f32(const unsigned char* p) {auto bits=u32(p);float v;std::memcpy(&v,&bits,4);return v;}
 double elapsed(std::int32_t now,std::int32_t then) {return double(std::int64_t(now)-then)*double(.00025F);}
 }
-bool RaceStyle::load(const std::filesystem::path& root,std::string& error,bool drift) {
+bool RaceStyle::load(const std::filesystem::path& root,std::string& error,bool drift,bool time_trial) {
     std::vector<unsigned char> image;std::vector<RaceTableIssue> issues;
     const RaceTableLimits limits{32ULL*1024*1024,32ULL*1024*1024,16384};
     RaceChunkPayload span;
@@ -27,9 +27,12 @@ bool RaceStyle::load(const std::filesystem::path& root,std::string& error,bool d
     const std::size_t end=8+u32(lang.data()+4),count=u32(lang.data()+12),table=8+u32(lang.data()+16),strings=8+u32(lang.data()+20);
     if(table>end || count>(end-table)/8 || strings>=end) {error="style language bounds";return false;}
     std::array<RaceStyleRule,kRaceStyleKinds> rules;
+    // 436885..4368B2 selects bit 3 for point-to-point trials. In
+    // particular, the last line cannot earn LEAD LAP or CLEAN LAP.
+    const unsigned mask=drift?4U:time_trial?8U:1U;
     for(unsigned i=0;i<kRaceStyleKinds;++i) {
         const auto* p=image.data()+span.begin+32*i;auto& r=rules[i];
-        r.language_hash=u32(p);r.continuous=p[6]!=0;r.enabled=(p[7]&(drift?4:1))!=0;
+        r.language_hash=u32(p);r.continuous=p[6]!=0;r.enabled=(p[7]&mask)!=0;
         r.duration=f32(p+8);r.timeout=f32(p+12);r.minimum=f32(p+16);r.limit=f32(p+20);r.rate=f32(p+24);
         r.multiplier_limit=std::int8_t(p[28]);r.multiplier_step=std::int8_t(p[29]);r.count_limit=std::int8_t(p[30]);
         if(p[4]!=i || p[6]>1 || r.multiplier_limit<1 || r.multiplier_step<0 ||
@@ -217,7 +220,11 @@ void RaceStyleDriving::update(RaceStyle& score,const RaceStyleDrivingSample& s) 
     checkpoint_edge_=s.new_checkpoint;lap_edge_=s.new_lap;
     if(s.finished) {
         if(clean_)score.trigger(19,1,s.now);
-        if(s.position==1)score.trigger(13,1,s.now);
+        // 43F2D1..43F346: a solo time trial never enters the place-one
+        // branch at 43F380. Its factor is spare time on the finish record.
+        if(s.trial_ticks_left) {
+            if(*s.trial_ticks_left>0)score.trigger(27,float(*s.trial_ticks_left)*.00025F,s.now);
+        }else if(s.valid_finish&&s.position==1)score.trigger(13,1,s.now);
         score.finish(s.now);finished_=true;return;
     }
     // 43F8B0: no handbrake requirement; the published velocity/heading matters.

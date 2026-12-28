@@ -19,6 +19,13 @@ using nfsu::RaceParticleEffect;
 #include <vector>
 namespace nfsu {
 struct RaceParticleBirthProbe {
+    static void damage(RaceParticles& p,const RaceSession& driver) {p.emit_damage(driver,0);}
+    static void terrain(RaceParticles& p,const VehicleTrackTelemetry& t,const VehicleSpec& spec,
+        float camera,float human,unsigned mat) {
+        p.have_view_=true;p.fx_eye_={camera,0,0};p.step_=1;p.last_solver_dt_=1./60;
+        std::array<float,4> timers{};
+        p.advance_authored_driver(t,spec,1./60,camera,mat,nullptr,human,timers,0);
+    }
     static RaceParticle birth(const RaceParticles& p,const NativeBottomBirth& row) {
         const VehicleQuat q=row.pose==2?VehicleQuat{std::sqrt(.5),std::sqrt(.5),0,0}:
             row.pose?VehicleQuat{std::sqrt(.5),0,0,std::sqrt(.5)}:VehicleQuat{};
@@ -107,7 +114,89 @@ int main(int argc,char** argv) {
         check(!data.empty(),"missing GLOBALB");
         RaceParticles p;check(p.load_presets(data,error),error.c_str());
         VehicleSpec spec;auto t=sample();const std::string kind=argv[2];
-        if(kind=="walls") {
+        if(kind=="surface_fx") {
+            using Fx=RaceParticleEffect;
+            const auto count=[&](Fx effect) {
+                unsigned n=0;
+                for(unsigned i=0;i<p.smoke_count();++i)n+=p.smoke(i).effect==effect;
+                return n;
+            };
+            for(unsigned surface:{8u,9u,10u,11u,12u,15u,16u}) {
+                p.reset();t=sample();t.model.owner_speeds.magnitude=60.f/2.237f;
+                for(auto& wheel:t.model.wheels){wheel.surface=surface;wheel.effect_slip_velocity={8,0};}
+                frame(p,t,spec,surface);
+                if(surface==15)check(count(Fx::grass_wheel)==2&&p.smoke_count()==2,"grass drive name or rear tire spew");
+                else if(surface<=9)check(count(Fx::dirt_gravel)==1 && count(Fx::dirt_dust)==1 &&
+                    count(Fx::dirt_wheel)==4,"dirt drive and rear tire spew");
+                else check(count(Fx::rough_a)==1&&count(Fx::rough_b)==1&&count(Fx::rough_wheel)==2,
+                    "rough surface drive and rear tire spew");
+                p.reset();t=sample();
+                for(auto& w:t.model.wheels){w.surface=surface;w.effect_slip_velocity={-8,0};}
+                frame(p,t,spec,surface);
+                check(!p.smoke_count(),"negative wheel slip emitted fragments");
+                if(surface==15||surface<=9) {
+                    t.model.bottom_out_impulse[0]=2;
+                    frame(p,t,spec,surface);
+                    check(!p.spark_count() && count(Fx::loose_gravel)>0 && count(Fx::loose_dust)>0,"loose bottom contact");
+                }
+            }
+            p.reset();t=sample();
+            for(auto& w:t.model.wheels){w.surface=15;w.effect_slip_velocity={8,0};}
+            RaceParticleBirthProbe::terrain(p,t,spec,43,38,15);
+            check(count(Fx::grass_wheel)==2,"wheel gate measured from camera");
+            p.reset();RaceParticleBirthProbe::terrain(p,t,spec,37,41,15);
+            check(!count(Fx::grass_wheel),"wheel gate missed human distance");
+            p.reset();t=sample();t.model.bottom_out_impulse[0]=2;
+            RaceParticleBirthProbe::terrain(p,t,spec,120,120,8);
+            check(count(Fx::loose_dust)>0 && !count(Fx::loose_gravel),"individual bottom emitter radii");
+            p.reset();t=sample();t.model.owner_speeds.magnitude=32.f/2.237f;
+            RaceParticleBirthProbe::terrain(p,t,spec,155,148,13);
+            check(p.water_count()==0,"water reached a distant camera");
+            RaceParticleBirthProbe::terrain(p,t,spec,145,148,13);
+            check(p.water_count()==6,"nearby water lost after camera cull");
+            p.reset();t.model.owner_speeds.magnitude=100.f/2.237f;
+            RaceParticleBirthProbe::terrain(p,t,spec,155,148,1);
+            check(!count(Fx::road_spray),"road spray reached a distant camera");
+            RaceParticleBirthProbe::terrain(p,t,spec,145,148,1);
+            check(count(Fx::road_spray)>0,"nearby road spray lost");
+            for(unsigned surface:{15u,17u}) {
+                TrackContactWorld world;world.collision.polygons.resize(1);
+                world.collision.polygons[0].unknown0[2]=static_cast<unsigned char>(surface);
+                p.reset();t=sample();t.audio_contact_count=1;
+                auto& hit=t.audio_contacts[0];hit.polygon=0;hit.point={1,2,3};
+                hit.impulse.x=surface==15?15:4;t.step=1;p.advance(t,spec,5,0,&world);
+                check(p.smoke_count()==0,"strict surface impact threshold");
+                hit.impulse.x=surface==15?100:15;++t.step;p.advance(t,spec,5,0,&world);
+                check(count(surface==15?Fx::grass_contact:Fx::wood_contact)==3 && !p.spark_count(),"surface debris");
+                p.reset();hit.slide_mps=50;t.velocity={40,0,0};++t.step;p.advance(t,spec,5,0,&world);
+                check(count(surface==15?Fx::grass_contact:Fx::wood_contact)==6,"independent slide and impact");
+            }
+            VehicleTrackCourse course;check(build_vehicle_proving_ground(course,error),error.c_str());
+            auto driver=std::make_unique<RaceSession>(course);check(driver->start(error),error.c_str());
+            CarDamageLayout layout;layout.low={-2,-1};layout.high={2,1};
+            for(unsigned k=4;k<=13;++k){layout.sectors[k]=1;layout.anchors[k]={float(k),0,1};}
+            driver->set_damage_layout(layout);
+            auto& state=const_cast<VehicleState&>(driver->car());state.orientation={};state.position={};
+            for(unsigned level:{1u,2u,3u}) {
+                p.reset();state.panel_damage.parts=level*0x05555500u;
+                RaceParticleBirthProbe::damage(p,*driver);
+                const auto total=p.smoke_count();check(total>0,"no panel fragments");
+                for(unsigned k=4;k<=13;++k) {
+                    const auto fx=static_cast<Fx>(unsigned(Fx::head_left)+k-4);
+                    const auto rate=k<8?5.F:40.F;
+                    check(count(fx)==race_particle_burst_size(level==1?.1F:level==2?.4F:1.F,1.F/rate),
+                          "damage burst count");
+                }
+                for(unsigned j=0;j<total;++j){
+                    const auto& child=p.smoke(j);const auto k=unsigned(child.effect)-unsigned(Fx::head_left)+4;
+                    check(child.atlas==RaceParticleAtlas::glass && child.water_owner==0 &&
+                          std::abs(child.origin.x+driver->spec().handling.centre_of_mass[0]-k)<.8,"panel anchor");
+                }
+                RaceParticleBirthProbe::damage(p,*driver);
+                state.panel_damage.parts=0;RaceParticleBirthProbe::damage(p,*driver);
+                check(p.smoke_count()==total,"repeat or repair generated fragments");
+            }
+        } else if(kind=="walls") {
             VehicleTrackCourse course;check(build_vehicle_proving_ground(course,error),error.c_str());
             course.world.collision.polygons[0].unknown0[2]=20;
             auto world=std::make_unique<RaceSession>(course);check(world->start(error),error.c_str());
@@ -118,17 +207,21 @@ int main(int argc,char** argv) {
             RaceWorldContactProbe::wall_fx(*world,1);a.advance(*world);
             RaceWorldContactProbe::wall_fx(*world,2);b.advance(*world);
             RaceWorldContactProbe::wall_fx(*world,3);both.advance(*world);
-            check(a.spark_count()==10 && b.spark_count()==10,"single native wall event must emit10");
+            check(a.spark_count()==20 && b.spark_count()==20,"wall glow and spark bursts");
             check(both.spark_count()==a.spark_count()+b.spark_count(),"separate solver wall events collapsed into one burst");
-            unsigned at_a=0,at_b=0;
+            unsigned at_a=0,at_b=0,glow=0,sparks=0;
             for(std::size_t i=0;i<both.spark_count();++i) {
-                at_a+=both.spark(i).origin.x==world->telemetry().position.x+1;
-                at_b+=both.spark(i).origin.x==world->telemetry().position.x+2;
+                const auto& child=both.spark(i);
+                const auto dx=child.origin.x-world->telemetry().position.x;
+                at_a+=std::abs(dx-1)<.051;
+                at_b+=std::abs(dx-2)<.051;
+                glow+=child.effect==RaceParticleEffect::wall_glow && child.atlas==RaceParticleAtlas::bottom_flash;
+                sparks+=child.effect==RaceParticleEffect::wall && child.atlas==RaceParticleAtlas::sparks;
             }
-            check(at_a==10 && at_b==10,"wall event lost its own contact point");
+            check(at_a==20 && at_b==20 && glow==20 && sparks==20,"wall group or contact point mismatch");
             RaceWorldContactProbe::wall_fx(*world,1,true);aliases.advance(*world);
-            check(aliases.spark_count()==10,"held event aliases were counted more than once");
-            aliases.advance(*world);check(aliases.spark_count()==10,"repeated visual callback counted held contact twice");
+            check(aliases.spark_count()==20,"held event aliases were counted more than once");
+            aliases.advance(*world);check(aliases.spark_count()==20,"repeated visual callback counted held contact twice");
             course.world.collision.polygons[0].unknown0[2]=1;
             check(world->advance({},error),error.c_str());
             RaceWorldContactProbe::wall_fx(*world,1);RaceParticles ground_only;
@@ -219,6 +312,27 @@ int main(int argc,char** argv) {
                 RaceWorldContactProbe::reset_fx(driver(owner),owner==0?3:1,owner==2);
                 p.advance(*world);
                 nfsu::test::check_owner_reset(p,owner,before);
+                if(!owner) {
+                    auto& victim=const_cast<RaceTimingState&>(world->timing()).racers[2];
+                    const auto cutoff=world->telemetry().step;
+                    unsigned old=0,fresh=0,live=0;
+                    for(unsigned j=0;j<6;++j) {
+                        advance();
+                        victim.status=RacerStatus::knocked_out;
+                        victim.permanent_ghost=true;
+                        victim.ghost_start_ticks=0;
+                        check(!world->actor_visible(2),"KO not hidden");
+                        p.advance(*world);
+                        for(std::size_t i=0;i<p.smoke_count();++i) {
+                            const auto& puff=p.smoke(i);
+                            old+=puff.born_step<=cutoff&&puff.water_owner==2;
+                            fresh+=puff.born_step>cutoff&&puff.water_owner==2;
+                            live+=puff.born_step>cutoff&&puff.water_owner==1;
+                        }
+                    }
+                    std::cout<<"KO FX retained="<<old<<" new="<<fresh<<" survivor="<<live<<'\n';
+                    check(old&&live&&!fresh,"retired actor emission or live puff lost");
+                }
             }
         } else if(kind=="bursts") {
             for(const auto& row:kNativeVehicleBursts)

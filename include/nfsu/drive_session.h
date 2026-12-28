@@ -136,7 +136,7 @@ std::vector<GamepadFrame> drive_demo_recording();
 // give it. nfsu_drive_tests owns the portable regression pin; it is not
 // an original-game recording or an inferred acceleration benchmark.
 constexpr const char* kDrivePinnedDemoSha256 =
-    "7370090239F0FEC007510AA4FA5256BD357668B0E15627E28D68F8AC8521239C";
+    "B13BBC47E49627CB1D23AAAE9C15E8558ABC3E2B506CD0D08180A66C5B9830FF";
 
 // ---------------------------------------------------------------------------
 // Showing it with the CPU reference renderer
@@ -171,8 +171,8 @@ double drive_vertical_fov_degrees(std::uint16_t units,
                                   double reference_aspect = 4.0 / 3.0) noexcept;
 
 struct CarAnimationState {
-    // Integrated visual phase in radians, one value per wheel. It is never
-    // encoded into the simulation or replay state.
+    // Render copy in radians. The full solver publishes the physical phase
+    // and cinematic movers supply their own. This copy is not replay input.
     std::array<double, kVehicleWheelCount> wheel_phase{};
     bool braking = false;
 };
@@ -183,6 +183,7 @@ struct CarAnimationState {
 // spins and steers wheels, moves their suspension hubs and sets lamp modes.
 // The row-vector car matrix is applied after each part matrix. Computed in
 // double and stored as float.
+VehicleVec3 drive_body_origin(const VehicleState& state,const VehicleSpec& spec);
 bool drive_place_instances(const std::vector<PreparedInstance>& base,
                            const VehicleState& state,
                            const VehicleSpec& spec,

@@ -152,8 +152,15 @@ int main(int argc,char** argv) {
     std::cout<<"PASS drift crowd animation, stable uploads, retirement and staged HUD visibility\n";
     if(largest_score<=0 || smallest_grip>=1 || race.session().style().item(0).total<=0){std::cerr<<"FAIL live drift did not bank";return 1;}
     if(finish_probe) {
+        const auto scores=[&] {
+            std::array<float,4> result{};
+            for(const auto& row:race.session().drift_competition().standings())result.at(row.actor)=row.score;
+            return result;
+        };
+        auto previous=scores();
         unsigned tick=1500;
         while(race.session().timing().outcome==nfsu::RaceOutcome::running&&tick<30000) {
+            previous=scores();
             if(!race.simulate(driver.sample(race.session()),error)||!race.commit(error)) {
                 std::cerr<<"FAIL drift completion: "<<error;return 1;
             }
@@ -162,6 +169,18 @@ int main(int argc,char** argv) {
         if(race.session().timing().outcome!=nfsu::RaceOutcome::finished) {
             std::cerr<<"FAIL drift route did not finish at step "<<tick;return 1;
         }
+        // On 1301 a positive zone overlaps the finish. Banking the final
+        // player chain must not grant the AI the start of another lap.
+        const auto final_scores=scores();
+        const auto final_place=race.session().player_position();
+        const auto won=race.session().player_won();
+        if(final_scores[0]!=race.session().style().item(0).total||previous[1]<=0) {
+            std::cerr<<"FAIL missing terminal player score or active virtual competition\n";return 1;
+        }
+        for(unsigned i=1;i<4;++i)if(final_scores[i]!=previous[i]) {
+            std::cerr<<"FAIL extra drift zone at finish actor="<<i<<" before="<<previous[i]
+                     <<" after="<<final_scores[i]<<'\n';return 1;
+        }
         const auto result=nfsu::race_timing_results(race.session().course().route,race.session().timing());
         const auto before=race.session().car().position;
         const auto at=race.session().timing().step;
@@ -169,6 +188,9 @@ int main(int argc,char** argv) {
         for(;braking<900;++braking) {
             if(!race.simulate(nfsu::race_input_frame({1,1,0},tick++),error)||!race.commit(error)) {
                 std::cerr<<"FAIL drift finish driver: "<<error;return 1;
+            }
+            if(scores()!=final_scores||race.session().player_position()!=final_place||race.session().player_won()!=won) {
+                std::cerr<<"FAIL drift standings changed while braking\n";return 1;
             }
             if(race.session().car().owner_speeds.magnitude<=1.F)break;
         }

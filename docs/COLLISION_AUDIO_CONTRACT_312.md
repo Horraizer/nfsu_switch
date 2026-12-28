@@ -14,7 +14,7 @@ Run from this worktree, including its actual non-ASCII absolute location:
 
 ```powershell
 $env:PYTHONPATH=(Join-Path (Get-Location) 'build/audio312-deps')
-& 'C:/Users/horra/AppData/Local/Programs/Python/Python312/python.exe' -B tools/audio312_contacts.py --root 'E:/Games/nfs/Need For Speed - Underground/Need For Speed Underground' --out build/audio312-contacts
+& 'C:/Users/Developer/AppData/Local/Programs/Python/Python312/python.exe' -B tools/audio312_contacts.py --root 'X:/Games/nfs/Need For Speed - Underground/Need For Speed Underground' --out build/audio312-contacts
 ```
 
 [audio312_contacts.py](../tools/audio312_contacts.py) requires a fresh ignored

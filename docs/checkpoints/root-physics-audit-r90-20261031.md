@@ -513,13 +513,13 @@ Full Default/Release configure, build and plain CTest completed with no
 failures or skipped retail checks on root-source-freeze-r8.json. The SDK
 configure/build/package checks also passed. Exact commands and exit codes:
 
-- `cmake -S . -B build -G Ninja "-DNFSU_RETAIL_ROOT=E:/Games/nfs/Need For Speed - Underground/Need For Speed Underground"` -> exit 0
+- `cmake -S . -B build -G Ninja "-DNFSU_RETAIL_ROOT=X:/Games/nfs/Need For Speed - Underground/Need For Speed Underground"` -> exit 0
 - `cmake --build build -j 3` -> exit 0
 - `ctest --test-dir build --output-on-failure -j 3` -> exit 0
-- `cmake -S . -B build-release -G Ninja "-DNFSU_RETAIL_ROOT=E:/Games/nfs/Need For Speed - Underground/Need For Speed Underground" -DCMAKE_BUILD_TYPE=Release` -> exit 0
+- `cmake -S . -B build-release -G Ninja "-DNFSU_RETAIL_ROOT=X:/Games/nfs/Need For Speed - Underground/Need For Speed Underground" -DCMAKE_BUILD_TYPE=Release` -> exit 0
 - `cmake --build build-release -j 3` -> exit 0
 - `ctest --test-dir build-release --output-on-failure -j 3` -> exit 0
-- `/usr/bin/cmake -S . -B build-switch-fidelity-r90-r1 -G Ninja -DCMAKE_TOOLCHAIN_FILE=cmake/switch-toolchain.cmake -DCMAKE_BUILD_TYPE=Release -DPython3_EXECUTABLE=/c/Users/horra/AppData/Local/Programs/Python/Python312/python.exe -DNFSU_RACE_BUILD_TAG=fidelity-r90 -DNFSU_RACE_FXAA=ON -DNFSU_RACE_MSAA2=OFF -DNFSU_RACE_MSAA8=OFF -DNFSU_RACE_FPS_OVERLAY=OFF -DNFSU_SWITCH_SPEED_BLUR_PROBE=OFF -DNFSU_SWITCH_DEKO_DEBUG=OFF -DNFSU_SWITCH_FRONTEND_PREFLIGHT=OFF` -> exit 0
+- `/usr/bin/cmake -S . -B build-switch-fidelity-r90-r1 -G Ninja -DCMAKE_TOOLCHAIN_FILE=cmake/switch-toolchain.cmake -DCMAKE_BUILD_TYPE=Release -DPython3_EXECUTABLE=/c/Users/Developer/AppData/Local/Programs/Python/Python312/python.exe -DNFSU_RACE_BUILD_TAG=fidelity-r90 -DNFSU_RACE_FXAA=ON -DNFSU_RACE_MSAA2=OFF -DNFSU_RACE_MSAA8=OFF -DNFSU_RACE_FPS_OVERLAY=OFF -DNFSU_SWITCH_SPEED_BLUR_PROBE=OFF -DNFSU_SWITCH_DEKO_DEBUG=OFF -DNFSU_SWITCH_FRONTEND_PREFLIGHT=OFF` -> exit 0
 - `/usr/bin/cmake --build build-switch-fidelity-r90-r1 --target nfsu_switch_race_nro -j 2` -> exit 0
 - `/usr/bin/ctest --test-dir build-switch-fidelity-r90-r1 --output-on-failure -R "^nfsu_switch_(race_nro|race_embedded_shaders|shader_[a-z_]+)$"` -> exit 0
 

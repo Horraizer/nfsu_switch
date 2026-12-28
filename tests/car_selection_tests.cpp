@@ -35,6 +35,7 @@
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "nfsu/posix_file_system.h"
@@ -119,32 +120,32 @@ const char* const kRetailFramePins[20] = {
 // current calls match original46CA90 through its cutoff portion (stopping
 // before downstream sound46CCC0). See the root powertrain/traffic checkpoint.
 const char* const kRetailDrivePins[20] = {
-    "6C1CCA08E309D8FB4E3A236BBFBA86D8352A687075FEA8B40B298F72F391DB82",
-    "F6B0843407A30996DCAD741861E0B0DEBE19A34F580ADE855AC7112A3046ECD2",
-    "3EB1598939782E8659651DBF818384A405E2063E19160208C02EEE80C5904589",
-    "692B049BBE47DD9B6E01541038B322D12C10FA2ED07D367375147D9FB3DA86CB",
-    "F917A4B776CE9BE39B9E45AA9BB6C1FEF7EE66168CEEB4A6C7AF1D0CF643529B",
-    "123894E95C58556BBD261AFA93E74E5D256C63AB5BF26AED2F67E283BBB9DA2B",
-    "A55AF7BD2BA734917B0E9FC1EEDAAB0D5B3D0597B2D4B0FF65E6266EFEC489B9",
-    "0AE455A54DE10CEB2B57E5BE5E84AAE9550ABF24DBD96D320F6525881E5EE479",
-    "3D959938510463953E11B3C3B23C60AB687EE7B7E53B37A4AC704195CC70F9CD",
-    "FBA344A437361A8A6AE491E9B61A5A76400B5259DFE3A79F067CCB1195ED749B",
-    "185B72478B37EB43C7D3F45BFA6E2C0C5BE2EBD4533D47BA71E5A0BA49E86F6D",
-    "A735326655F084E199A06A45194EDBBAAA32FE17E856BAD58C394E5D0C40E7E1",
-    "DC6D2B31AAC8B9F4E1221F414E6FA6329A83A6BB5C630BB92BD08FF815FC34D2",
-    "517B7DA0413FE555B7C0E4231A86B2F1C152E6959CED015A92C1CFDDCFE2B6F3",
-    "6ACCC26C5094E881342F07DD4D60E0A10E38D846B1E06FF305875FE5B45826AE",
-    "A8CBDCF6FF8026DD59F0627E1231323103C312481B95B2EE1BFFCD43CE9E81EA",
-    "9B5FF3024B6B1E4C6B81949069E69E6865EC974DB8D75DD750E26B45E54AE99F",
-    "AD667AB0C7B77E78B88D0491F35078EB6260F33817A308AC189C75AF04C3238D",
-    "3BAD956B2FD706585BF7EF56F94F7174A1551D41AEC1AACBDD4B0962847ACF67",
-    "36B935B76186E791AF30356A4CD3C0783A8F7CBB6A0566A35F04D69B6874F0FD",
+    "EBA378C37F3D35AFE81D2363EFED2C664A964E20DB25F44B9A9F7D1CD88B62DF",
+    "1758A48898A6C6B84FB90E4256952E760841E187973524BC7C16D743D37D3B77",
+    "2307C448F7E73634DED135BAF336F607ADB7FA03EC5F6D6A28A38D1127838985",
+    "47288AC801F54DC1EA4D7F0EF5B3E0826D5AC934795C622BBC5CFAC864C2926E",
+    "BD116B44DDDFF1F8F1D73D775C58F781F520A4BAE59CDC19C01DC215729F9D44",
+    "EDEA4791557162AA475140AD6ABDA8713AA66B24131273191B0AE007CCB658CA",
+    "8F3BE06BA0E607204F51B3261475030E8E79E3157110C2BDC4EF57D3F0334CE4",
+    "A3B545809F8568731CD91AEEED002C677B130E9133DA4470C5EABBF68402975E",
+    "4C539F9DB9B005AFB180E7B087066C929B8FCAE3A397C87570A3578F832B2E4B",
+    "8B56601B4C5D4A3B37BB5A43F825ACF782BCC542BEB444D3B0297DDA9CAA5FB8",
+    "FAB2B3AC255A357B38283899B60A8C1855B11FD8E67C5BBB936634BE550B988A",
+    "8394AC41D77D636BB7305344C4063F9897358E18E3571F170815C4989B0182EC",
+    "3F0F2A746EA883C8A718103DD268AAF3E01DF9FA7B388F323195255010B8669A",
+    "3AE18A09FBA0506B5672A5F79E550D77EF7F7DF8A16816DDB010085C97BC87B6",
+    "058BDE415BEB575CD278FB2D364B1AD0D646C221B0DCF53BDD2CC2B44AB0D622",
+    "025AC9F2E900BA17EED0A54AB4A064E9A6ED7D0A0CD5AD692B5F52E3A431F1B3",
+    "2B682C895F1629524A66607A9C86ED9A1E441BCFEFB1724B232CEAAA00710D2E",
+    "4F0907C67B45A7F6F6BC42E3F5D687663DE83D6E660DB2991D22F4277FCC4755",
+    "7AF7D2A17D1ABB91818D09558E6254A6DDE6C7BB13754037076EBBA238698E8B",
+    "B96149404B6D2B34F5A0374AE39CA8B5EE4F06F8CDF8FE166DD3AF4EBDB106B9",
 };
 
-// The event0 player car's own 900-step sequence through the Switch race's
-// load path and RaceRun, pinned with the two arrays above.
+// The prologue car on the default event 1 course. This hashes step lines,
+// including residency, rather than the flat proving-ground drive above.
 constexpr const char* kIntegraRaceSequence =
-    "F8C96E8AA8649C445DD3F8133A938ADCE735D6D8A6BFB6A2C42B385BEEC8E118";
+    "EA3C80FE228CE97E9E5FC4F45B604C2B78B4CBAA2B69E4AC1BB22B576B4F3B6D";
 
 // ---------------------------------------------------------------------------
 // The unit half
@@ -528,29 +529,44 @@ void retail_checks(const std::filesystem::path& root) {
     require(scene.load(posix_file_system(), root, error, nullptr, nullptr, false, false,
                        false, &integra),
             "switch race scene with INTEGRA: " + error);
-    RaceRun race;
-    require(race.set_car("INTEGRA", error), error);
-    require(race.prepare_metadata(root, error), error);
-    require(!race.set_car("SUPRA", error) &&
-            error == "car selection must precede metadata/start",
-            "a prepared run refused a new car");
-    require(race.start(root, scene.track(), error), "race start INTEGRA: " + error);
-    Sha256 sequence;
-    for (unsigned tick = 0; tick < 900; ++tick) {
-        const auto pad = race_input_frame(
-            {1, tick < 180 ? 0U : gamepad_button_bit(GamepadButton::trigger_right), 0}, tick);
-        require(race.simulate(pad, error) && race.commit(error), "race step: " + error);
-        const auto line = race.step_line();
-        sequence.update(line.data(), line.size());
-    }
-    const std::string integra_sequence = sha256_hex(sequence.finish());
-    std::cout << "car-race-sequence INTEGRA sha256 " << integra_sequence << '\n';
-    require(integra_sequence == kIntegraRaceSequence,
-            "the INTEGRA race sequence pin moved: " + integra_sequence);
-    require(integra_sequence != std::string(kEvent1SequenceHash),
-            "the INTEGRA race state is not the 240SX pin");
-    require(!race.matches_event1_replay(),
-            "a non-240SX car does not claim the event1 replay pin");
+    // Compare like-for-like steps, inputs and track. A full-length 240SX
+    // sequence digest has different framing and cannot serve as this control.
+    const auto sample = [&](const std::string& car) {
+        RaceRun race;
+        require(race.set_car(car, error), error);
+        require(race.prepare_metadata(root, error), error);
+        require(!race.set_car("SUPRA", error) &&
+                error == "car selection must precede metadata/start",
+                "a prepared run refused a new car");
+        require(race.start(root, scene.track(), error), "race start " + car + ": " + error);
+        Sha256 sequence;
+        for (unsigned tick = 0; tick < 900; ++tick) {
+            const auto pad = race_input_frame(
+                {1, tick < 180 ? 0U : gamepad_button_bit(GamepadButton::trigger_right), 0}, tick);
+            require(race.simulate(pad, error) && race.commit(error), "race step: " + error);
+            const auto& line = race.step_line();
+            sequence.update(line.data(), line.size());
+        }
+        const std::string digest = sha256_hex(sequence.finish());
+        std::cout << "car-race-sequence " << car << " sha256 " << digest << '\n';
+        require(race.car() == car && race.event_number() == 1 &&
+                race.session().timing().step == 900 && race.session().telemetry().resets == 0,
+                car + " completed the default course sample without resets");
+        require(digest == race.steps_hash(), "all " + car + " replay steps were accumulated");
+        if (car == "INTEGRA") {
+            require(digest != std::string(kEvent1SequenceHash),
+                    "the selected car differs from the full event1 replay");
+            require(digest == kIntegraRaceSequence, "the INTEGRA race sequence pin moved: " + digest);
+            require(!race.matches_event1_replay(),
+                    "a non-240SX car does not claim the event1 replay pin");
+        }
+        const auto& pos = race.session().car().position;
+        return std::make_pair(digest, std::make_pair(pos.x, pos.y));
+    };
+    const auto selected = sample("INTEGRA");
+    const auto control = sample("240SX");
+    require(selected.first != control.first && selected.second != control.second,
+            "the INTEGRA and 240SX have distinct step records and final positions");
     std::cout << "car-payload INTEGRA " << scene.car_bytes() << '\n';
 
     // The heaviest stock input set of the roster (S2000's geometry is the

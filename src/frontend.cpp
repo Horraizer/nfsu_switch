@@ -1,8 +1,11 @@
 #include "nfsu/frontend.h"
+#include "nfsu/career_session.h"
+#include "nfsu/career_progress.h"
 #include "nfsu/fps_history.h"
 #include "nfsu/lz4_block.h"
 #include "nfsu/frontend_scene.h"
 #include "nfsu/career_garage.h"
+#include "nfsu/career_race_flow.h"
 #include "nfsu/career_magazine_menu.h"
 #include "nfsu/frontend_motion.h"
 #include "nfsu/race_events.h"
@@ -20,11 +23,16 @@
 namespace nfsu {
 bool open_underground(FrontendAction action,const std::filesystem::path& root,
     const CareerProfileEntry& entry,CareerCatalog& catalog,CareerProfile& profile,std::string& error) {
+    CareerSaveSession session;
+    return open_underground(action,root,entry,catalog,profile,error,session);
+}
+bool open_underground(FrontendAction action,const std::filesystem::path& root,
+    const CareerProfileEntry& entry,CareerCatalog& catalog,CareerProfile& profile,std::string& error,CareerSaveSession& session) {
     if(action!=FrontendAction::underground) {
         error="Go Underground action required";
         return false;
     }
-    if(!catalog.load(root,error)||!load_career(entry.base,catalog,profile,error))return false;
+    if(!catalog.load(root,error)||!session.load(entry.base,catalog,profile,error))return false;
     profile.name=entry.name;
     return true;
 }
@@ -226,11 +234,13 @@ Object decode_ui_object(const std::vector<unsigned char>& fng,std::size_t pos,bo
 }
 struct Transform {float a=1,b=0,c=0,d=1,x=0,y=0,z=0;};
 Transform combine(const Transform& p,const Object& o,bool scale) {
-    const float ca=1-2*o.qz*o.qz,sa=2*o.qz*o.qw;
+    // FEng also uses X and Y half-turns to mirror the same frame art.
+    // Project the complete local rotation before composing with the parent.
+    const auto r=frontend_info_rotation(o.qx,o.qy,o.qz,o.qw);
     Transform t;
     const float sx=scale?o.w:1,sy=scale?o.h:1;
-    t.a=(p.a*ca+p.c*sa)*sx;t.b=(p.b*ca+p.d*sa)*sx;
-    t.c=(p.c*ca-p.a*sa)*sy;t.d=(p.d*ca-p.b*sa)*sy;
+    t.a=(p.a*r[0]+p.c*r[2])*sx;t.b=(p.b*r[0]+p.d*r[2])*sx;
+    t.c=(p.a*r[1]+p.c*r[3])*sy;t.d=(p.b*r[1]+p.d*r[3])*sy;
     t.x=p.x+p.a*o.x+p.c*o.y;t.y=p.y+p.b*o.x+p.d*o.y;t.z=p.z+o.z;return t;
 }
 struct Canvas : ScreenImage {
@@ -789,17 +799,18 @@ struct FrontendArt::Impl {
     std::vector<Object> garage_common,career_browser,career_scroller;
     struct GarageArt {std::vector<Object> objects;std::vector<unsigned> resources;};
     std::map<std::size_t,GarageArt> garage_pages;
-    std::map<unsigned,std::string> career_titles,career_descriptions,career_track_names;
+    std::map<unsigned,std::string> career_titles,career_descriptions;
+    std::map<CareerMapKey,std::string> career_track_names;
     std::array<std::array<std::string,4>,9> garage_package_contents;
-    std::map<unsigned,unsigned> career_backgrounds;
-    std::map<unsigned,unsigned> career_maps;
-    std::map<unsigned,bool> career_sprint;
+    std::map<CareerMapKey,unsigned> career_backgrounds;
+    std::map<CareerMapKey,unsigned> career_maps;
+    std::map<CareerMapKey,bool> career_sprint;
     void draw_magazine(Canvas,const CareerMagazineRecipe&,const std::string&,bool background)const;
     std::vector<Object> magazine_front,magazine_back;
     std::vector<unsigned> magazine_textures,magazine_mask_resources;
     void pack_atlas(bool compact=false,unsigned width=2048);
     void copy_song_card_to(Impl&)const;
-    void draw_career(Canvas,const CareerCatalog&,const CareerProfile&,unsigned,const std::string&,bool controls=true,const CareerGarage* garage=nullptr)const;
+    void draw_career(Canvas,const CareerCatalog&,const CareerProfile&,unsigned,const std::string&,bool controls=true,const CareerGarage* garage=nullptr,bool single_pad=false)const;
     void draw_post_race(Canvas,const PostRaceMenu&,const PostRaceValues&)const;
     void draw_free_drive(Canvas,const CareerCatalog&,const CareerProfile&,unsigned,unsigned,const std::string&,const QuickRaceOptions*,bool)const;
     RaceLapHudFont large,small;
@@ -1366,7 +1377,6 @@ void FrontendArt::Impl::draw_post_race(Canvas image,const PostRaceMenu& menu,con
                o.name=="mouse_over_select" || o.name=="OptionsIcon" || o.name=="TRIANGLE BUTTON" ||
                o.name=="back" || o.name=="ONLINE_REP_Backing02" || o.name.rfind("Rep_",0)==0)continue;
             if(page==2 && (o.name.rfind("RacerColor_",0)==0 || o.name.rfind("CarColor_",0)==0 ||
-               (!values.count("Tournament")&&(o.name.rfind("PointEarned_",0)==0 || o.name.rfind("TotalPoints_",0)==0)) ||
                o.name=="Online_2P_Backing"))continue;
             if(page==1) {
                 auto mode=values.find("RaceMode");
@@ -1375,7 +1385,20 @@ void FrontendArt::Impl::draw_post_race(Canvas image,const PostRaceMenu& menu,con
                     o.name=="TextBack_4" || o.name=="TextBack_5"))continue;
             }
             if(o.type==2) {
-                auto found=values.find(o.name);if(found!=values.end())value=found->second;
+                bool overall=false;
+                if(page==2) {
+                    const auto view=menu.result_view();
+                    const bool earned=o.name.rfind("PointEarned_",0)==0;
+                    const bool total=o.name.rfind("TotalPoints_",0)==0;
+                    if(earned&&view!=PostRaceResultView::points)continue;
+                    if(total&&view==PostRaceResultView::race)continue;
+                    if(view!=PostRaceResultView::race&&(o.name.rfind("Time",0)==0||
+                       o.name.rfind("Lead",0)==0||o.name.rfind("BestLap_",0)==0))continue;
+                    overall=view==PostRaceResultView::standings&&
+                        (total||o.name.rfind("Name",0)==0||o.name.rfind("CarModel_",0)==0);
+                }
+                auto found=overall?values.find("Overall"+o.name):values.find(o.name);
+                if(found!=values.end())value=found->second;
                 else if(o.name.rfind("DataName_",0)==0 || o.name.rfind("Data_",0)==0 ||
                         o.name.rfind("AllLapTimes_",0)==0 || o.name.rfind("PositionAfterEachLap_",0)==0 ||
                         o.name.rfind("LapNumber_",0)==0 || page==2)value="";
@@ -1413,7 +1436,9 @@ void FrontendArt::Impl::draw_post_race(Canvas image,const PostRaceMenu& menu,con
         }
     }
     Object hint;hint.justification=0;Transform footer;footer.x=-280;footer.y=218;
-    text(image,hint,footer,menu.statistics()?"Left / Right: Racer   A / B: Back":menu.page()==PostRacePage::menu?"A: Accept   B: Leave":menu.page()==PostRacePage::results?"A: Next":"A: Next   B: Previous",{{242,233,207,255}},8);
+    const bool first_result=menu.page()==PostRacePage::results&&menu.result_view()==PostRaceResultView::race;
+    text(image,hint,footer,menu.statistics()?"Left / Right: Racer   A / B: Back":
+        menu.page()==PostRacePage::menu?"A: Accept   B: Leave":first_result?"A: Next":"A: Next   B: Previous",{{242,233,207,255}},8);
 
 }
 void FrontendArt::draw_post_race(ScreenImage image,const PostRaceMenu& menu,const PostRaceValues& values)const {
@@ -1462,7 +1487,7 @@ void FrontendArt::Impl::draw_free_drive(Canvas canvas,const CareerCatalog& catal
     constexpr const char* traffic[]={"NONE","MINIMUM","MODERATE","MAXIMUM"};
     constexpr const char* difficulty[]={"EASY","MEDIUM","HARD"};
     unsigned index=0;
-    for(auto field:quick_race_rows(config.mode,track.type,!profile.bonus_preset.empty())) {
+    for(auto field:quick_race_rows(config.mode,track.type,!profile.bonus_preset.empty(),catalog.can_customize_m3(profile))) {
         using Row=QuickRaceRow;
         std::string value;
         switch(field) {
@@ -1482,7 +1507,9 @@ void FrontendArt::Impl::draw_free_drive(Canvas canvas,const CareerCatalog& catal
         }
         row(index++,value);
     }
-    label(-280,192,.65F,"UP/DOWN: Select   LEFT/RIGHT: Change   A: Enter   B: Back   Y: Stock",bright);
+    label(-280,192,.65F,profile.bonus_preset.empty()?
+        "UP/DOWN: Select   LEFT/RIGHT: Change   A: Enter   B: Back   Y: Stock":
+        "UP/DOWN: Select   LEFT/RIGHT: Change   A: Enter   B: Back",bright);
     if(!notice.empty())label(-280,219,.6F,notice.substr(0,100),{{255,210,120,255}});
 }
 

@@ -2195,6 +2195,53 @@ void test_render_honours_the_options() {
     check(mirrored.linear[8] == 3 && mirrored.translation[2] == 7,
           "baked 0x200 placement skips the second mirror");
 
+    {
+        // 58DC50: the outer boundary is excluded. 58DCA0: skip a child
+        // at its edge and continue to the next overlapping child.
+        nfsu::WetRoadLamps pool;
+        pool.light_tree.resize(3);pool.car_lights.resize(2);
+        for(auto& node:pool.light_tree) {
+            for(auto& extent:node.extent)extent=2;
+            node.count=-1;
+        }
+        pool.light_tree[0].count=2;pool.light_tree[0].indices[0]=1;pool.light_tree[0].indices[1]=2;
+        pool.light_tree[1].extent[0]=1;pool.light_tree[2].indices[0]=1;
+        pool.car_lights[1].rgb[0]=91;
+        std::array<nfsu::FrontendPointLight,10> picked;
+        for(float sign:{-1.F,1.F}) {
+            float p[3]={sign,0,0};
+            check(nfsu::select_track_car_lights(pool,p,picked)==1 && picked[0].rgb[0]==91,
+                  "child edge continues to overlapping light cell");
+            p[0]=sign*.9999999F;
+            check(nfsu::select_track_car_lights(pool,p,picked)==1 && picked[0].rgb[0]==0,
+                  "first matching light cell wins");
+            p[0]=sign*2;
+            check(nfsu::select_track_car_lights(pool,p,picked)==0,"light tree excludes root edge");
+        }
+    }
+    {
+        // Original 5447C0 mode 2 -> 5443F0, primary CView, type 9.
+        nfsu::CameraFrame c;
+        c.eye={2.7437284,.76515615,-1.8576175};
+        c.right={-.7047351,.115332864,-.700033366};
+        c.up={.098849333,.99303621,.06409283};
+        c.forward={-.70255053,.02402937,.71122807};
+        c.focal_x=940.7454834/640;c.far_plane=500;
+        nfsu::WetRoadLamp lamp{{-10,-10,2},{0,0,-1},-2};
+        nfsu::TrackTransform tr;std::uint8_t alpha=0;
+        check(nfsu::wet_road_lamp_placement(lamp,c,1280,tr,alpha) && alpha==116,
+              "reflected direction sets type-9 light intensity");
+        const double first[3]={-6.650703907,-7.78878975,-9.735351563};
+        for(unsigned k=0;k<3;++k)
+            check(std::abs(tr.translation[k]-tr.linear[k]+tr.linear[6+k]-first[k])<.00005,
+                  "reflected lamp depth scale, eye offset and vertical stretch");
+        lamp.direction[0]=1;lamp.direction[2]=0;
+        lamp.position[0]=lamp.position[1]=-130;
+        check(nfsu::wet_road_lamp_placement(lamp,c,1280,tr,alpha) && alpha==86,
+              "reflected lamp distance fade");
+        lamp.position[0]=lamp.position[1]=-145;
+        check(!nfsu::wet_road_lamp_placement(lamp,c,1280,tr,alpha),"reflected lamp range");
+    }
     nfsu::WetRoadLamps lamps;
     lamps.texture = wet_fixture.scene.region.textures[0];
     lamps.texture.rgba.assign(lamps.texture.rgba.size(), 255);
@@ -2216,6 +2263,26 @@ void test_render_honours_the_options() {
         v.px = (i == 1 || i == 2) ? 1 : -1;
         v.py = i < 2 ? 1 : -1;
         v.color[0] = 110; v.color[1] = 100; v.color[2] = 75; v.color[3] = 255;
+    }
+    {
+        // One display lens, two smaller mirror targets. A 30 px type-9
+        // radius at 12 m moves 4 m towards the camera. Full width on
+        // screen is 90 px, so mirror coverage scales with mirror width.
+        auto isolated=lamps;
+        isolated.lights[0]={{0,12,2},{0,0,-1},0};
+        nfsu::CameraFrame lens;
+        lens.right={1,0,0};lens.up={0,1,0};lens.forward={0,0,-1};
+        for(unsigned width:{160U,320U}) {
+            auto mirror=wet;mirror.width=width;mirror.height=width*9/16;
+            const unsigned char black[4]={0,0,0,255};
+            nfsu::Frame image;nfsu::RenderStats stats;
+            check_ok(image.reset(width,mirror.height,black,limits,error),"mirror target",error);
+            check_ok(nfsu::render_wet_road_lamps(isolated,mirror,lens,1280,limits,image,stats,error),
+                     "isolated reflected lamp",error);
+            unsigned span=0;
+            for(unsigned x=0;x<width;++x)if(image.rgba()[4*(width*(mirror.height/2)+x)])++span;
+            check(std::abs(double(span)-90.*width/1280.)<=1.0,"lamp width follows display lens");
+        }
     }
     wet.wet_lamps = &lamps;
     const auto lit = render_wet(wet_fixture);

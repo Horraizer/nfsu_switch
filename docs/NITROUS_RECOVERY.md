@@ -21,7 +21,7 @@ From the actual checkout directory, with dependencies available to that
 standalone interpreter, run the following against a fresh output directory:
 
 ```text
-python tools/nitrous314_recovery.py --root "E:/Games/nfs/Need For Speed - Underground/Need For Speed Underground" --out build/nitrous314-run01
+python tools/nitrous314_recovery.py --root "X:/Games/nfs/Need For Speed - Underground/Need For Speed Underground" --out build/nitrous314-run01
 ```
 
 The output directory must not exist. Both input manifests include every retail
@@ -126,7 +126,7 @@ The tool executes the caller suffix `0x004352EA..0x004352FC`, including
 the actual call at `0x004352F7`; earlier lap/place eligibility is omitted.
 
 ```text
-python tools/nitrous314_lifecycle.py --root "E:/Games/nfs/Need For Speed - Underground/Need For Speed Underground" --out build/nitrous314-lifecycle01
+python tools/nitrous314_lifecycle.py --root "X:/Games/nfs/Need For Speed - Underground/Need For Speed Underground" --out build/nitrous314-lifecycle01
 ```
 
 ## Portable implementation and comparison
@@ -173,7 +173,7 @@ original engine/base torque units. There is no application caller or
 full engine-braking/damage/gearbox pipeline wired by this adapter.
 
 ```text
-python tools/nitrous314_bridge.py --root "E:/Games/nfs/Need For Speed - Underground/Need For Speed Underground" --out build/nitrous314-bridge01
+python tools/nitrous314_bridge.py --root "X:/Games/nfs/Need For Speed - Underground/Need For Speed Underground" --out build/nitrous314-bridge01
 ```
 
 Counts and expected values live in the executable tests. The portable
@@ -207,7 +207,7 @@ Pointer-presence and unmapped-ID routing remain lifecycle-tool witnesses:
 the portable resource API has no actor pointer or original event ID.
 
 ```text
-python tools/nitrous314_compare.py --root "E:/Games/nfs/Need For Speed - Underground/Need For Speed Underground" --probe build/nfsu_nitrous_tests.exe --out build/nitrous314-compare01
+python tools/nitrous314_compare.py --root "X:/Games/nfs/Need For Speed - Underground/Need For Speed Underground" --probe build/nfsu_nitrous_tests.exe --out build/nitrous314-compare01
 ```
 
 The comparison brackets the retail manifest and authenticates speed.exe.
@@ -254,7 +254,7 @@ The non-executing mapping contract is described by
 and [MapViewOfFile](https://learn.microsoft.com/en-us/windows/win32/api/memoryapi/nf-memoryapi-mapviewoffile).
 
 ```text
-python tools/nitrous314_image_init.py --root "E:/Games/nfs/Need For Speed - Underground/Need For Speed Underground" --out build/nitrous314-image-init01
+python tools/nitrous314_image_init.py --root "X:/Games/nfs/Need For Speed - Underground/Need For Speed Underground" --out build/nitrous314-image-init01
 ```
 
 The public implementation is independently reviewable. It does not satisfy

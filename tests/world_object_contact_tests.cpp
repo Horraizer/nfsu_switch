@@ -156,31 +156,47 @@ struct RaceWorldContactProbe {
         }
         return true;
     }
-    static bool run(double direction,bool recovering,std::string& error){
+    static bool run(double direction,bool recovering,std::string& error,bool guest=false){
         VehicleTrackCourse course;if(!build_vehicle_proving_ground(course,error))return false;
         VehicleWorldObject source;source.type=0x3e83cbde;source.name=1;source.shape=1;
         source.fixed_collision=true;source.hull=cube();source.transform={1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1};
         source.transform[12]=float(64+direction*1.9);source.transform[13]=48;source.transform[14]=30;
         course.world_objects.push_back(source);
-        RaceSession session(course,spec(),RaceSteering::baseline,cube());if(!session.start(error))return false;
-        auto car=session.car();car.position={64,48,30};car.velocity={20*direction,2,0};car.orientation={1,0,0,0};
+        RaceSession session(course,spec(),RaceSteering::baseline,cube());
+        if(guest){
+            const auto table=stock_240sx_chase_camera_table();
+            RaceRivalSetup second;second.spec=spec();second.hull=cube();second.pose=course.start;
+            second.pose.ground.y+=12;second.name="PLAYER 2";
+            if(!session.set_camera_table(table,error)||!session.set_human_rival(second,error,&table))return false;
+        }
+        if(!session.start(error))return false;
+        auto& driver=guest?*session.rivals_[0]:session;
+        auto car=driver.car();car.position={64,48,30};car.velocity={20*direction,2,0};car.orientation={1,0,0,0};
         car.simulation_seconds=kDriveFrameSeconds;car.rigid_body_ready=false;car.alternate_yaw_active=false;
-        if(!session.vehicle_.start(car))return false;
+        if(!driver.vehicle_.start(car))return false;
         session.timing_.now_ticks=10000;
-        if(recovering){session.vehicle_.owner_recovery_start_=9900;
-            if(!session.actor_recovering(0))return false;}
-        auto history=race_contact_pose(session.car());history.time=0;history.position.x-=direction*.3;
+        if(recovering){driver.vehicle_.owner_recovery_start_=9900;
+            if(!session.actor_recovering(guest?1:0))return false;}
+        std::array<RaceContactPose,4> poses{{race_contact_pose(session.car())}};
+        auto& history=poses[guest?1:0];
+        history=race_contact_pose(driver.car());history.time=0;history.position.x-=direction*.3;
         std::vector<RaceQueuedContact> trace;
-        if(!session.resolve_world_contacts({history},{},error,nullptr,nullptr,&trace))return false;
+        if(!session.resolve_world_contacts(poses,{},error,nullptr,nullptr,&trace))return false;
         const auto& body=session.world_objects_[0];
         const bool pose=body.state.position.x==source.transform[12]&&body.state.position.y==48&&
             body.state.position.z==30&&body.state.velocity.x==0&&body.state.rigid_body.axes[0][0]==1;
         const bool observed=std::any_of(trace.begin(),trace.end(),[](const auto& c){return c.a>=42||c.b>=42;});
-        const bool slower=session.car().velocity.x*direction<20;
-        const bool sound=session.pair_frame_.count&&session.pair_frame_.pairs[0].other_kind==4;
-        if(!pose||!observed||!slower||!sound){std::cerr<<"queue "<<direction<<' '<<recovering<<" pose="<<pose
-            <<" trace="<<trace.size()<<" speed="<<session.car().velocity.x<<" sounds="<<session.pair_frame_.count<<'\n';return false;}
+        const bool slower=driver.car().velocity.x*direction<20;
+        const auto& hit=session.pair_frame_.pairs[0];
+        const bool recorded=session.pair_frame_.count&&hit.other_kind==4&&hit.first==unsigned(guest);
+        if(!pose||!observed||!slower||!recorded){std::cerr<<"queue "<<direction<<" guest="<<guest<<" pose="<<pose
+            <<" trace="<<trace.size()<<" speed="<<driver.car().velocity.x<<" contacts="<<session.pair_frame_.count<<'\n';return false;}
         for(const auto& pair:session.world_contact_pairs_)if(pair.track()&&pair.a>=42)return false;
+        if(guest){
+            // A strong P2 impact must reach the clean-section and clean-lap checks.
+            const auto& j=hit.contact.impulse;
+            return hit.contact.applied&&j[0]*j[0]+j[1]*j[1]+j[2]*j[2]>100;
+        }
         // Match the normal post-advance audio snapshot boundary.
         ++session.timing_.step;session.track_telemetry_.back().step=4;
         const auto audio=audio::race_audio_snapshot(session);
@@ -193,6 +209,8 @@ int main(int argc,char** argv){
     native_cases();fixed_prop_separation();pinned_pair_and_degenerate_boxes();standalone_prop_hull_growth();std::string error;
     for(double d:{-1.,1.})for(bool ghost:{false,true})
         check(nfsu::RaceWorldContactProbe::run(d,ghost,error),error.empty()?"shared kind4 queue including recovering car":error.c_str());
+    for(double d:{-1.,1.})check(nfsu::RaceWorldContactProbe::run(d,false,error,true),
+        error.empty()?"split guest kind4 impact attributed to player two":error.c_str());
     for(double d:{-1.,1.})check(nfsu::RaceWorldContactProbe::props(d,error),
         error.empty()?"shared prop versus fixed WorldObject queue":error.c_str());
     if(argc==2){

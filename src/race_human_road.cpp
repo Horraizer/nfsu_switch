@@ -6,10 +6,13 @@
 #include <cstring>
 
 namespace nfsu {
-bool RaceControllerRoads::load(const std::filesystem::path& path,int direction) {
+bool RaceControllerRoads::load(const std::filesystem::path& path,int direction,const GapTarget* gaps) {
     std::vector<unsigned char> image;
     const auto track=load_race_route_track(path,image);
     if(!track.ok()||!parse_racing_line_image(image.data(),image.size(),{},lines))return false;
+    // Gap timing selects its own direction from the original lane columns.
+    // Reuse the parse before the controller swaps those columns for reverse.
+    if(gaps&&!gaps->map.build(track,gaps->route,lines,gaps->category))return false;
     bool found=false;
     for(std::size_t pos=0;pos+8<=image.size();) {
         std::uint32_t id,size;std::memcpy(&id,image.data()+pos,4);std::memcpy(&size,image.data()+pos+4,4);pos+=8;

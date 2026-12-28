@@ -29,12 +29,12 @@ All commands ran from the actual non-ASCII workspace path with
 C:/Strawberry/c/bin on PATH. Python3_EXECUTABLE was the real Python312
 interpreter selected with `$taskPython=Join-Path $env:LOCALAPPDATA 'Programs/Python/Python312/python.exe'`.
 
-- `cmake -S . -B build-crest-followup -G Ninja "-DNFSU_RETAIL_ROOT=E:/Games/nfs/Need For Speed - Underground/Need For Speed Underground" "-DPython3_EXECUTABLE=$taskPython"`: exit0.
+- `cmake -S . -B build-crest-followup -G Ninja "-DNFSU_RETAIL_ROOT=X:/Games/nfs/Need For Speed - Underground/Need For Speed Underground" "-DPython3_EXECUTABLE=$taskPython"`: exit0.
 - `cmake --build build-crest-followup --parallel 6`: exit0.
 - `ctest --test-dir build-crest-followup --output-on-failure --parallel 4`: `98% tests passed, 7 tests failed out of 350`. Raw default-final-ctest.log retained.
 - After test inventory corrections, `cmake --build build-crest-followup --target nfsu_race_run_tests nfsu_circuit_tracks_tests --parallel 6`: exit0.
 - `ctest --test-dir build-crest-followup --output-on-failure --parallel 4 -R '^nfsu_(circuit_tracks_(retail|drive_retail)|race_run_retail(_linear|_linear_shading|_glows)?|tuned_race_draws_retail)$'`: `100% tests passed, 0 tests failed out of 9`.
-- `cmake -S . -B build-release-crest -G Ninja -DCMAKE_BUILD_TYPE=Release "-DNFSU_RETAIL_ROOT=E:/Games/nfs/Need For Speed - Underground/Need For Speed Underground" "-DPython3_EXECUTABLE=$taskPython"`: exit0.
+- `cmake -S . -B build-release-crest -G Ninja -DCMAKE_BUILD_TYPE=Release "-DNFSU_RETAIL_ROOT=X:/Games/nfs/Need For Speed - Underground/Need For Speed Underground" "-DPython3_EXECUTABLE=$taskPython"`: exit0.
 - `cmake --build build-release-crest --parallel 6`: exit0.
 - `ctest --test-dir build-release-crest --output-on-failure --parallel 4`: `100% tests passed, 0 tests failed out of 355`, including retail-full. No skips.
 - After the last triangle-accounting correction, `cmake --build build-crest-followup --target nfsu_world_motion_tests --parallel 6`: exit0.

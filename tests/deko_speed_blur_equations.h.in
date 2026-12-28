@@ -2,7 +2,9 @@
 using nfsu::deko_speed_blur_enabled;
 using nfsu::deko_single_sample_color;
 inline bool renderer_blur_enabled(bool presentation, const Source& source,
-    bool msaa_enabled, bool split_screen, bool fxaa_enabled, const nfsu::DekoSceneTarget& scene_target) {
+    bool msaa_enabled, bool split_screen, bool fxaa_enabled, const nfsu::DekoSceneTarget& scene_target,
+    bool speed_blur_requested=true) {
+    (void)speed_blur_requested;
     (void)fxaa_enabled; (void)scene_target;
     return @deko_blur_gate@;
 }

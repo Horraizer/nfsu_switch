@@ -37,9 +37,31 @@ std::unique_ptr<RaceStartCarMotion> make_road_start_motion(const VehicleTrackCou
     std::shared_ptr<const RoadStartCarKeys>,std::string& error);
 bool place_road_start_car(const VehicleTrackCourse&,const VehicleSpec&,const RoadStartCarTransform&,
                           VehicleVec3&,PlayerRigidMatrix&,std::string&);
+// One immutable race load. A camera needs only scene boundaries and
+// animation banks. Never retain file contents or handles between reads.
+class StartSceneIndex {
+public:
+    struct Chunk {std::uint32_t id;std::uint64_t at,end;std::uint32_t mesh_hash=0;};
+    void retain_cameras() noexcept;
+    std::size_t size() const noexcept {return chunks_.size();}
+    // The full directory is a loading temporary until retain_cameras().
+    std::size_t retained_bytes() const noexcept {
+        return cameras_only_?chunks_.capacity()*sizeof(Chunk):0;
+    }
+private:
+    friend class StartCrowd;
+    const std::vector<Chunk>& loadChunks(FileSystemService&,const std::filesystem::path&,
+                                  std::vector<Chunk>& scratch,bool camera);
+    std::filesystem::path path_;
+    FileSystemService* files_=nullptr;
+    std::uint64_t length_=0;
+    std::vector<Chunk> chunks_;
+    bool cameras_only_=false;
+};
 class StartCrowd {
 public:
-    StartCrowd();
+    // The optional index must outlive this object.
+    explicit StartCrowd(StartSceneIndex* city=nullptr);
     ~StartCrowd();
     bool load(FileSystemService&, const std::filesystem::path&, std::string&, unsigned scene=2338, unsigned track=1003, const std::string& region="L1RA");
     // Persistent resource slots for unanimated WorldObjects in authored NIS
@@ -59,6 +81,7 @@ public:
     const RecordedCommands& commands() const;
     void rebase(std::size_t);
     void frame(const RaceSession&);
+    void released_wheels(const RaceSession&,CarAnimationState&) const;
     bool car(const RaceSession&,VehicleState&,CarAnimationState* animation=nullptr) const;
     bool camera(const RaceSession&, OrbitCamera&,unsigned width=1280,unsigned height=720) const;
     bool render(const RenderOptions&, Frame&, RenderStats&, std::string&) const;
@@ -72,6 +95,7 @@ private:
     bool load_camera_clip(FileSystemService&,const std::filesystem::path&,unsigned scene,
                           const std::string& region,RaceStartClock&,bool finish,std::string&);
     bool sample_camera(double frame,double clock,OrbitCamera&,unsigned width,unsigned height) const;
+    StartSceneIndex* city_;
     struct Data;
     std::unique_ptr<Data> data_;
 };

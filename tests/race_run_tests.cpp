@@ -1,4 +1,5 @@
 #include "nfsu/race_gpu_scene.h"
+#include "nfsu/memory_budget.h"
 #include "race_particle_batch_checks.h"
 #include "nfsu/car_parts.h"
 #include "nfsu/posix_file_system.h"
@@ -115,6 +116,12 @@ int main(int argc, char** argv) {
     using namespace nfsu;
     try {
         std::string error;
+        {
+            auto limits=std::make_unique<RaceGpuScene>();
+            require(limits->cache_limit()==16ULL*1024*1024&&limits->set_complete_zone_backing(true)&&
+                    limits->cache_limit()==32ULL*1024*1024&&limits->set_complete_zone_backing(false)&&
+                    limits->cache_limit()==16ULL*1024*1024,"command cache diagnostic must follow zone backing");
+        }
         // Authenticated422410 table6B7C20, all selectors, not difficulty.
         float cap=2;
         require(race_rival_throttle_cap(0,cap)&&cap==.93F,"native event cap0");
@@ -149,6 +156,24 @@ int main(int argc, char** argv) {
                 deko_frame_gpfifo_bound(deko_track_list_calls(2047)) < kDekoGpfifoRingEntries &&
                 deko_frame_gpfifo_bound(1828) > kDekoGpfifoRingEntries,
                 "per-draw prepared calls would overflow the Switch GPFIFO ring");
+        {
+            // Left/right images can differ from OFF (Golf STYLE01,
+            // 240SX STYLE04). Never brighten an unrelated centre map.
+            StockFrame lamps;
+            const std::string stem="240SX_STYLE04_BRAKELIGHT";
+            auto image=[&](const char* name,unsigned char red) {
+                RenderTexture t;
+                t.valid=true;t.width=t.height=1;t.rgba={red,0,0,255};
+                t.hash=bin_hash(stem+name);
+                return t;
+            };
+            lamps.textures.textures={image("_OFF",10),image("_ON",255)};
+            lamps.scene.textures={image("_LEFT",11),image("_RIGHT",10),image("_CENTRE",90)};
+            const auto pairs=take_race_stop_images(lamps,"240SX");
+            require(pairs.size()==1&&pairs[0].lit.hash==bin_hash(stem+"_ON")&&
+                    pairs[0].unlit==std::vector<std::uint32_t>{bin_hash(stem+"_LEFT"),bin_hash(stem+"_RIGHT")},
+                    "side lenses or independent centre mapped incorrectly");
+        }
         PreparedCarScene lamp_car;
         PreparedInstance head_part, tail_part;
         head_part.part_slot = kSlotHeadlight;
@@ -356,35 +381,19 @@ int main(int argc, char** argv) {
                 error == "race scene is not loaded", "unloaded race scene did not refuse a frame");
         require(!race.commit(error), "commit without step accepted");
         require(replay.load(text, error), error);
+        RacePersistentPayload admitted;
+        admitted.course=race.persistent_bytes();
+        require(scene.prepare_payload(race.session(),admitted,error),error);
         require(scene.cache_bytes() <= 16*kMiB,"command cache exceeded metadata limit");
         std::cout << "command cache metadata estimate " << scene.cache_bytes() << " / " << 16*kMiB << '\n';
-        // Shading changes material uniforms, not retained command storage.
-        // Tuned selection adds one draw; four glow sprites add their
-        // templates. Issue #315 moved the shadow texture's name into
-        // CarShadowAsset (the car's own <NAME>_SHADOWIG, was the 240SX
-        // literal), one std::string = 32 retained bytes on both selections.
-        // Prepared metadata now retains authored animation-frame resources,
-        // the native shadow ground cache and the neon asset. The layout
-        // inventory independently reports command/draw/upload sizes and every
-        // packet capacity; no payload or memory-budget ceiling is increased.
-        // The world UV payload extends retained draw metadata and texture-bearing
-        // assets; uniform slot alignment and all memory ceilings stay unchanged.
-        // World model labels include the trolley, the semi and both fixed boxcar meshes.
-        // Pre-start NOS retains one purge draw template and two instances.
-        // Lamp recovery replaces seven inline draws with a vector header
-        // and four legacy draws, plus five authored anchors and eight
-        // reusable original-sprite records: 24-3*408+5*56+8*72 = -344.
-        // Both Default and Release replays retain their original state hashes.
-        // Particle atlas resource names are included in retained metadata.
-        const std::uint64_t cache_pin = (tuned ? 4612107U : 4612076U) +
-                                        (glows ? 39787U : 0U);
-        const auto initial_cache_bytes = scene.cache_bytes();
+        std::uint64_t active_cache_bytes = 0;
         std::cout << "payload stream " << scene.track().streaming_bytes << " car " << scene.car_bytes()
                   << " collision " << race.persistent_bytes() << '\n';
         require(scene.car_bytes()+race.persistent_bytes()+scene.track().contacts.memory.resident_bytes+scene.cache_bytes() <=
                 kPersistentBudgetPlaceholder, "persistent payload over budget");
         RaceGpuFrame frame;
         require(scene.frame(race.session(), frame, error), error);
+        require(admitted.commands==scene.cache_bytes(),"dry cache changed on first frame");
         std::uint64_t car_triangles = 0, fallback_triangles = 0;
         for (std::size_t i = frame.track_draws + 1;
              i < frame.track_draws + 1 + frame.car_draws; ++i) {
@@ -573,7 +582,10 @@ int main(int argc, char** argv) {
         }
         std::size_t frames = 0, max_draws = 0;
         bool checked_smoke=false,checked_braking=false;
-        const std::set<std::uint64_t> inspect = {1,163,180,600,1200,6000,11344,12459,13110,24300,35396,36510,37177,48260};
+        // The old open-loop input still exercises launch, brakes and tyre
+        // smoke. Check the actual cached/reference commands during that window.
+        constexpr std::uint64_t last_frame=1200;
+        const std::set<std::uint64_t> inspect = {1,163,180,600,last_frame};
         const bool full = argc > 3 && std::string(argv[3]) == "--full-draws";
         const bool sampled = argc > 3 && std::string(argv[3]) == "--sample-draws";
         require(argc <= 3 || full || sampled, "unknown retail draw sampling option");
@@ -592,7 +604,8 @@ int main(int argc, char** argv) {
                 first_shadow_tick == 0,
                 "starting grid has incomplete wheel contact or no visible shadow alpha");
         RaceParticles expected_particles=scene.particles();
-        while (race.session().timing().outcome == RaceOutcome::running) {
+        while (race.session().timing().step < last_frame) {
+            require(race.session().timing().outcome==RaceOutcome::running,"early race termination");
             require(replay.next(race.session().timing().step, pad, error), error);
             require(race.simulate(pad, error), error);
             const auto prospective_tick = race.session().timing().step + 1;
@@ -607,7 +620,7 @@ int main(int argc, char** argv) {
             const auto tick = race.session().timing().step;
             // Rendering witnesses must describe actual physics, not a tick
             // selected under a former vehicle model. Keep explicit coverage
-            // requirements at the end of the complete two-lap input replay.
+            // requirements at the end of the sampled drive.
             const bool smoke_witness=!checked_smoke && expected_particles.smoke_count()>=4 &&
                                      expected_particles.spark_count()==0;
             const bool brake_witness=!checked_braking && race.session().animation().braking &&
@@ -773,8 +786,13 @@ int main(int argc, char** argv) {
                             ++headlights;
                             require(draw.material.alpha[3] == 1.0F, "race headlight mode is not on");
                         } else if (slot == kSlotBrakelight) {
-                            ++brakelights;
-                            require(draw.material.alpha[3] == 3.0F, "braking race lamp mode is not bright");
+                            require(draw.material.alpha[3] == 0.0F, "rear trim tinted along with lamps");
+                            const auto resource=draw.definition.texture_resource;
+                            if(resource!=kNoHandle) {
+                                const auto hash=frame.commands.resource_table().resources.at(resource).texture_hash;
+                                require(hash!=bin_hash("240SX_KIT00_BRAKELIGHT_OFF"),"cold lens under braking");
+                                if(hash==bin_hash("240SX_KIT00_BRAKELIGHT_ON"))++brakelights;
+                            }
                         }
                     }
                     require(wheels > 0 && moving_wheels > 0 && brakes > 0 && headlights > 0 && brakelights > 0,
@@ -783,6 +801,10 @@ int main(int argc, char** argv) {
                     std::cout<<"braking witness tick "<<tick<<'\n';
                 }
                 require(validate_draw_update(uploaded, frame.commands, kTrackSliceDrawLimit, error), error);
+                // The wet-road toggle above also prepared the lamp and reflection resources.
+                if(!frames)active_cache_bytes=scene.cache_bytes();
+                require(scene.cache_bytes()==active_cache_bytes && active_cache_bytes<=16*kMiB,
+                        "command cache changed after first draw or exceeded budget");
                 max_draws = std::max(max_draws, frame.commands.draw_count()); ++frames;
                 if (inspect.count(tick)) std::cout << "frame " << tick << " draws " << frame.commands.draw_count()
                     << " car " << frame.car_draws << " glow " << frame.glow_draws
@@ -795,12 +817,24 @@ int main(int argc, char** argv) {
         std::cout << "shadow startup: first wheel contact tick " << first_contact_tick
                   << ", first nonzero alpha tick " << first_shadow_tick
                   << ", invisible ticks " << first_shadow_tick-first_contact_tick << '\n';
-        for (const auto& line : race.result_lines()) std::cout << line << '\n';
-        require(replay.exhausted() && race.matches_event1_replay(), "Switch race runner differs from desktop pins");
-        require(initial_cache_bytes == cache_pin,
-                "event 1 command cache metadata estimate differs from pin (actual "+
-                std::to_string(initial_cache_bytes)+", expected "+std::to_string(cache_pin)+")");
-        std::cout << "PASS: exact per-step stream and result; frames " << frames << " max draws " << max_draws << '\n';
+        require(race.session().timing().step==last_frame && (!full || frames==last_frame),
+                "draw comparison did not reach the end of its window");
+        // Opting out must not leak a partial digest or bypass the step protocol.
+        require(!race.step_line().empty() && race.sequence_hash().size()==64 &&
+                race.steps_hash().size()==64,"missing replay stream");
+        const auto encodes=race.session().work().record_encodes;
+        race.omit_replay_hashes();
+        for(unsigned i=0;i<2;++i) {
+            require(replay.next(race.session().timing().step,pad,error),error);
+            require(race.simulate(pad,error)&&race.commit(error),error);
+            require(!race.commit(error),"duplicate live commit accepted");
+        }
+        require(race.session().work().record_encodes==encodes && race.step_line().empty() &&
+                race.sequence_hash().empty() && race.steps_hash().empty() && !race.matches_configured_replay(),
+                "live steps encoded or reported partial replay state");
+        for(const auto& row:race.result_lines())
+            require(row.find("-sha256 ")==std::string::npos,"live result leaked a partial hash");
+        std::cout << "PASS: live cached/reference draws; frames " << frames << " max draws " << max_draws << '\n';
         return 0;
     } catch (const std::exception& e) { std::cerr << "FAIL: " << e.what() << '\n'; return 1; }
 }

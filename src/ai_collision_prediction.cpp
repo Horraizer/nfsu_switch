@@ -177,7 +177,9 @@ bool ai_physical_obstacle(const AiPhysicalObstacleInput& in,AiPhysicalObstacleRe
         const float distance=(along-other_length)-self_length;
         next.distance=distance>0?distance:0;
     }
-    if(in.absolute_speed>.1F) {
+    // A stopped traffic body may still have last step's scalar speed.
+    // Retail 44F1B0 preserves the projected distance and default time.
+    if(in.absolute_speed>.1F && (in.velocity[0]!=0.F || in.velocity[1]!=0.F)) {
         const float x=in.velocity[0],y=in.velocity[1];
         const float denominator=x*x+y*y;
         if(!(denominator>0)||!std::isfinite(denominator))return false;

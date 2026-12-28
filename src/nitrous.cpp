@@ -46,6 +46,13 @@ std::int64_t signed_word(std::uint32_t value) noexcept {
     return value <= 0x7FFFFFFFU ? static_cast<std::int64_t>(value)
                               : static_cast<std::int64_t>(value) - 0x100000000LL;
 }
+float engine_seconds(std::uint32_t clock) noexcept {
+    // Original fild/fmul/fstp rounds once to binary32. A double
+    // intermediate double-rounds at clock1400075121. The float tick
+    // constant is exactly 8589935 * 2^-35; its integer product fits
+    // int64. Round that product directly to float, then scale exactly.
+    return static_cast<float>(signed_word(clock) * 8589935LL) * 0x1p-35F;
+}
 bool timestamp(std::uint32_t value) noexcept {
     return value != 0 && value != kNitrousInactiveSentinel;
 }
@@ -99,11 +106,7 @@ std::uint32_t NitrousResource::remaining_at(std::uint32_t clock) const noexcept 
 }
 void NitrousEngineState::update(NitrousResource& resource, std::uint32_t clock) noexcept {
     if (resource.active(clock) && !active) {
-        // Original fild/fmul/fstp rounds once to binary32. A double
-        // intermediate double-rounds at clock1400075121. The float tick
-        // constant is exactly 8589935 * 2^-35; its integer product fits
-        // int64. Round that product directly to float, then scale exactly.
-        activation_seconds = static_cast<float>(signed_word(clock) * 8589935LL) * 0x1p-35F;
+        activation_seconds = engine_seconds(clock);
     }
     active = resource.active(clock);
 }
@@ -141,31 +144,28 @@ const std::array<float, 9> kNitrousTorqueCurve = {
 float nitrous_engine_torque(float base, float angular_speed, float rate,
                            bool enabled, const NitrousTorqueContext& context) noexcept {
     if (!enabled) return base;
-    // Original x87 spills RPM and fractional index to float before use.
-    const float rpm = static_cast<float>(static_cast<double>(angular_speed) *
-                                        static_cast<double>(9.54930400848388671875F));
-    const double index = (static_cast<double>(rpm) - context.rpm_origin) * context.rpm_scale;
-    // Descriptors and engine input must be finite. Do not invent a torque
-    // for a missing/invalid descriptor in this explicitly bounded API.
+    // 46D059..46D0C4, 583EA0: round each operation in the game
+    // thread's single-precision order, including the interpolation.
+    const float rpm = angular_speed * kPlayerRadSToRpm;
+    const float index = (rpm - context.rpm_origin) * context.rpm_scale;
     if (!std::isfinite(index) || context.rpm_scale <= 0) return base;
-    double curve = 0;
-    // The native index conversion truncates toward zero. In (-1, 0),
-    // it therefore still interpolates points 0/1 using the fractional
-    // part of the spilled index. Preserve that original boundary quirk.
-    if (index <= -1) curve = kNitrousTorqueCurve.front();
-    else if (index >= 8) curve = kNitrousTorqueCurve.back();
+
+    float curve;
+    if (index <= -1.0F) curve = kNitrousTorqueCurve.front();
+    else if (index >= 8.0F) curve = kNitrousTorqueCurve.back();
     else {
+        // The point truncates toward zero, but the fraction uses floor.
+        // In (-1, 0) the original still interpolates between points 0 and 1.
         const auto point = index < 0 ? std::size_t{0} : static_cast<std::size_t>(index);
-        const double spilled = static_cast<double>(static_cast<float>(index));
-        const double fraction = spilled - std::floor(spilled);
-        curve = (1.0 - fraction) * kNitrousTorqueCurve[point] +
-                fraction * kNitrousTorqueCurve[point + 1];
+        const float fraction = index - std::floor(index);
+        const float left = (1.0F - fraction) * kNitrousTorqueCurve[point];
+        const float right = fraction * kNitrousTorqueCurve[point + 1];
+        curve = left + right;
     }
-    float combined = static_cast<float>(curve * rate + base);
+    float combined = curve * rate + base;
     if ((context.flag_78a344 || context.override_7361a8) &&
-        static_cast<double>(signed_word(context.clock)) * tick_seconds <=
-        static_cast<double>(context.activation_seconds) + 0.5) {
-        combined = static_cast<float>(static_cast<double>(combined) * 1.5);
+        engine_seconds(context.clock) <= context.activation_seconds + 0.5F) {
+        combined *= 1.5F;
     }
     return combined;
 }

@@ -275,7 +275,7 @@ From the assigned worktree, with standalone Python 3.8+ and Capstone:
 
 ```powershell
 python -B tools/collision256_trace_test.py
-python -B tools/collision256_trace.py --root 'E:/Games/nfs/Need For Speed - Underground/Need For Speed Underground' --out build/256-evidence
+python -B tools/collision256_trace.py --root 'X:/Games/nfs/Need For Speed - Underground/Need For Speed Underground' --out build/256-evidence
 ```
 
 The output directory must be fresh, ASCII relative to the actual workspace,

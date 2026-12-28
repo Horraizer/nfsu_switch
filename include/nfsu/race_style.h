@@ -42,7 +42,7 @@ struct DriftScorePublication {
 // physics changes or wall clock after load. Drift-mode producers are separate.
 class RaceStyle {
 public:
-    bool load(const std::filesystem::path& root,std::string& error,bool drift=false);
+    bool load(const std::filesystem::path& root,std::string& error,bool drift=false,bool time_trial=false);
     void configure(const std::array<RaceStyleRule,kRaceStyleKinds>& rules,bool drift=false);
     bool ready() const noexcept {return ready_;}
     void trigger(unsigned kind,float factor,std::int32_t now) noexcept;
@@ -80,7 +80,10 @@ struct RaceStyleDrivingSample {
     float up_z=1,height=0,yaw_rate=0,heading_degrees=0,drafting=0;
     unsigned support=4,position=1,racers=1;
     bool racing=false,finished=false,new_checkpoint=false,new_lap=false;
+    bool valid_finish=false;
     bool impact=false,ground_valid=false,shortcut=false;
+    // Absent outside a timed challenge. Zero also identifies a failed trial.
+    std::optional<std::int32_t> trial_ticks_left;
 };
 // 426300/426450: leading actor velocity cone, speed-dependent reach.
 float race_drafting_pair(const std::array<float,3>& leader_position,
@@ -105,6 +108,14 @@ private:
 class RaceStyleDriving {
 public:
     void update(RaceStyle&,const RaceStyleDrivingSample&) noexcept;
+    // Separation on the terminal sample counts. A pass during the
+    // following automatic drive must not change the banked subtotal.
+    void update_with_passes(RaceStyle& score,const RaceStyleDrivingSample& sample,
+                            RaceStyleNearMiss& misses,const RaceNearPass* passes,std::size_t count) noexcept {
+        if(finished_)return;
+        misses.update(score,sample.now,sample.speed,passes,count);
+        update(score,sample);
+    }
 private:
     bool section_=false,lap_=false,clean_=true,checkpoint_edge_=false,lap_edge_=false,finished_=false;
     std::int32_t impact_at_=0;

@@ -34,7 +34,7 @@ inline ParticleBatchWitness check_particle_batches(const RecordedCommands& comma
         check(d.first_index+d.index_count<=commands.resource_table().resources.at(d.index_resource).elements,
               "empty or full particle batch exceeds the shared index buffer");
         const auto& sheet=commands.resource_table().resources.at(d.texture_resource);
-        check(sheet.texture.width==512 && sheet.texture.height==512,"vehicle particle atlas sheet dimensions");
+        check(sheet.texture.width==512 && sheet.texture.height==576,"vehicle particle atlas sheet dimensions");
         std::size_t visible=0;
         for(std::size_t i=0;i<(spark?particles.spark_count():particles.smoke_count());++i) {
             const auto& p=spark?particles.spark(i):particles.smoke(i);
@@ -46,6 +46,15 @@ inline ParticleBatchWitness check_particle_batches(const RecordedCommands& comma
                std::abs(clip.y)>clip.w+.5*diameter*camera.focal_y)continue;
             const auto first=4*(d.first_index/6+visible++);
             check(first+4<=*resource.streamed_elements,"live batch indices reference unavailable vertices");
+            // Decoded debris occupies the last strip. Existing smoke and
+            // spray must keep their source pixels in the original upper area.
+            const bool in_strip=p.atlas>=RaceParticleAtlas::gravel && p.atlas<=RaceParticleAtlas::grass;
+            for(unsigned k=0;k<4;++k) {
+                const auto& corner=v[first+k];
+                const auto y=corner.v*sheet.texture.height;
+                check(corner.u>=0 && corner.u<=1 && y>=(in_strip?512:0) && y<=(in_strip?576:512),
+                      "particle UV crosses debris strip");
+            }
             VehicleVec3 centre{};
             for(unsigned k=0;k<4;++k){centre.x+=v[first+k].px*.25;centre.y+=v[first+k].pz*.25;centre.z+=v[first+k].py*.25;
                 check(v[first+k].color[0]==tint[0] && v[first+k].color[1]==tint[1] && v[first+k].color[2]==tint[2] &&

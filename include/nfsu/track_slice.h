@@ -17,6 +17,8 @@ constexpr std::size_t kTrackZoneBackingResourceLimit = kDrawResourceCapacity;
 struct TrackSlice {
     // GPU backing coverage, independent of the native live request set.
     TrackStreamSet backing_set = TrackStreamSet::permanent;
+    // Extra GPU backing only. Not part of the native startup request.
+    std::vector<std::size_t> route_records;
     std::uint32_t event_number = 1;
     unsigned race_index = 0;
     std::uint32_t track_number = 1003;

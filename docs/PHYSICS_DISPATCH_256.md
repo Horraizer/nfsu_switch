@@ -31,7 +31,7 @@ Run from the assigned worktree using standalone Python3.8+:
 $py = 'C:/ETAP 2102/ThirdParty/Python/Python384/python.exe'
 & $py -m pip install --target build/256-astra-deps capstone==5.0.7 unicorn==2.1.4
 $env:PYTHONPATH = Join-Path (Get-Location).ProviderPath 'build/256-astra-deps'
-& $py -B tools/physics256_trace.py --root 'E:/Games/nfs/Need For Speed - Underground/Need For Speed Underground' --out build/256-evidence
+& $py -B tools/physics256_trace.py --root 'X:/Games/nfs/Need For Speed - Underground/Need For Speed Underground' --out build/256-evidence
 & $py -B tools/physics256_test.py --report build/256-evidence/report.json
 & $py -B tools/collision256_trace_test.py
 ```

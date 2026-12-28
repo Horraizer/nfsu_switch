@@ -6,6 +6,8 @@
 #include "nfsu/frontend_music.h"
 #include "nfsu/car_assets.h"
 #include "nfsu/sha256.h"
+#include "nfsu/m3_gtr.h"
+#include <cstring>
 
 #include <algorithm>
 #include <array>
@@ -76,6 +78,8 @@ PcmClip decode_clip(const std::vector<std::uint8_t>& bytes,
 constexpr std::array<unsigned,2> scenery_slots{{113,114}};
 constexpr unsigned bottom_out_slot=115;
 constexpr unsigned jump_landing_slot=116;
+constexpr unsigned player_horn_slot=jump_landing_slot+1+3*4;
+static_assert(player_horn_slot+2<=kMixVoices);
 static_assert(scenery_slots.back()<bottom_out_slot && jump_landing_slot<kMixVoices);
 
 PcmClip plane_clip(std::istream& input,const Bank& bank,unsigned entry) {
@@ -181,10 +185,15 @@ std::size_t RaceScenerySound::resident_bytes() const noexcept {
     return frames*sizeof(std::int16_t);
 }
 
-bool RaceEngineSound::load(const std::filesystem::path& root,const std::string& car,
+#include "m3_audio.inc"
+
+bool RaceEngineSound::load(const std::filesystem::path& root,const std::string& requested,
                           int upgrade,std::string& error) {
     try {
-        RaceEngineSound next;next.selection_=engine_audio_selection(car,upgrade);
+        RaceEngineSound next;
+        const bool bmw=requested==kM3Preset;
+        const std::string car=bmw?kM3Carrier:requested;
+        next.selection_=engine_audio_selection(car,upgrade);
         CarAssets assets;
         if(!load_car_assets(root/"Global/GLOBALB.BUN",car,assets,error))return false;
         // 52649D selects CarTypeInfo+9C0+upgrade*64. 529CD0 reads the
@@ -200,6 +209,12 @@ bool RaceEngineSound::load(const std::filesystem::path& root,const std::string& 
         next.interior_balance_=int(static_cast<std::int16_t>(unsigned(record[0x3e])|(unsigned(record[0x3f])<<8)));
         next.envelope_.configure(engine_envelope_tuning(record.data(),record.size()));
         next.remote_envelope_.configure(engine_envelope_tuning(record.data(),record.size()));
+        if(bmw)next.m3_=M3EngineAudio::try_load(root);
+        if(next.m3_) {
+            next.selection_.engine="MW CAR_66 + GIN_TVR_Cerbera";
+            next.selection_.exhaust="MW SWTN_CAR_66_MB CAR_Sputter";
+            next.loaded_=true;*this=std::move(next);error.clear();return true;
+        }
         for(unsigned bank=0;bank<2;++bank) {
             const auto bytes=bank_bytes(root/(bank?next.selection_.exhaust:next.selection_.engine));
             next.graphs_[bank].load(bytes,next.selection_.group,next.selection_.upgrade);
@@ -211,6 +226,7 @@ bool RaceEngineSound::load(const std::filesystem::path& root,const std::string& 
 }
 
 void RaceEngineSound::stop(Mixer& mixer) noexcept {
+    if(m3_)m3_->reset(mixer);
     for(unsigned i=0;i<8;++i)mixer.stop(slot(i));
     state_.fill(0);sample_.fill(0);envelope_.reset();remote_envelope_.reset();remote_script_={};remote_position_={};human_turbo_={};have_tick_=false;
 }
@@ -219,7 +235,8 @@ RaceShiftSoundCue RaceEngineSound::update(const RaceAudioSnapshot& snapshot,Mixe
     if(!loaded_)return {};
     if(snapshot.finished){stop(mixer);return {};}
     if(have_tick_&&snapshot.tick==tick_)return {};
-    if(have_tick_&&snapshot.tick<tick_)envelope_.reset();
+    if(m3_&&(snapshot.collision_reset||(have_tick_&&snapshot.tick<tick_)))stop(mixer);
+    else if(have_tick_&&snapshot.tick<tick_)envelope_.reset();
     have_tick_=true;tick_=snapshot.tick;
     EngineEnvelopeInput input;input.rpm=float(snapshot.rpm);input.maximum_rpm=float(snapshot.maximum_rpm);
     input.drive_load=float(snapshot.engine_drive_load);input.load_divisor=snapshot.torque_maximum;input.throttle=float(snapshot.throttle);
@@ -230,6 +247,10 @@ RaceShiftSoundCue RaceEngineSound::update(const RaceAudioSnapshot& snapshot,Mixe
     const auto balance=human_engine_camera_balance(snapshot.human_position,snapshot.human_forward,
         snapshot.listener_eye,balance_,interior_balance_,snapshot.camera_mover,snapshot.camera_pov);
     human_turbo_={control.rpm,control.load,int(balance.angle),int(balance.phase),envelope_.profile_state().throttle_open};
+    if(m3_) {
+        m3_->update(snapshot,mixer,int(category_gain),shift_category_gain,balance.angle);
+        return {};
+    }
     auto gains=human_engine_audio_gains(gain_a_,gain_b_,int(balance.phase),control.gain_boost,
         control.adaptive_blend,control.adaptive_offset,control.adaptive_balance_boost,snapshot.camera_pov);
     for(auto& gain:gains)gain=RaceAudioMix::engine_output(gain,int(category_gain));
@@ -241,7 +262,7 @@ RaceShiftSoundCue RaceEngineSound::update(const RaceAudioSnapshot& snapshot,Mixe
 bool RaceEngineSound::load_remote(const std::filesystem::path& root,const std::string& car,
     int upgrade,unsigned ordinal,std::string& error) {
     if(ordinal>=3){error="remote sound ordinal exceeds roster";return false;}
-    if(!load(root,car,upgrade,error))return false;
+    if(!load(root,car==kM3Preset?kM3Carrier:car,upgrade,error))return false;
     remote_=true;remote_slot_=61+8*ordinal;return true;
 }
 RaceShiftSoundCue RaceEngineSound::update_remote(const RaceAudioSnapshot::Rival& actor,const RaceAudioSnapshot& snapshot,
@@ -296,6 +317,7 @@ std::size_t RaceEngineSound::resident_bytes() const noexcept {
     std::size_t bytes=0;
     for(const auto& bank:clips_)for(const auto& clip:bank)bytes+=clip.pcm.capacity()*sizeof(std::int16_t);
     for(const auto& graph:graphs_)bytes+=graph.resident_bytes();
+    if(m3_)bytes+=m3_->resident_bytes();
     return bytes;
 }
 
@@ -331,7 +353,10 @@ bool RaceEffectsSound::load(const std::filesystem::path& root,const std::string&
     int engine,int nitrous,int tyres,std::string& error,unsigned rival_count) {
     try {
         if(nitrous<0||nitrous>3||tyres<0||tyres>3)throw std::runtime_error("invalid effect upgrade");
-        RaceEffectsSound next;(void)engine_audio_selection(car,engine);next.engine_level_=unsigned(engine);
+        RaceEffectsSound next;
+        const bool mw=car==kM3Preset;
+        (void)engine_audio_selection(mw?kM3Carrier:car,engine);
+        next.engine_level_=unsigned(engine);
         const auto load=[&](Effect& e,const std::string& path,unsigned samples,unsigned params){
             const auto bytes=bank_bytes(root/path);e.graph.load_effect(bytes);const auto bank=parse_abk(bytes);
             for(unsigned i=1;i<=samples;++i)e.clips[i]=decode_clip(bytes,bank,i);
@@ -352,23 +377,28 @@ bool RaceEffectsSound::load(const std::filesystem::path& root,const std::string&
             effect.parameters={0,0,4096,0,1};
             for(unsigned j=0;j<effect.slots.size();++j)effect.slots[j]=first_slot+4*i+j;
         }
-        static constexpr const char* shifts[]={"SML","MED","MED","LRG"};
-        load(next.shift_,"Sound/CAR_2/ENG_UG_"+std::to_string(engine)+"/SHIFTING_"+shifts[engine]+"_MB.abk",engine==3?3:2,6);
-        next.shift_.slots={26,0,0,0};next.shift_.parameters={1,0,4096,0,0,0};
-        next.shift_.gain_divisor=1;
-        // Separate original actor handles+1C/+18, sharing decoded shift PCM.
-        for(unsigned i=0;i<2;++i){auto& e=next.disengage_[i];
-            const auto bytes=bank_bytes(root/"Sound"/"CAR_2"/("ENG_UG_"+std::to_string(engine))/(std::string("SHIFTING_")+shifts[engine]+"_MB.abk"));
-            e.graph.load_effect(bytes);e.slots={95+i,0,0,0};e.gain_divisor=1;
-            e.parameters={i==0?1:0,0,4096,0,i==0?1:0,0};
-        }
-        if(engine>=2){
-            load(next.backfire_,"Sound/CAR_1/ENG_UG_"+std::to_string(engine)+"/Sparkchatter_01.abk",10,8);
-            next.backfire_.slots={97,0,0,0};next.backfire_.gain_divisor=1;
+        // The optional engine owns shifts and the three UG effect slots 95..97.
+        if(!mw){
+            static constexpr const char* shifts[]={"SML","MED","MED","LRG"};
+            load(next.shift_,"Sound/CAR_2/ENG_UG_"+std::to_string(engine)+"/SHIFTING_"+shifts[engine]+"_MB.abk",engine==3?3:2,6);
+            next.shift_.slots={26,0,0,0};next.shift_.parameters={1,0,4096,0,0,0};
+            next.shift_.gain_divisor=1;
+            // Separate original actor handles+1C/+18, sharing decoded shift PCM.
+            for(unsigned i=0;i<2;++i){auto& e=next.disengage_[i];
+                const auto bytes=bank_bytes(root/"Sound"/"CAR_2"/("ENG_UG_"+std::to_string(engine))/(std::string("SHIFTING_")+shifts[engine]+"_MB.abk"));
+                e.graph.load_effect(bytes);e.slots={95+i,0,0,0};e.gain_divisor=1;
+                e.parameters={i==0?1:0,0,4096,0,i==0?1:0,0};
+            }
+            if(engine>=2){
+                load(next.backfire_,"Sound/CAR_1/ENG_UG_"+std::to_string(engine)+"/Sparkchatter_01.abk",10,8);
+                next.backfire_.slots={97,0,0,0};next.backfire_.gain_divisor=1;
+            }
         }
         for(unsigned axle=0;axle<2;++axle){
             auto& e=next.skid_[axle];
-            load(e,std::string("Sound/SKIDS/SKID_PAV")+(tyres>=2?"2":"")+"_MB.abk",4,14);
+            // Independent axle controls and voices share immutable tyre PCM.
+            if(!axle)load(e,std::string("Sound/SKIDS/SKID_PAV")+(tyres>=2?"2":"")+"_MB.abk",4,14);
+            else e.graph=next.skid_[0].graph;
             e.slots=axle?std::array<unsigned,4>{19,20,21,22}:std::array<unsigned,4>{4,16,17,18};
             e.parameters={32766,32766,32766,0,0,0,0,0,4096,4096,4096,0,0,0};
         }
@@ -379,11 +409,11 @@ void RaceEffectsSound::update_rival_nitrous(unsigned i,const RaceAudioSnapshot& 
     auto& actor=rival_nitrous_.at(i);
     auto& effect=actor.effect;
     const bool rewind=actor.last_tick&&s.tick<*actor.last_tick;
-    if(s.finished||!s.rivals[i].active||s.collision_reset||rewind) {
+    if(s.finished||!s.rivals[i].active||s.rival_collision_reset()||rewind) {
         if(actor.started)effect.stop(mixer);
         actor.held=actor.started=false;
         actor.last_tick.reset();
-        if(s.finished||!s.rivals[i].active||s.collision_reset)return;
+        if(s.finished||!s.rivals[i].active||s.rival_collision_reset())return;
     }
     if(actor.last_tick==s.tick)return;
     actor.last_tick=s.tick;
@@ -417,12 +447,17 @@ void RaceEffectsSound::update(const RaceAudioSnapshot& s,Mixer& mixer,const Race
     if(s.finished){stop(mixer);return;}
     if(have_tick_&&s.tick==tick_)return;
     if(s.collision_reset || (have_tick_&&s.tick<tick_)){
-        nitrous_.reset(mixer);shift_.reset(mixer);for(auto& e:disengage_)e.reset(mixer);disengage_started_={};for(auto& e:skid_)e.reset(mixer);
+        nitrous_.reset(mixer);
+        if(shift_.graph.player_count()){
+            shift_.reset(mixer);
+            for(auto& e:disengage_)e.reset(mixer);
+        }
+        disengage_started_={};for(auto& e:skid_)e.reset(mixer);
         have_tick_=nitrous_active_=nitrous_started_=shift_started_=backfire_started_=false;
-        if(engine_level_>=2)backfire_.reset(mixer);
+        if(backfire_.graph.player_count())backfire_.reset(mixer);
         backfire_control_={};
     }
-    if(engine_level_>=2&&human&&random){
+    if(backfire_.graph.player_count()&&human&&random){
         const auto cue=backfire_control_.tick(int(engine_level_),human->rpm,human->throttle_on,1.F/60.F,*random,original_backfire_counter);
         if(cue.emit){backfire_.reset(mixer);backfire_started_=true;
             const auto gain=RaceAudioMix::engine_output(unsigned(cue.gain),backfire_category);
@@ -436,13 +471,13 @@ void RaceEffectsSound::update(const RaceAudioSnapshot& s,Mixer& mixer,const Race
     nitrous_.parameters[4]=s.nitrous_active?0:1;
     if(nitrous_started_)nitrous_.run(mixer);
     nitrous_active_=s.nitrous_active;
-    if(shift.kind==1||shift.kind==2){
+    if(shift_.graph.player_count()&&(shift.kind==1||shift.kind==2)){
         shift_.reset(mixer);shift_.parameters[0]=int(shift.kind);
         shift_.parameters[1]=shift.gain;shift_.parameters[3]=int(shift.pan);shift_.parameters[5]=int(std::min(shift.bank_variant,1U));shift_started_=true;
     }
     if(shift_started_)shift_.run(mixer);
     for(unsigned i=0;i<2;++i){auto& e=disengage_[i];
-        if(shift.disengage&(1U<<i)){e.reset(mixer);e.parameters[1]=shift.disengage_gain;disengage_started_[i]=true;}
+        if(e.graph.player_count()&&(shift.disengage&(1U<<i))){e.reset(mixer);e.parameters[1]=shift.disengage_gain;disengage_started_[i]=true;}
         if(disengage_started_[i])e.run(mixer,&shift_.clips);
     }
     for(unsigned axle=0;axle<2;++axle){
@@ -455,7 +490,7 @@ void RaceEffectsSound::update(const RaceAudioSnapshot& s,Mixer& mixer,const Race
         e.parameters[5]=control(s.axle_lateral_slip[1-axle]);
         e.parameters[11]=int(finite_clamp(std::abs(s.yaw_slip_radians)*57.2957763671875,0,180));
         e.parameters[12]=int(finite_clamp(s.speed_mps*double(2.236999988555908F),0,1000));
-        e.run(mixer);
+        e.run(mixer,&skid_[0].clips);
     }
     tick_=s.tick;have_tick_=true;
 }
@@ -553,8 +588,9 @@ void RaceTurboSound::update_remote(const RaceAudioSnapshot& s,const RaceAudioSna
     if(!loaded_||!remote_)return;
     if(s.finished||!actor.active||!actor.turbo_installed){stop(mixer);return;}
     if(have_tick_&&s.tick==tick_)return;
-    if(s.collision_reset||(have_tick_&&s.tick<tick_)) {
+    if(s.rival_collision_reset()||(have_tick_&&s.tick<tick_)) {
         stop(mixer);spool_.graph.reset_effect();release_.graph.reset_effect();
+        if(s.second_listener&&s.second_collision_reset)return;
     }
     position_.tick(actor.position,s.listener_eye,s.listener_forward);
     TurboSoundInput input;input.pressure=feedback.throttle_on?1.38F:0.F;
@@ -696,12 +732,30 @@ bool RaceTrafficSound::load(const std::filesystem::path& root,std::string& error
         if(sha256_hex(sha256(bytes.data(),bytes.size()))!="159A35D09F62AF5E13A5DE1BB8BCA3559ED822E10E6932356A42C93E7F1FFAF3")
             throw std::runtime_error("unsupported traffic environment bank");
         const auto bank=parse_abk(bytes);
-        for(unsigned sample:{1U,2U,3U,6U,7U,8U})next.clips_[sample]=decode_clip(bytes,bank,sample);
+        // ENV_STATIC events 5 and 6 select looped car horns 6 and 7.
+        // Keep them available even on a course without traffic.
+        for(unsigned sample:{1U,2U,3U,6U,7U,8U})
+            if(count || sample==6 || sample==7)next.clips_[sample]=decode_clip(bytes,bank,sample);
         for(auto& actor:next.actors_)for(auto& voice:actor.voices){voice.graph.load_effect(bytes);voice.parameters.resize(5);}
         next.loaded_=true;*this=std::move(next);error.clear();return true;
     }catch(const std::exception& e){error=e.what();return false;}
 }
+void RaceTrafficSound::player_horns(Mixer& mixer,unsigned held,unsigned variant) noexcept {
+    if(!loaded_ || held==held_horns_)return;
+    for(unsigned i=0;i<2;++i) {
+        const auto bit=1U<<i,slot=player_horn_slot+i;
+        if(!((held^held_horns_)&bit))continue;
+        if(held&bit) {
+            mixer.play(slot,&clips_[6+((variant+i)&1U)],true,21000,65536,true);
+        } else {
+            mixer.control(slot,0,65536);
+            mixer.release(slot);
+        }
+    }
+    held_horns_=held;
+}
 void RaceTrafficSound::stop(Mixer& mixer)noexcept {
+    mixer.stop(player_horn_slot);mixer.stop(player_horn_slot+1);held_horns_=0;
     for(unsigned i=0;i<actors_.size();++i){mixer.stop(race_traffic_voice_slot(i,0));mixer.stop(race_traffic_voice_slot(i,1));actors_[i].active=false;}
     have_tick_=false;
 }
@@ -754,10 +808,55 @@ void RaceTrafficSound::update(const RaceAudioSnapshot& s,Mixer& mixer,int enviro
     }
 }
 
+void RaceCollisionVoices::stop_reset(Mixer& mixer,CollisionReset resets) noexcept {
+    for(std::size_t i=0;i<impact_bindings.size();++i) {
+        auto& binding=impact_bindings[i];
+        if(binding.pair!=UINT32_MAX&&resets.affects(binding.pair)) {
+            mixer.stop(impact_slots[i]);binding={};
+        }
+    }
+    for(std::size_t i=0;i<scrape_pairs.size();++i) {
+        auto& pair=scrape_pairs[i];
+        if(pair!=UINT32_MAX&&resets.affects(pair)) {
+            mixer.stop(9+i);pair=UINT32_MAX;
+        }
+    }
+}
+
+// Vehicle pairs keep the solver's initiator order, including rescans.
+// The impulse is on A. Fixed objects are already normalized to the car.
+bool listener_pair_hit(const RacePairObservation& p,unsigned listener,std::uint64_t step,
+                       CollisionContact& hit) noexcept {
+    const auto& c=p.contact;
+    const bool reversed=p.other_kind==0&&p.second==listener;
+    if(!step||!c.applied||(p.first!=listener&&!reversed))return false;
+    const int sign=reversed?-1:1;
+    hit={};
+    hit.step=step;hit.pair=0x80000000U|(reversed?p.first:p.second);
+    hit.other_kind=p.other_kind;hit.audio_order=p.audio_order;
+    hit.impulse={sign*c.impulse[0],sign*c.impulse[1],sign*c.impulse[2]};
+    hit.point=c.point;hit.point_valid=true;
+    if(p.other_kind==4){hit.forward=p.forward;hit.up=p.up;hit.slide_mps=p.slide_mps;}
+    else hit.car_subtype=car_collision_subtype(c.position_a,c.position_b,c.velocity_a,c.velocity_b,c.point);
+    return true;
+}
+
+void sort_collision_contacts(RaceAudioSnapshot& snapshot) {
+    // The production shared solver emits one order for world and car pairs.
+    // Keep that order across copied telemetry groups instead of forcing every
+    // car hit before every wall hit. Legacy unnumbered observations stay stable.
+    std::stable_sort(snapshot.contacts.begin(),snapshot.contacts.begin()+snapshot.contact_count,
+        [&](const auto& a,const auto& b){
+            const auto ka=a.audio_order?snapshot.physics_step:a.step,kb=b.audio_order?snapshot.physics_step:b.step;
+            return ka!=kb?ka<kb:a.audio_order<b.audio_order;
+        });
+}
+
 RaceAudioSnapshot race_audio_snapshot(const RaceSession& session) noexcept {
     RaceAudioSnapshot snapshot;
     const auto& car = session.car();
     snapshot.rpm = finite_clamp(car.engine_rpm, 0, 20000);
+    snapshot.engine_cutoff=car.engine.cutoff_until>0.F;
     snapshot.maximum_rpm=session.spec().handling.max_rpm;
     float induction=0;for(float value:session.spec().induction)induction=std::max(induction,value);
     snapshot.turbo_installed=induction>0;
@@ -855,15 +954,12 @@ RaceAudioSnapshot race_audio_snapshot(const RaceSession& session) noexcept {
     }
 
     const auto& pairs=session.pair_contacts();
-    // Only player pairs: remote impacts need spatial attenuation first.
-    for(std::size_t i=0;i<pairs.count;++i){const auto& p=pairs.pairs[i];
-        if(pairs.step+1!=snapshot.tick||p.first!=0||!p.contact.applied||!snapshot.physics_step||snapshot.contact_count==snapshot.contacts.size())continue;
-        const auto& c=p.contact;
-        auto& dst=snapshot.contacts[snapshot.contact_count++];
-        dst.audio_order=p.audio_order;dst.step=snapshot.physics_step;dst.pair=0x80000000U|p.second;dst.other_kind=p.other_kind;
-        if(p.other_kind==4){dst.forward=p.forward;dst.up=p.up;dst.slide_mps=p.slide_mps;}
-        dst.impulse={c.impulse[0],c.impulse[1],c.impulse[2]};dst.point=c.point;dst.point_valid=true;
-        dst.car_subtype=car_collision_subtype(c.position_a,c.position_b,c.velocity_a,c.velocity_b,c.point);
+    if(pairs.step+1==snapshot.tick) {
+        for(std::size_t i=0;i<std::min(pairs.count,pairs.pairs.size());++i) {
+            if(snapshot.contact_count==snapshot.contacts.size())break;
+            if(listener_pair_hit(pairs.pairs[i],0,snapshot.physics_step,snapshot.contacts[snapshot.contact_count]))
+                ++snapshot.contact_count;
+        }
     }
     for (const auto& step : session.physics_telemetry()) {
         snapshot.collision_reset |= step.reset != VehicleTrackReset::none;
@@ -875,20 +971,21 @@ RaceAudioSnapshot race_audio_snapshot(const RaceSession& session) noexcept {
             copied.point=c.point;copied.point_valid=true;copied.audio_order=c.audio_order;
         }
     }
-    // The production shared solver emits one order for world and car pairs.
-    // Keep that order across copied telemetry groups instead of forcing every
-    // car hit before every wall hit. Legacy unnumbered observations stay stable.
-    std::stable_sort(snapshot.contacts.begin(),snapshot.contacts.begin()+snapshot.contact_count,
-        [&](const auto& a,const auto& b){
-            const auto ka=a.audio_order?snapshot.physics_step:a.step,kb=b.audio_order?snapshot.physics_step:b.step;
-            return ka!=kb?ka<kb:a.audio_order<b.audio_order;
-        });
+    sort_collision_contacts(snapshot);
     const auto& timing = session.timing();
     snapshot.countdown = timing.countdown_shown;
     if (!timing.racers.empty())
         snapshot.completed_laps = timing.racers[0].highest_lap;
     snapshot.finished = timing.outcome == RaceOutcome::finished;
     snapshot.totalled = !timing.racers.empty() && timing.racers.front().status==RacerStatus::totalled;
+    if(session.local_multiplayer()&&timing.racers.size()>=2) {
+        // Drag waits for both humans. Only a crash on this solver tick
+        // can carry a new impact across the finish transition.
+        const auto crashed_now=[&](const auto& row) {
+            return row.status==RacerStatus::totalled&&row.finish_step==timing.step;
+        };
+        snapshot.totalled=crashed_now(timing.racers[0])||crashed_now(timing.racers[1]);
+    }
     snapshot.nitrous_active = session.nitrous().active;
     snapshot.crash_cinematic = session.crash_camera_event()==6 || session.crash_camera_event()==7;
     return snapshot;
@@ -978,10 +1075,7 @@ struct RaceAudioService::Impl {
     std::array<PcmClip, 13> impacts;
     CollisionGraph collision;
     CollisionScheduler collisions;
-    static constexpr std::array<unsigned,kCollisionImpactCapacity> impact_slots{{5,8,110,111,112}};
-    struct ImpactBinding {std::uint32_t pair=UINT32_MAX;std::uint64_t episode=0;float distance=0;};
-    std::array<ImpactBinding,kCollisionImpactCapacity> impact_bindings{};
-    std::array<std::uint32_t, 2> scrape_pairs{UINT32_MAX,UINT32_MAX};
+    RaceCollisionVoices collision_voices;
     std::array<PcmClip, 4> cue_clips;
     bool has_engine=false;
     std::array<bool, 4> has_cue{};
@@ -989,7 +1083,28 @@ struct RaceAudioService::Impl {
     std::size_t music_tracks = 0;
     bool original_music=false;unsigned music_first=0;
     std::vector<std::uint64_t> music_lengths;
-    std::atomic<std::uint64_t> music_frames{0};
+    MusicTimeline timeline;
+    std::uint64_t music_frames=0; // output thread only
+    unsigned next_song(std::uint64_t end) const noexcept {
+        if(!end||music_lengths.empty())return music_first;
+        // Classify the last played sample, including an exact song end.
+        if(end==1)return (music_first+1)%unsigned(music_lengths.size());
+        return original_music_next(music_first,music_lengths,end-1);
+    }
+    std::atomic<int> music_steps{0};
+    unsigned horn_variant=0;
+    bool horn_held=false;
+    // Only the output thread moves the playlist clock. The decoder may be
+    // more than a second ahead of the song actually being heard.
+    void change_track(int delta,std::uint64_t from) {
+        const int count=int(music_lengths.size());
+        if(!count || !delta)return;
+        const int current=from?(int(original_music_next(0,music_lengths,from))+count-1)%count:0;
+        const auto target=unsigned((current+count+delta%count)%count);
+        std::uint64_t start=0;
+        for(unsigned i=0;i<target;++i)start+=music_lengths[i];
+        if(stream.select_track(target))music_frames=start;
+    }
     Mixer mixer;
     RaceAudioMix mix;
     bool have_mix_tick=false;
@@ -1017,7 +1132,7 @@ struct RaceAudioService::Impl {
         const bool muted = suspended.load();
         if (muted && fade.silent()) {
             std::fill_n(stereo, frames * 2, std::int16_t{0});
-            frontend.mix(stereo,frames);post_voice.mix(stereo,frames);return;
+            frontend.mix(stereo,frames,output_rendered_frames);post_voice.mix(stereo,frames);return;
         }
         std::array<std::int16_t, 1024 * 2> music{};
         std::size_t offset = 0;
@@ -1027,8 +1142,16 @@ struct RaceAudioService::Impl {
             const bool stream_ready = has_music && finish_music_frames &&
                 (!stream.finished() || stream.ring().size());
             if (stream_ready) {
-                music_frames.fetch_add(stream.pop(music.data(), count),std::memory_order_relaxed);
-                music_fade.apply(music.data(), count, false);
+                const bool skipping=!ending && music_steps.load(std::memory_order_relaxed)!=0;
+                const auto received=stream.pop(music.data(),count);
+                const auto from=music_frames;
+                music_frames+=received;
+                const auto real=fade.audible_prefix(music_fade.audible_prefix(received,skipping),muted);
+                timeline.submit(first_frame+offset,from,ending?
+                    std::min<std::size_t>(real,finish_music_frames-1):real);
+                music_fade.apply(music.data(),skipping?count:received,skipping);
+                if(skipping && music_fade.silent())
+                    change_track(music_steps.exchange(0,std::memory_order_relaxed),from);
             }
             // 53C150 lowers the active music voice to zero over 1000 ms.
             if(ending&&finish_music_frames) {
@@ -1055,21 +1178,13 @@ struct RaceAudioService::Impl {
                 std::lock_guard<std::mutex> lock(mixer_mutex);
                 const auto music_gain = mix.music_device_gain();
                 const auto user_music=ui_music.load(),user_effects=ui_effects.load();
-                if(user_effects==100) {
-                    mixer.render(stereo+offset*2,count,stream_ready?music.data():nullptr,music_gain*user_music/100);
-                }else {
-                    mixer.render(stereo+offset*2,count);
-                    for(std::size_t sample=0;sample<count*2;++sample) {
-                        const int value=int(stereo[offset*2+sample])*int(user_effects)/100+
-                            (stream_ready?int(std::int64_t(music[sample])*music_gain*user_music/(32768*100)):0);
-                        stereo[offset*2+sample]=std::int16_t(std::clamp(value,-32768,32767));
-                    }
-                }
+                mixer.render(stereo+offset*2,count,stream_ready?music.data():nullptr,
+                             music_gain*user_music/100,32768U*user_effects/100);
             }
             fade.apply(stereo + offset * 2, count, muted);
             offset += count;
         }
-        frontend.mix(stereo,frames);post_voice.mix(stereo,frames);
+        frontend.mix(stereo,frames,output_rendered_frames);post_voice.mix(stereo,frames);
     }
 };
 
@@ -1080,29 +1195,26 @@ bool RaceAudioService::start(const std::filesystem::path& root,
                              std::string& diagnostic,
                              const std::function<void(const char*)>& progress,
                              const std::function<bool()>& decoder_thread_setup,
-                             bool original_ig_playlist,const std::string& car,int engine_upgrade,int nitrous_upgrade,int tyre_upgrade,const std::vector<RaceRemoteEngineBinding>& rivals,int induction_upgrade,unsigned traffic_count,std::uint32_t prop_materials,unsigned track,std::optional<std::uint32_t> sound_seed,int turbo_brand) {
+                             bool original_ig_playlist,const std::string& engine_car,int engine_upgrade,int nitrous_upgrade,int tyre_upgrade,const std::vector<RaceRemoteEngineBinding>& rivals,int induction_upgrade,unsigned traffic_count,std::uint32_t prop_materials,unsigned track,std::optional<std::uint32_t> sound_seed,int turbo_brand) {
     auto& p = *impl_;
     if (p.active) { diagnostic = "audio already running"; return false; }
+    const bool bmw=engine_car==kM3Preset;
+    const std::string car=bmw?kM3Carrier:engine_car;
     if(rivals.size()>p.remote_engines.size()){diagnostic="remote sound roster exceeds capacity";return false;}
     p.mix=RaceAudioMix{};p.have_mix_tick=false;p.mix_tick=0;p.post_voice.stop();p.post_voice_duck=SpeechMusicDuck{};
     p.initial_sound_seed=sound_seed.value_or(TrafficAudioRandom{}.state);
     p.sound_random={p.initial_sound_seed};p.feedback_world_random={};p.feedback_world_random.state=0x60000000U;
     p.has_remote.fill(false);p.has_remote_shifts.fill(false);p.has_remote_turbos.fill(false);p.remote_mix={};
-    p.collisions.clear(); p.impact_bindings = {};
+    p.collisions.clear(); p.collision_voices = {};
     p.finished=false; p.airborne_seconds=0;
-    p.scrape_pairs = {UINT32_MAX,UINT32_MAX};
     std::ostringstream notes;
     std::string ui_error;if(!p.frontend.load(root,ui_error))notes<<"frontend: "<<ui_error<<"; ";
-    if(progress)progress("audio tyres, shifts and nitrous");
-    std::string effect_error;
-    p.has_effects=p.effects.load(root,car,engine_upgrade,nitrous_upgrade,tyre_upgrade,effect_error,unsigned(rivals.size()));
-    if(!p.has_effects)notes<<"effects: "<<effect_error<<"; ";
     if(progress)progress("audio turbo spool and release");
     std::string turbo_error;p.has_turbo=p.turbo.load(root,car,induction_upgrade,turbo_error,turbo_brand);
     if(!p.has_turbo)notes<<"turbo: "<<turbo_error<<"; ";
     if(progress)progress("audio engine and exhaust");
     std::string engine_error;
-    p.has_engine=p.engine.load(root,car,engine_upgrade,engine_error);
+    p.has_engine=p.engine.load(root,engine_car,engine_upgrade,engine_error);
     if(!p.has_engine)notes<<"engine: "<<engine_error<<"; ";
     for(unsigned i=0;i<rivals.size();++i) {
         if(progress)progress("audio rival engine and exhaust");
@@ -1137,8 +1249,12 @@ bool RaceAudioService::start(const std::filesystem::path& root,
         }
     } catch (const std::exception& e) { notes << "cues: " << e.what() << "; "; }
     if(progress)progress("audio traffic horns and pass-by");
-    std::string traffic_error;p.has_traffic=traffic_count&&p.traffic.load(root,traffic_error,traffic_count);
-    if(traffic_count&&!p.has_traffic)notes<<"traffic: "<<traffic_error<<"; ";
+    p.horn_variant=0;
+    for(const unsigned char c:car)p.horn_variant=(p.horn_variant*33U)^c;
+    std::string traffic_error;
+    const bool traffic_bank=p.traffic.load(root,traffic_error,traffic_count);
+    p.has_traffic=traffic_count&&traffic_bank;
+    if(!traffic_bank)notes<<"traffic/horn: "<<traffic_error<<"; ";
     if(progress&&RaceScenerySound::supported(track))progress("audio scenery");
     std::string scenery_error;
     p.has_scenery=RaceScenerySound::supported(track)&&p.scenery.load(root,track,scenery_error);
@@ -1157,6 +1273,12 @@ bool RaceAudioService::start(const std::filesystem::path& root,
         p.scrape = decode_clip(scrape_bytes,scrape_bank,1);
         p.has_impact = true;
     } catch (const std::exception& e) { notes << "collision: " << e.what() << "; "; }
+    // Read the smaller tyre and shift banks after the large temporary
+    // turbo, interface and impact buffers have left scope.
+    if(progress)progress("audio tyres, shifts and nitrous");
+    std::string effect_error;
+    p.has_effects=p.effects.load(root,p.has_engine&&p.engine.uses_mw_audio()?kM3Preset:car,engine_upgrade,nitrous_upgrade,tyre_upgrade,effect_error,unsigned(rivals.size()));
+    if(!p.has_effects)notes<<"effects: "<<effect_error<<"; ";
     if (progress) progress("audio music index");
     try {
         auto input = std::make_unique<std::ifstream>(
@@ -1186,7 +1308,7 @@ bool RaceAudioService::start(const std::filesystem::path& root,
         auto playlist = original_ig_playlist ? original_music_playlist(bank,indexed,false) : race_music_playlist(bank, indexed);
         p.music_first=original_ig_playlist?original_race_music_next%unsigned(playlist.size()):0;
         std::rotate(playlist.begin(),playlist.begin()+p.music_first,playlist.end());
-        p.music_lengths.clear();p.music_frames=0;
+        p.music_lengths.clear();p.music_frames=0;p.timeline.reset();
         for(const auto& song:playlist)p.music_lengths.push_back((std::uint64_t(song.frames)*kOutputRate+song.rate-1)/song.rate);
         std::string error;
         const auto track_count = playlist.size();
@@ -1227,7 +1349,8 @@ bool RaceAudioService::start(const std::filesystem::path& root,
     p.note = "audio ready; tracks=" + std::to_string(p.music_tracks);
     if(p.original_music)p.note+="; music_bank="+std::to_string(p.music_first+1);
     p.note+="; rival_engines="+std::to_string(std::count(p.has_remote.begin(),p.has_remote.end(),true));
-    if(p.has_engine)p.note+="; engine="+p.engine.selection().engine+"; exhaust=on";
+    if(p.has_engine)p.note+="; engine="+p.engine.selection().engine+
+        (p.engine.uses_mw_audio()?"; whine=on; exhaust=CAR_Sputter":"; exhaust=on");
     if(p.has_traffic)p.note+="; traffic=original_environment_graph";
     if(p.has_props)p.note+="; props=original_smokeable_graph";
     if(p.has_effects)p.note+="; tyres=graph; shifts=on; nitrous=graph";
@@ -1307,6 +1430,7 @@ void RaceAudioService::on_tick(const RaceAudioSnapshot& snapshot,std::uint32_t* 
                          q15(index < 2 ? 0.55 : 0.65));
     }
     if (snapshot.finished) {
+        p.traffic.player_horns(p.mixer,0,p.horn_variant);
         p.mixer.control(9,0,65536); p.mixer.control(10,0,65536);
         // Drag declares the human Totaled in the same tick as the solver hit.
         // Submit that tick's contacts once, then let the impact voice ring out.
@@ -1317,8 +1441,14 @@ void RaceAudioService::on_tick(const RaceAudioSnapshot& snapshot,std::uint32_t* 
     if(!p.has_impact)render_props();
     if (p.has_impact) {
         const CollisionSpatialFrame spatial{snapshot.human_position,snapshot.listener_eye,snapshot.listener_forward,RaceAudioMix::default_impact_global_gain};
+        if(snapshot.collision_reset&&snapshot.contacts_after_reset)p.collisions.clear();
         auto events = p.collisions.update(snapshot.tick,snapshot.physics_step,snapshot.contacts.data(),
-            std::min(snapshot.contact_count,snapshot.contacts.size()),p.collision,snapshot.collision_reset,p.mix.collision(),&spatial,true);
+            std::min(snapshot.contact_count,snapshot.contacts.size()),p.collision,
+            snapshot.collision_reset&&!snapshot.contacts_after_reset,p.mix.collision(),&spatial,true,
+            snapshot.second_listener?&*snapshot.second_listener:nullptr,snapshot.second_collision_reset);
+        auto& voices=p.collision_voices;
+        if(snapshot.collision_reset||snapshot.second_collision_reset)
+            voices.stop_reset(p.mixer,{snapshot.collision_reset,snapshot.second_collision_reset});
         if (!events.processed) {
             render_props();
             return;
@@ -1327,9 +1457,6 @@ void RaceAudioService::on_tick(const RaceAudioSnapshot& snapshot,std::uint32_t* 
             p.airborne_seconds=0;
             p.mixer.stop(jump_landing_slot);
             p.mixer.stop(bottom_out_slot);
-            for(auto slot:p.impact_slots)p.mixer.stop(slot);
-            p.mixer.stop(9); p.mixer.stop(10);
-            p.impact_bindings = {}; p.scrape_pairs = {UINT32_MAX,UINT32_MAX};
         }
         const auto play_suspension=[&](Impl::SuspensionVoice& voice,unsigned variant,int intensity) {
             voice.bank_gain=p.collision.impact_gain[intensity];
@@ -1364,19 +1491,19 @@ void RaceAudioService::on_tick(const RaceAudioSnapshot& snapshot,std::uint32_t* 
             if (p.mixer.active(voice->slot))
                 p.mixer.control(voice->slot,voice->volume(p.mix.collision()),voice->pitch);
         std::vector<CollisionQueueRecord> pending,playing;
-        for(unsigned i=0;i<p.impact_bindings.size();++i) {
-            auto& binding=p.impact_bindings[i];
-            if(!p.mixer.active(p.impact_slots[i])){binding={};continue;}
+        for(unsigned i=0;i<voices.impact_bindings.size();++i) {
+            auto& binding=voices.impact_bindings[i];
+            if(!p.mixer.active(voices.impact_slots[i])){binding={};continue;}
             playing.push_back({0x80000000U|i,true,binding.distance});
         }
         for(unsigned j=0;j<events.impacts.size();++j) {
             const auto& e=events.impacts[j];
             if(e.start)pending.push_back({j,true,e.admission_distance});
-            else for(unsigned i=0;i<p.impact_bindings.size();++i) {
-                const auto& binding=p.impact_bindings[i];
+            else for(unsigned i=0;i<voices.impact_bindings.size();++i) {
+                const auto& binding=voices.impact_bindings[i];
                 if(binding.pair==e.pair&&binding.episode==e.episode) {
-                    p.mixer.control(p.impact_slots[i],e.gain_q15,e.pitch_q16);
-                    if(e.positional)p.mixer.pan(p.impact_slots[i],e.pan);
+                    p.mixer.control(voices.impact_slots[i],e.gain_q15,e.pitch_q16);
+                    if(e.positional)p.mixer.pan(voices.impact_slots[i],e.pan);
                 }
             }
         }
@@ -1388,18 +1515,18 @@ void RaceAudioService::on_tick(const RaceAudioSnapshot& snapshot,std::uint32_t* 
         for(const auto& command:collision_impact_queue(pending,playing,kCollisionImpactCapacity,active_count)) {
             if(!command.start) {
                 if(command.id&0x80000000U) {
-                    const auto i=command.id&0x7fffffffU;p.mixer.stop(p.impact_slots[i]);p.impact_bindings[i]={};
+                    const auto i=command.id&0x7fffffffU;p.mixer.stop(voices.impact_slots[i]);voices.impact_bindings[i]={};
                 }
                 continue;
             }
             if(accepted_count<accepted.size())accepted[accepted_count++]=&events.impacts[command.id];
         }
         const auto start_impact=[&](CollisionVoice& e) {
-            for(unsigned i=0;i<p.impact_bindings.size();++i)if(p.impact_bindings[i].pair==UINT32_MAX) {
+            for(unsigned i=0;i<voices.impact_bindings.size();++i)if(voices.impact_bindings[i].pair==UINT32_MAX) {
                 if(!p.collisions.start_impact(e))break;
-                p.impact_bindings[i]={e.pair,e.episode,e.admission_distance};
-                p.mixer.play(p.impact_slots[i],&p.impacts[e.sample-30],false,e.gain_q15,e.pitch_q16);
-                if(e.positional)p.mixer.pan(p.impact_slots[i],e.pan);
+                voices.impact_bindings[i]={e.pair,e.episode,e.admission_distance};
+                p.mixer.play(voices.impact_slots[i],&p.impacts[e.sample-30],false,e.gain_q15,e.pitch_q16);
+                if(e.positional)p.mixer.pan(voices.impact_slots[i],e.pan);
                 break;
             }
         };
@@ -1407,22 +1534,22 @@ void RaceAudioService::on_tick(const RaceAudioSnapshot& snapshot,std::uint32_t* 
             p.mix.collision(),RaceAudioMix::default_impact_global_gain,start_impact);}
         catch(const std::exception& e){p.props.stop(p.mixer);p.has_props=false;p.note+="; impact dispatch: "+std::string(e.what());}
         if (snapshot.finished) return;
-        for (std::size_t i = 0; i < p.scrape_pairs.size(); ++i) {
+        for (std::size_t i = 0; i < voices.scrape_pairs.size(); ++i) {
             const auto found = std::find_if(events.scrapes.begin(),events.scrapes.end(),
-                [&](const auto& e) { return e.pair == p.scrape_pairs[i]; });
+                [&](const auto& e) { return e.pair == voices.scrape_pairs[i]; });
             if (found == events.scrapes.end()) {
-                p.mixer.control(9+i,0,65536); p.scrape_pairs[i] = UINT32_MAX;
+                p.mixer.control(9+i,0,65536); voices.scrape_pairs[i] = UINT32_MAX;
             }
         }
         for (const auto& e : events.scrapes) {
-            std::size_t slot = p.scrape_pairs.size();
-            for (std::size_t i = 0; i < p.scrape_pairs.size(); ++i)
-                if (p.scrape_pairs[i] == e.pair) { slot=i; break; }
-            if (slot == p.scrape_pairs.size()) for (std::size_t i=0; i<p.scrape_pairs.size(); ++i)
-                if (p.scrape_pairs[i] == UINT32_MAX) { slot=i; break; }
-            if (slot == p.scrape_pairs.size()) continue;
-            if (p.scrape_pairs[slot] != e.pair || e.start) {
-                p.scrape_pairs[slot]=e.pair;
+            std::size_t slot = voices.scrape_pairs.size();
+            for (std::size_t i = 0; i < voices.scrape_pairs.size(); ++i)
+                if (voices.scrape_pairs[i] == e.pair) { slot=i; break; }
+            if (slot == voices.scrape_pairs.size()) for (std::size_t i=0; i<voices.scrape_pairs.size(); ++i)
+                if (voices.scrape_pairs[i] == UINT32_MAX) { slot=i; break; }
+            if (slot == voices.scrape_pairs.size()) continue;
+            if (voices.scrape_pairs[slot] != e.pair || e.start) {
+                voices.scrape_pairs[slot]=e.pair;
                 p.mixer.play(9+slot,&p.scrape,true,e.gain_q15,e.pitch_q16,true);
             } else p.mixer.control(9+slot,e.gain_q15,e.pitch_q16);
             if(e.positional)p.mixer.pan(9+slot,e.pan);
@@ -1434,7 +1561,10 @@ void RaceAudioService::frontend_sound(FrontendSound cue) {impl_->frontend.play(c
 void RaceAudioService::set_ui_mix_percent(unsigned music,unsigned effects)noexcept {
     impl_->ui_music=std::min(100U,music);impl_->ui_effects=std::min(100U,effects);
 }
-bool RaceAudioService::frontend_sound_active(){return impl_->frontend.active();}
+bool RaceAudioService::frontend_sound_active(){
+    const auto& p=*impl_;
+    return p.active&&p.output.error().empty()&&impl_->frontend.pending(p.output.stats().played_frames);
+}
 bool RaceAudioService::post_race_voice(const std::filesystem::path& root,unsigned event,bool won,std::string& error) {
     if(!impl_->active){error="race audio device is not active";return false;}
     return impl_->post_voice.play(root,post_race_speech(event,won),error);
@@ -1450,32 +1580,49 @@ bool RaceAudioService::finish_music_drained() const {
     return boundary&&p.output.stats().played_frames>=boundary;
 }
 
-void RaceAudioService::set_suspended(bool suspended) noexcept {
-    impl_->suspended = suspended;
+void RaceAudioService::radio_controls(int step,unsigned horns) {
+    auto& p=*impl_;
+    if(!p.active || p.suspended || p.finished || p.fading_finish_music)return;
+    if(step && p.original_music)p.music_steps.fetch_add(step>0?1:-1,std::memory_order_relaxed);
+    if(!horns&&!p.horn_held)return;
+    p.horn_held=horns!=0;
+    std::lock_guard<std::mutex> lock(p.mixer_mutex);
+    p.traffic.player_horns(p.mixer,horns&3U,p.horn_variant);
+}
+bool RaceAudioService::set_suspended(bool suspended) noexcept {
+    auto& p=*impl_;
+    if(p.suspended.load()==suspended)return false;
+    if(suspended) {
+        std::lock_guard<std::mutex> lock(p.mixer_mutex);
+        p.traffic.player_horns(p.mixer,0,p.horn_variant);
+        p.horn_held=false;
+    }
+    p.suspended.store(suspended);
+    return true;
 }
 
 const MenuSong* RaceAudioService::now_playing() const noexcept {
     const auto& p=*impl_;
     if(!p.original_music||p.music_lengths.empty())return nullptr;
-    const auto frames=std::min(p.output.stats().played_frames,p.music_frames.load(std::memory_order_relaxed));
-    if(!frames)return nullptr;
-    const unsigned next=original_music_next(p.music_first,p.music_lengths,frames);
+    const auto end=p.timeline.heard(p.output.stats().played_frames);
+    if(!end)return nullptr;
+    const unsigned next=p.next_song(end);
     const auto count=unsigned(p.music_lengths.size());
     return original_race_song((next+count-1)%count);
 }
 void RaceAudioService::stop() {
     auto& p = *impl_;
     p.active = false;
-    p.output.stop();p.post_voice.stop();
     if(p.original_music) {
-        original_race_music_next=original_music_next(p.music_first,p.music_lengths,p.music_frames.load());
+        original_race_music_next=p.next_song(p.timeline.heard(p.output.stats().played_frames));
         p.original_music=false;
     }
+    p.output.stop();p.post_voice.stop();
     p.stream.stop();
     std::lock_guard<std::mutex> lock(p.mixer_mutex);
     p.mixer.stop(bottom_out_slot);
     p.mixer.stop(jump_landing_slot);
-    for(auto slot:p.impact_slots)p.mixer.stop(slot);
+    for(auto slot:p.collision_voices.impact_slots)p.mixer.stop(slot);
     p.effects.stop(p.mixer);
     p.turbo.stop(p.mixer);
     p.props.stop(p.mixer);

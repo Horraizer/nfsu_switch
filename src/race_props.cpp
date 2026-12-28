@@ -55,6 +55,11 @@ std::array<float,3> race_prop_visual_position(const RaceProp& p) noexcept {
     auto position=sub(p.state.rigid_body.position,rotated(p.state.rigid_body,p.spec.handling.centre_of_mass));
     position[2]-=p.render_support_lift;return position;
 }
+std::array<ContactVector,3> race_prop_visual_axes(const RaceProp& p) noexcept {
+    const auto& body=p.state.rigid_body;
+    if(!p.mirrored)return body.axes;
+    return {{rotated(body,p.mesh_to_body[0]),rotated(body,p.mesh_to_body[1]),rotated(body,p.mesh_to_body[2])}};
+}
 void RaceProps::convert_proxy(RaceProp& p,const TrackContactWorld& world) {
     if(!p.placement_ready){p.placement_pose=race_contact_pose(p.state);p.placement_ready=true;}
     //596570 uses a temporary440740 cache; the new body's own cache stays fresh.
@@ -132,17 +137,31 @@ bool RaceProps::load(const std::filesystem::path& root,std::string& error,const 
            !std::isfinite(p.impact.material.friction)||p.impact.material.friction<0) {
             error="invalid prop contact material";return false;
         }
-        p.lifetime=f(def+192);p.points=h->second.points;p.box=race_contact_box(h->second);
+        auto& b=p.state.rigid_body;
+        for(unsigned row=0;row<3;++row)for(unsigned col=0;col<3;++col)b.axes[row][col]=f(at+48+16*row+4*col);
+        const auto authored=b.axes;
+        p.mirrored=dot(cross(authored[0],authored[1]),authored[2])<0;
+        // A rotation cannot represent reflection. Keep authored up in the
+        // rigid basis and bake the reflected geometry into this instance.
+        if(p.mirrored)b.axes[1]=mul(b.axes[1],-1.F);
+        player_rigid_body_normalize(b);
+        if(p.mirrored) {
+            for(unsigned i=0;i<3;++i)for(unsigned j=0;j<3;++j)p.mesh_to_body[i][j]=dot(authored[i],b.axes[j]);
+            const auto body_point=[&](V point){
+                return add(add(mul(p.mesh_to_body[0],point[0]),mul(p.mesh_to_body[1],point[1])),mul(p.mesh_to_body[2],point[2]));
+            };
+            auto hull=h->second;
+            for(auto& point:hull.points)point=body_point(point);
+            setup.centre_of_mass=body_point(setup.centre_of_mass);
+            p.box=race_contact_box(hull);
+        } else p.box=race_contact_box(h->second);
+        p.lifetime=f(def+192);p.points=p.box.points;
         p.reclamation_exempt=u(def+228)!=0;
         for(const auto& point:p.points) {
             V delta=sub(point,setup.centre_of_mass);
             p.sphere_radius=std::max(p.sphere_radius,prop_speed(delta));
         }
         p.bounds=race_track_body_bounds(p.spec,p.box);
-        auto& b=p.state.rigid_body;
-        for(unsigned row=0;row<3;++row)for(unsigned col=0;col<3;++col)b.axes[row][col]=f(at+48+16*row+4*col);
-        // 595468 orthonormalizes every placement before 597140 transforms its centre of mass.
-        player_rigid_body_normalize(b);
         b.position=add({{f(at+96),f(at+100),f(at+104)}},rotated(b,setup.centre_of_mass));
         b.snapshot_axes=b.axes;p.state.alternate_yaw_active=false;
         player_rigid_body_refresh(setup,b);publish(p.state);next.push_back(std::move(p));

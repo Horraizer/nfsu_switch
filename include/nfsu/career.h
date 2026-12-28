@@ -1,10 +1,12 @@
 #pragma once
 #include "nfsu/race_events.h"
+#include "nfsu/m3_gtr.h"
 #include "nfsu/career_tuning.h"
 #include "nfsu/career_magazine.h"
 #include "nfsu/career_info.h"
 #include <array>
 #include <filesystem>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -28,12 +30,18 @@ struct CareerTournament {
     unsigned event=0,round=0;
     //Configuration order: human, then the three authored opponents.
     std::array<std::array<unsigned,4>,kRaceEventRaceSlots> places{};
+    // PC 6EE3C4 indexed by the one-based finishing place.
+    static constexpr unsigned points_for_place(unsigned place) noexcept {
+        return place>=1&&place<=4?10-2*place:0;
+    }
     std::array<unsigned,4> totals()const noexcept;
     std::array<unsigned,4> order()const noexcept;
     TournamentRoundOutcome outcome(bool finished_normally)const noexcept;
 };
 struct CareerMagazine {
-    unsigned index=0;std::uint32_t seed=0;bool seen=false;
+    unsigned index=0;std::uint32_t seed=0;bool seen=false,ng_m3=false;
+    bool parked_m3=false; // Stored photo identity when the optional pack is absent.
+    M3Body m3_body=kM3Auto;
     std::string car;
     std::array<std::uint32_t,120> installed{};
     std::array<unsigned,9> performance{};
@@ -59,13 +67,33 @@ struct CareerProfile {
     std::string car;
     // Transient Quick Race identity, never serialized into an Underground save.
     std::string bonus_preset;
+    // An optional NG+ loaner. Keep the owned car and all garage rewards intact.
+    bool ng_m3=false;
+    // Save-only fallback metadata travels with a verified profile through
+    // repeat NG+. It never selects a model in the garage or race.
+    std::string parked_m3_car;
+    M3Body m3_body=kM3Auto;
+    bool using_m3()const {return driving_m3()||bonus_preset==kM3Preset;}
+    bool driving_m3()const noexcept {
+        return ng_m3&&carried_unlocks&&page!=CareerPage::unique_reward;
+    }
     bool customization_seen=false;
     std::uint32_t frontend_hints=0;
     CareerTournament tournament;
     unsigned pending_unique=0;
     // Durable original event movie request; zero phase means no request.
     unsigned movie_event=0,movie_phase=0; //1 before briefing,2 after victory.
-    std::array<std::uint8_t,256> status{};
+    using EventStatus = std::array<std::uint8_t,256>;
+    EventStatus status{};
+    // NG+ keeps earned garage access separate from this run of the campaign.
+    std::optional<EventStatus> carried_unlocks;
+    const EventStatus& unlock_status()const noexcept{return carried_unlocks?*carried_unlocks:status;}
+    bool already_earned(unsigned event)const noexcept {
+        return carried_unlocks&&event<carried_unlocks->size()&&(*carried_unlocks)[event]==kEventStatusWon;
+    }
+    bool can_start_new_game_plus()const noexcept {
+        return page==CareerPage::menu&&!movie_phase&&status[kCareerLastEvent]==kEventStatusWon;
+    }
     // Most recent won event's frontend reward context, separate from ownership.
     unsigned new_parts_event=0;
 };
@@ -98,10 +126,14 @@ struct FreeDriveCourse {
 };
 enum class QuickRaceRow { track, car, customize, performance, unique, traffic,
     difficulty, opponents, laps, catch_up, start };
-std::vector<QuickRaceRow> quick_race_rows(QuickRaceMode,RaceType backing,bool bonus=false);
+std::vector<QuickRaceRow> quick_race_rows(QuickRaceMode,RaceType backing,bool bonus=false,bool m3_body=false);
 const char* quick_race_mode_name(QuickRaceMode) noexcept;
+struct CareerUniqueChoice {
+    unsigned category;
+    const CarPartRecord* part; // Null for a performance flag.
+};
 struct CareerFinishRewards {
-    bool collect=false;
+    bool collect=false,unique=false;
     std::vector<std::string> magazine_tasks;
 };
 class CareerCatalog {
@@ -140,11 +172,20 @@ public:
     bool begin_event(CareerProfile&,std::string& error)const;
     bool abandon_event(CareerProfile&,std::string& error)const;
     bool tournament_round_finished(CareerProfile&,const std::array<unsigned,4>& places,std::string& error,bool finished_normally=true)const;
+    const std::string& completion_message()const noexcept{return completion_message_;}
+    bool can_customize_m3(const CareerProfile& p)const {return m3_garage_.available&&p.using_m3();}
+    M3Body effective_m3_body(const CareerProfile& p)const {
+        return p.m3_body==kM3Auto?m3_garage_.initial:p.m3_body;
+    }
+    bool ng_m3_available(const CareerProfile&)const;
     const std::string& event_loss_message()const noexcept{return event_loss_message_;}
     bool event_finished(CareerProfile&,unsigned event,unsigned place,std::string& error)const;
     bool award_unique(CareerProfile&,unsigned category,std::uint32_t part_hash,std::string& error)const;
     bool buy(CareerProfile&,std::size_t car,std::string& error)const;
-    CareerFinishRewards finish_rewards(const CareerProfile&,bool event_won)const;
+    std::vector<CareerUniqueChoice> unique_choices(const CareerProfile&,unsigned event)const;
+    std::uint32_t record_magazine_mask(unsigned event,unsigned round,unsigned difficulty,
+        int best_ticks,int laps,int drift_score)const;
+    CareerFinishRewards finish_rewards(const CareerProfile&,bool event_won,std::uint32_t records=0)const;
     bool refresh_magazines(CareerProfile&,bool capture,std::string& error)const;
     bool dismiss_magazines(CareerProfile&,std::string& error)const;
     bool enter_magazine_album(CareerProfile&,std::string& error)const;
@@ -169,14 +210,17 @@ private:
     std::array<std::array<unsigned char,40>,113> ranking_rosters_{};
     std::array<std::array<int,2>,256> ranking_event_{};
     std::map<unsigned,std::string> info_labels_;
-    std::string event_loss_message_;
+    std::string event_loss_message_,completion_message_;
     bool finish_event(CareerProfile&,unsigned event,bool won,std::string& error)const;
     std::map<int,std::uint32_t> statistics_track_masks_;
+    struct MagazineRecord {float milliseconds;int drift_points;};
+    std::map<int,std::array<MagazineRecord,2>> magazine_records_;
     CareerTuningCatalog tuning_;
     CareerMagazineCatalog magazines_;
     std::array<CareerEventMedia,256> media_{};
     std::vector<CareerCar> starters_,cars_;
     std::vector<CareerBonusCar> bonus_cars_;
+    M3Garage m3_garage_;
     std::vector<std::pair<std::string,std::vector<unsigned>>> car_unlocks_;
     std::vector<std::pair<std::string,std::vector<unsigned char>>> rating_records_;
     std::array<float,5> rating_low_{},rating_high_{};

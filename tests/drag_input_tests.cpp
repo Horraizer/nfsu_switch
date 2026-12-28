@@ -1,5 +1,7 @@
 #include "drag_input.h"
 #include "gyro_steering.h"
+#include "full_race_controller.h"
+#include "local_race_input.h"
 #include "nfsu/drive_controls.h"
 #include <cmath>
 #include <algorithm>
@@ -92,7 +94,208 @@ std::size_t hidGetNpadStatesJoyDual(HidNpadIdType i,HidNpadJoyDualState* s,std::
 std::size_t hidGetNpadStatesJoyLeft(HidNpadIdType i,HidNpadJoyLeftState* s,std::size_t n){return read(i,s,n,HidNpadStyleTag_NpadJoyLeft);}
 std::size_t hidGetNpadStatesJoyRight(HidNpadIdType i,HidNpadJoyRightState* s,std::size_t n){return read(i,s,n,HidNpadStyleTag_NpadJoyRight);}
 
+namespace {
+struct ControllerSupport {
+    u32 allowed=kRacePadStyles,attached=0,replacement=0;
+    unsigned prompts=0;
+    bool fail=false;
+} support;
+}
+Result hidSetSupportedNpadStyleSet(u32 styles) {
+    if(support.fail)return 1;
+    support.allowed=styles;
+    return 0;
+}
+void padConfigureInput(unsigned count,u32 styles) {
+    check(count==1,"restore one player after full-pad mode");
+    support.allowed=styles;
+}
+void padUpdate(PadState* pad) {
+    pad->style_set=support.attached&support.allowed;
+    pad->attributes=pad->style_set?HidNpadAttribute_IsConnected:0;
+}
+Result hidLaShowControllerSupport(HidLaControllerSupportResultInfo*,HidLaControllerSupportArg* args) {
+    check(args->hdr.player_count_min==1&&args->hdr.player_count_max==1,"one player support prompt");
+    ++support.prompts;
+    if(!support.replacement)return 1;
+    support.attached=support.replacement;
+    return 0;
+}
+static void full_pad_modes() {
+    using namespace nfsu;
+    for(u32 single:{HidNpadStyleTag_NpadJoyLeft,HidNpadStyleTag_NpadJoyRight}) {
+        for(u32 full:{HidNpadStyleTag_NpadFullKey,HidNpadStyleTag_NpadJoyDual,
+                      HidNpadStyleTag_NpadHandheld,HidNpadStyleTag_NpadGc}) {
+            for(bool pair:{false,true}) {
+                support={};support.attached=pair?single:full;support.replacement=full;
+                PadState pad;padUpdate(&pad);
+                {
+                    FullRaceController controller(pad);
+                    check(controller.ready()&&support.prompts==unsigned(pair),"enter with full pad or pair once");
+                    support.attached=single;padUpdate(&pad);
+                    check(!padIsConnected(&pad),"single Joy-Con became active in solo or LAN after hotplug");
+                    support.attached=full;padUpdate(&pad);
+                    check(padIsConnected(&pad)&&padGetStyleSet(&pad)==full,"reconnect full controller");
+                }
+                support.attached=single;padUpdate(&pad);
+                check(padIsConnected(&pad)&&padGetStyleSet(&pad)==single,"return to single-pad menu");
+            }
+        }
+        for(bool fail:{false,true}) {
+            support={};support.attached=single;support.fail=fail;
+            PadState pad;padUpdate(&pad);
+            {
+                FullRaceController controller(pad);
+                check(!controller.ready(),"cancel or style failure must not open solo or LAN");
+            }
+            check(support.allowed==kRacePadStyles&&padGetStyleSet(&pad)==single,"restore menu after cancel");
+        }
+    }
+    std::cout<<"PASS full-pad mode includes hotplug, cancellation and menu restoration\n";
+}
+static void split_controls() {
+    using namespace nfsu;
+    for(const u32 style:{u32(HidNpadStyleTag_NpadFullKey),u32(HidNpadStyleTag_NpadJoyLeft),
+                         u32(HidNpadStyleTag_NpadJoyRight)}) {
+        const bool l=style==HidNpadStyleTag_NpadJoyLeft,r=style==HidNpadStyleTag_NpadJoyRight;
+        const u64 accept=l?HidNpadButton_Down:r?HidNpadButton_X:HidNpadButton_A;
+        const u64 back=l?HidNpadButton_Left:r?HidNpadButton_A:HidNpadButton_B;
+        const u64 pedal=l?1ULL<<25:r?1ULL<<27:HidNpadButton_ZR;
+        const u64 pause=l?HidNpadButton_Minus:HidNpadButton_Plus;
+        const u64 top=l?HidNpadButton_Right:r?HidNpadButton_Y:HidNpadButton_X;
+        check(local_buttons(style,top)==HidNpadButton_X,"top face button selects decal color");
+        check(local_buttons(style,accept)==HidNpadButton_A&&local_buttons(style,back)==HidNpadButton_B&&
+              local_buttons(style,pause)==HidNpadButton_Plus,"single-pad return to Multiplayer and title");
+        for(unsigned mode=0;mode<3;++mode)for(unsigned slot=0;slot<2;++slot) {
+            const bool drag=mode==2,gears=mode!=0;
+            SplitRaceInput source(drag,mode==1);
+            PadState pad;
+            pad.active_handheld=false;pad.active_id_mask=1U<<slot;pad.style_set=style;
+            unsigned poll=0;
+            const auto observe=[&](u64 keys) {
+                pad.buttons_down=keys&~pad.buttons_cur;pad.buttons_cur=keys;
+                states({{++poll,keys}});
+                source.poll(pad);
+            };
+            const auto nos_bit=gamepad_button_bit(GamepadButton::shoulder_left);
+            const auto brake=gamepad_button_bit(GamepadButton::face_south);
+            const auto throttle=gamepad_button_bit(GamepadButton::trigger_right);
+            const auto view=gamepad_button_bit(GamepadButton::face_north);
+            const auto reset=gamepad_button_bit(GamepadButton::select);
+            const auto next=[&]{return source.take(poll).pads[0].buttons;};
+            for(auto carried:{accept,back}) {
+                pad.buttons_cur=carried|pedal;source.close_menu(pad);
+                for(unsigned tick=0;tick<10;++tick) {
+                    observe(carried|pedal);
+                    check(next()==throttle,"launch and resume keep gas, gate handbrake and purge until release");
+                }
+                observe(0);check(!next(),"release after menu");
+                observe(carried);
+                check(next()==(carried==accept?nos_bit:brake),"fresh purge and handbrake rearm");
+            }
+            const u64 camera=l?(gears?HidNpadButton_ZL:HidNpadButton_Right):
+                             r?(gears?HidNpadButton_ZR:HidNpadButton_Y):HidNpadButton_X;
+            const auto keys=camera|(l||r?0:u64(HidNpadButton_Minus));
+            const auto actions=view|(l||r?0:reset);
+            observe(0);next();
+            observe(keys);observe(0);
+            check(next()==actions&&next()==0,"camera/reset tap between steps");
+            observe(keys);check(next()==actions,"camera and reset down");
+            observe(0);observe(keys);
+            check(next()==0&&next()==actions&&next()==actions,"camera/reset deliver release before second press");
+            observe(0);observe(keys);
+            source.close_menu(pad);
+            observe(keys);check(next()==0,"reassignment drops queued and held actions");
+            observe(0);next();
+            if(!l&&!r) {
+                observe(keys);
+                pad.sticks[0].x=4321;pad.sticks[1].y=26000;
+                pad.buttons_cur=0;pad.buttons_down=0;
+                stick_states({{++poll,26000}});history.front().analog_stick_l.x=4321;
+                source.poll(pad);
+                const auto live=source.take(poll).pads[0];
+                check(live.axes[0]==4321&&live.buttons==(actions|(gears?gamepad_button_bit(GamepadButton::shoulder_right):0)),
+                      "queued camera never delays latest steering or a simultaneous shift");
+                if(gears) {
+                    // The HID ring can include a brief disconnect missed by padUpdate.
+                    states({{poll+2,0},{poll+1,0}});
+                    history[1].attributes=0;
+                    source.poll(pad);
+                    check(!source.take(poll+1).pads[0].connected&&source.take(poll+2).pads[0].connected,
+                          "camera queue preserves shift history disconnect and reconnect");
+                }
+            }
+        }
+    }
+    check(!single_joy(HidNpadStyleTag_NpadHandheld|HidNpadStyleTag_NpadFullKey),
+          "merged handheld remains full layout");
+    history.clear();
+}
 int main(){try{
+    full_pad_modes();
+    split_controls();
+    {
+        using namespace nfsu;
+        for(bool single_left:{false,true}) {
+            const auto style=single_left?HidNpadStyleTag_NpadJoyLeft:HidNpadStyleTag_NpadJoyRight;
+            const auto direction=single_left?HidNpadButton_StickLDown:HidNpadButton_StickRUp;
+            check((local_buttons(style,direction)&HidNpadButton_Right)!=0,"menu still folds the stick");
+            const auto held=local_race_input(style,direction,{0,-18500},{0,18500},false);
+            const auto edge=local_race_input(style,direction,{},{},false);
+            check(!held.buttons&&!edge.buttons&&held.axes[0]==18500,"sideways stick preserves proportional steering");
+            const auto y=single_left?HidNpadButton_Up:HidNpadButton_B;
+            const auto camera=single_left?HidNpadButton_ZL:HidNpadButton_ZR;
+            check(single_pad_gears(style,true)&&!single_pad_gears(style,false)&&
+                  local_race_input(style,y,{},{},true).buttons==gamepad_button_bit(GamepadButton::face_east)&&
+                  local_race_input(style,camera,{},{},true).buttons==gamepad_button_bit(GamepadButton::face_north),
+                  "single manual or Drag downshift reserves horn, separate view");
+        }
+        check(!single_pad_gears(HidNpadStyleTag_NpadFullKey,true)&&
+              local_race_input(HidNpadStyleTag_NpadFullKey,HidNpadButton_Right,{},{},false).buttons==
+              gamepad_button_bit(GamepadButton::dpad_right),"full pad keeps D-pad and horn");
+    }
+    {
+        using namespace nfsu;
+        DriveButtonQueue q(gamepad_button_bit(GamepadButton::select));
+        GamepadFrame now;now.pads[0].connected=true;now.sample_clock_available=true;
+        q.reset(now);q.take(now);
+        now.pads[0].buttons=gamepad_button_bit(GamepadButton::select);
+        now.sample_time_us=10;now.display_frame=1;q.observe(now);
+        now.pads[0].buttons=0;now.sample_time_us=20;now.display_frame=2;q.observe(now);
+        now.sample_time_us=30;now.display_frame=3;now.pads[0].axes[0]=123;
+        const auto a=q.take(now),b=q.take(now),held=q.take(now);
+        check(a.sample_time_us==10&&a.display_frame==1&&a.pads[0].axes[0]==123&&b.sample_time_us==20&&
+              held.sample_time_us==30,"queued press/release keeps observation time and latest axis");
+    }
+    {
+        using namespace nfsu;
+        const auto carried=kNpadButtonA|kNpadButtonX|kNpadButtonB|kNpadButtonMinus;
+        PauseButtonCarry carry;carry.close(carried|kNpadButtonZR);
+        auto live=race_grid_pad(true,0).pads[0];
+        live.buttons=switch_race_buttons(carried|kNpadButtonZR);carry.filter(live);
+        check(live.buttons==gamepad_button_bit(GamepadButton::trigger_right),"pause filters carried actions, keeps gas");
+        live.buttons=0;carry.filter(live);live.buttons=switch_race_buttons(carried);carry.filter(live);
+        check(live.buttons==switch_race_buttons(carried),"pause actions rearm on release");
+        for(const auto pedal:{kNpadButtonZR,kNpadButtonZL})for(bool attached:{false,true}) {
+            DriveControls controls;
+            const auto baseline=race_grid_pad(attached,carried|pedal);
+            controls.update(baseline);
+            auto input=baseline;input.pads[0].connected=true;
+            input.pads[0].buttons=switch_race_buttons(carried|pedal);
+            for(int i=0;i<180;++i) {
+                controls.update(input);
+                const auto& state=controls.frame_state();
+                check(!state.reset&&!state.camera,"menu action leaked into live race");
+                check((pedal==kNpadButtonZR?state.throttle_digital:state.brake_digital)==(attached?1:0),
+                      "attached launch pedal or late hotplug");
+            }
+            controls.update(GamepadFrame{});controls.update(input);
+            check(!controls.frame_state().throttle_digital&&!controls.frame_state().brake_digital,
+                  "real reconnect is still latched");
+            controls.update(race_grid_pad(true,0));controls.update(input);
+            check(controls.frame_state().reset,"fresh reset after release");
+        }
+    }
     {
         Rig r;
         r.pad.active_handheld=false;
@@ -179,7 +382,16 @@ int main(){try{
     }
     using nfsu::VehicleShift;
     check(nfsu::gamepad_buttons_from_npad(up)==nfsu::gamepad_button_bit(nfsu::GamepadButton::shoulder_right),"R mapping");
-    check(switch_race_buttons(down)==nfsu::gamepad_button_bit(nfsu::GamepadButton::face_east),"L maps to drag downshift");
+    check(switch_track_step(up)==1&&switch_track_step(down)==-1&&
+          !switch_track_step(up|down)&&!switch_track_step(0),"one track step per shoulder edge");
+    check(!switch_race_buttons(up|down|nfsu::kNpadButtonY),"radio and horn never reach physics");
+    check(switch_race_buttons(nfsu::kNpadButtonX,true)==nfsu::gamepad_button_bit(nfsu::GamepadButton::shoulder_right)&&
+          switch_race_buttons(nfsu::kNpadButtonY,true)==nfsu::gamepad_button_bit(nfsu::GamepadButton::face_east),
+          "sideways single Joy-Con retains both manual shifts");
+    {
+        Rig r;states({{5,0},{4,up},{3,0},{2,down},{1,0}});r.input.poll(r.pad);
+        for(unsigned i=0;i<6;++i)check(r.step()==VehicleShift::none,"radio taps in HID history never shift");
+    }
     check(switch_race_buttons(nos)==nfsu::gamepad_button_bit(nfsu::GamepadButton::shoulder_left),"A maps to NOS");
     {
         Rig r;r.pad.buttons_cur=nos;states({{2,nos},{1,0}});r.input.poll(r.pad);
@@ -307,26 +519,26 @@ int main(){try{
         old.update(f);check(old.step(20,2,nfsu::VehicleGearbox::manual).shift==VehicleShift::none,"historical lost-release witness");
     }
     {
-        Rig r;states({{3,0},{2,up},{1,0}});r.input.poll(r.pad);
+        Rig r;stick_states({{3,0},{2,32767},{1,0}});r.input.poll(r.pad);
         check(requested==17,"read complete bounded HID history");
         check(r.step()==VehicleShift::up,"tap entirely between display polls survives");
         check(r.step()==VehicleShift::none,"release follows short tap");
         r.input.poll(r.pad);check(r.step()==VehicleShift::none,"overlapping HID histories do not replay a tap");
     }
     {
-        Rig r;r.pad.buttons_cur=up;states({{2,up},{1,0}});r.input.poll(r.pad);
-        r.pad.buttons_cur=0;states({{3,0},{2,up},{1,0}});r.input.poll(r.pad); // no world tick
+        Rig r;r.pad.sticks[1].y=32767;stick_states({{2,32767},{1,0}});r.input.poll(r.pad);
+        r.pad.sticks[1].y=0;stick_states({{3,0},{2,32767},{1,0}});r.input.poll(r.pad); // no world tick
         check(r.step()==VehicleShift::up,"press and release on zero-tick display frames survive");
         check(r.step()==VehicleShift::none,"queued release is not a repeat");
-        r.pad.buttons_cur=up;states({{5,up},{4,0},{3,0}});r.input.poll(r.pad);
+        r.pad.sticks[1].y=32767;stick_states({{5,32767},{4,0},{3,0}});r.input.poll(r.pad);
         check(r.step()==VehicleShift::up,"later press is accepted");
-        // Latest pad still held R, but HID captured a release then a second R.
-        states({{7,up},{6,0},{5,up}});r.input.poll(r.pad);
+        // Latest pad still held up, but HID captured a release then a second flick.
+        stick_states({{7,32767},{6,0},{5,32767}});r.input.poll(r.pad);
         check(r.step()==VehicleShift::none&&r.step()==VehicleShift::up,"release between polls rearms a second press");
-        for(unsigned i=0;i<8;++i){r.input.poll(r.pad);check(r.step()==VehicleShift::none,"held R never repeats in catch-up ticks");}
+        for(unsigned i=0;i<8;++i){r.input.poll(r.pad);check(r.step()==VehicleShift::none,"held stick never repeats in catch-up ticks");}
     }
-    for(bool stick:{false,true}) {
-        Rig r;if(stick)stick_states({{3,0},{2,32767},{1,0}});else states({{3,0},{2,up},{1,0}});r.input.poll(r.pad);
+    {
+        Rig r;stick_states({{3,0},{2,32767},{1,0}});r.input.poll(r.pad);
         nfsu::VehicleModel model(nfsu::stock_240sx_vehicle_spec());nfsu::VehicleState car;
         nfsu::VehiclePose pose;pose.gearbox=nfsu::VehicleGearbox::manual;
         check(model.reset(car,pose),"physical manual car reset");
@@ -334,44 +546,44 @@ int main(){try{
         auto input=r.controls.step(0,car.gear,car.gearbox);input.throttle=1;input.drag_mode=true;
         nfsu::VehicleTelemetry t;
         check(model.step(car,input,nfsu::VehicleFlatGround(),t),"recovered tap reaches physics");
-        check(car.transmission.requested_gear==nfsu::kVehicleGearFirst+1,"recovered R changes requested gear exactly once");
+        check(car.transmission.requested_gear==nfsu::kVehicleGearFirst+1,"recovered flick changes requested gear exactly once");
         input.shift=VehicleShift::none;
         for(unsigned i=0;i<240&&car.gear==nfsu::kVehicleGearFirst;++i)
-            check(model.step(car,input,nfsu::VehicleFlatGround(),t),"physical clutch phases after recovered R");
+            check(model.step(car,input,nfsu::VehicleFlatGround(),t),"physical clutch phases after recovered flick");
         check(car.gear==nfsu::kVehicleGearFirst+1,"recovered tap commits second through actual clutch phases");
     }
     {
-        Rig r;states({{5,0},{4,down},{3,0},{2,up},{1,0}});
+        Rig r;stick_states({{5,0},{4,-32767},{3,0},{2,32767},{1,0}});
         r.pad.buttons_cur=gas;r.pad.sticks[0].y=2345;r.input.poll(r.pad);
         auto f=r.input.take(1);
         check(f.pads[0].axes[1]==2345&&(f.pads[0].buttons&nfsu::gamepad_buttons_from_npad(gas)),"queued buttons do not delay unselected analog/gas input");
-        r.controls.update(f);check(r.controls.step(20,2,nfsu::VehicleGearbox::manual).shift==VehicleShift::up,"ordered R");
-        check(r.step()==VehicleShift::none&&r.step()==VehicleShift::down&&r.step()==VehicleShift::none,"ordered release/L/release");
+        r.controls.update(f);check(r.controls.step(20,2,nfsu::VehicleGearbox::manual).shift==VehicleShift::up,"ordered up");
+        check(r.step()==VehicleShift::none&&r.step()==VehicleShift::down&&r.step()==VehicleShift::none,"ordered release/down/release");
     }
     {
-        Rig r;states({{3,0},{2,up},{1,0}});r.input.poll(r.pad);
+        Rig r;stick_states({{3,0},{2,32767},{1,0}});r.input.poll(r.pad);
         r.input.poll(r.pad,true);check(r.step()==VehicleShift::none,"pause cancels undelivered press");
-        r.pad.buttons_cur=up;states({{4,up},{3,0}});r.input.poll(r.pad,true);
-        check(r.step()==VehicleShift::none,"button held during pause cannot shift on resume");
-        states({{6,up},{5,0},{4,up}});r.input.poll(r.pad);
+        r.pad.sticks[1].y=32767;stick_states({{4,32767},{3,0}});r.input.poll(r.pad,true);
+        check(r.step()==VehicleShift::none,"stick held during pause cannot shift on resume");
+        stick_states({{6,32767},{5,0},{4,32767}});r.input.poll(r.pad);
         check(r.step()==VehicleShift::up,"release and fresh press after resume work");
     }
     {
-        Rig r;r.pad.buttons_cur=up;states({{2,up},{1,0}});r.input.poll(r.pad);
+        Rig r;r.pad.sticks[1].y=32767;stick_states({{2,32767},{1,0}});r.input.poll(r.pad);
         r.pad.active_handheld=false;r.pad.attributes=0;history.clear();r.input.poll(r.pad);
         check(r.step()==VehicleShift::none,"disconnect cancels pending shift");
-        r.pad.active_handheld=true;r.pad.attributes=1;states({{1,up}});r.input.poll(r.pad);
-        check(r.step()==VehicleShift::none,"reconnect held R is latched");
-        r.pad.buttons_cur=0;states({{3,0},{2,0},{1,up}});r.input.poll(r.pad);r.step();
-        r.pad.buttons_cur=up;states({{4,up},{3,0}});r.input.poll(r.pad);
-        check(r.step()==VehicleShift::up,"reconnect release rearms R");
+        r.pad.active_handheld=true;r.pad.attributes=1;stick_states({{1,32767}});r.input.poll(r.pad);
+        check(r.step()==VehicleShift::none,"reconnect held stick is latched");
+        r.pad.sticks[1].y=0;stick_states({{3,0},{2,0},{1,32767}});r.input.poll(r.pad);r.step();
+        r.pad.sticks[1].y=32767;stick_states({{4,32767},{3,0}});r.input.poll(r.pad);
+        check(r.step()==VehicleShift::up,"reconnect release rearms stick");
     }
     for(u32 style:{u32(HidNpadStyleTag_NpadFullKey),u32(HidNpadStyleTag_NpadJoyDual),u32(HidNpadStyleTag_NpadJoyLeft),u32(HidNpadStyleTag_NpadJoyRight)}) {
         Rig r;r.pad.active_handheld=false;r.pad.active_id_mask=1;r.pad.style_set=style;
-        states({{100,0}});r.input.poll(r.pad);r.step();
-        states({{102,0},{101,up},{100,0}});r.input.poll(r.pad);
+        stick_states({{100,0}});r.input.poll(r.pad);r.step();
+        stick_states({{102,0},{101,32767},{100,0}});r.input.poll(r.pad);
         check(read_style==style&&read_id==HidNpadIdType_No1,"correct docked/joycon history stream");
-        check(r.step()==VehicleShift::up,"short R works for each configured common style");
+        check(r.step()==VehicleShift::up,"short flick works for each configured common style");
     }
     {
         Rig first,second;
@@ -391,8 +603,8 @@ int main(){try{
     }
     {
         Rig r;r.pad.active_id_mask=1; // merged Handheld + No1 uses snapshot fallback
-        r.input.poll(r.pad);r.step();r.pad.buttons_cur=up;r.input.poll(r.pad);
-        r.pad.buttons_cur=0;r.input.poll(r.pad);
+        r.input.poll(r.pad);r.step();r.pad.sticks[1].y=32767;r.input.poll(r.pad);
+        r.pad.sticks[1].y=0;r.input.poll(r.pad);
         check(r.step()==VehicleShift::up&&r.step()==VehicleShift::none,"fallback also retains zero-tick tap");
     }
     {

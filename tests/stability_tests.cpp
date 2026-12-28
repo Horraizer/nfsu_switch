@@ -422,8 +422,13 @@ int main(int argc,char** argv) {
             else if(option=="--out") {const auto path=argument_path(argv[++i]);require(!std::filesystem::exists(path),"output must be fresh");output.open(path);require(bool(output),"output open");output<<std::setprecision(17);}
             else require(false,"unknown option");
         }
-        kernel();support_activation(output.is_open()?&output:nullptr);proving(output.is_open()?&output:nullptr);no_contact(output.is_open()?&output:nullptr);curbs(output.is_open()?&output:nullptr);
-        if(!root.empty())retail(root,output.is_open()?&output:nullptr);
+        auto* log=output.is_open()?&output:nullptr;
+        // The retail and synthetic CTest cases report independently.
+        // Keep both sections for a manual combined trace.
+        if(root.empty()||log) {
+            kernel();support_activation(log);proving(log);no_contact(log);curbs(log);
+        }
+        if(!root.empty())retail(root,log);
         if(output.is_open()){output.flush();require(bool(output),"output write");}
         std::cout<<"stability tests: all checks passed\n";return 0;
     }catch(const std::exception& e){std::cerr<<"FAIL: "<<e.what()<<'\n';

@@ -14,9 +14,19 @@ def main():
     parser.add_argument('--work',type=Path,required=True)
     parser.add_argument('--probe',type=Path)
     args=parser.parse_args()
-    args.work.mkdir(parents=True,exist_ok=True)
-    out=Path(tempfile.mkdtemp(prefix=args.tool+'-',dir=args.work))/'artifacts'
     root=Path(__file__).resolve().parents[1]
+    work=args.work.resolve()
+    # The probes require a fresh physical descendant of the source tree.
+    # A relocated build directory can cross volumes through a junction.
+    if root not in work.parents:
+        work=(root/'build-native-audits').resolve()
+        if root not in work.parents:
+            parser.error('native audit work directory must stay in the checkout')
+    retail=args.root.resolve()
+    if work==retail or retail in work.parents:
+        parser.error('native audit work directory overlaps retail data')
+    work.mkdir(parents=True,exist_ok=True)
+    out=Path(tempfile.mkdtemp(prefix=args.tool+'-',dir=work))/'artifacts'
     command=[sys.executable,'-B',str(root/'tools'/(args.tool+'.py')),'--root',str(args.root),'--out',str(out)]
     if args.tool in ('race_effect_audio_native_check','engine_audio_native_check','career_fixed_native'):
         if args.probe is None:parser.error('effect comparison needs its compiled probe')

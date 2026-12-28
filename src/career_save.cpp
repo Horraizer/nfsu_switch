@@ -1,5 +1,8 @@
 // Career save-slot filesystem adapter; domain rules remain in career.cpp.
-#include "nfsu/career.h"
+#include "nfsu/career_session.h"
+#include <stdexcept>
+#include "career_vinyl.h"
+#include "career_fitment.h"
 #include "nfsu/career_profiles.h"
 #include <algorithm>
 #include <iomanip>
@@ -18,19 +21,39 @@ std::string digest(const std::string& s) {
 std::filesystem::path slot(const std::filesystem::path& base,unsigned i) {
     auto p=base;p+=i?".1":".0";return p;
 }
-struct Saved {bool exists=false,valid=false;std::uint64_t generation=0;unsigned version=0;CareerProfile profile;};
+// Only a complete read can establish that a regular slot is corrupt.
+// A transient open or short read must stop both selection and replacement.
+std::string read_bytes(const std::filesystem::path& path,std::uintmax_t limit) {
+    const auto size=std::filesystem::file_size(path);
+    if(size>limit)return {};
+    std::ifstream in(path,std::ios::binary);
+    std::string bytes(static_cast<std::size_t>(size),'\0');
+    if(!in.read(bytes.data(),static_cast<std::streamsize>(size))||in.peek()!=EOF||in.bad())
+        throw std::runtime_error("Cannot read save data. Check storage and retry.");
+    return bytes;
+}
+struct Saved {
+    bool exists=false,valid=false;
+    std::uint64_t generation=0;
+    unsigned version=0;
+    std::string revision;
+    CareerProfile profile;
+};
+const Saved& newest(const Saved& a,const Saved& b) {
+    return !b.valid||(a.valid&&a.generation>=b.generation)?a:b;
+}
 Saved read_slot(const std::filesystem::path& path,const CareerCatalog& catalog,std::string* legacy_bytes=nullptr) {
     Saved out;out.exists=std::filesystem::exists(path);if(!out.exists)return out;
-    if(!std::filesystem::is_regular_file(path)||std::filesystem::file_size(path)>131072)return out;
-    std::ifstream file(path,std::ios::binary);std::string bytes((std::istreambuf_iterator<char>(file)),{});
-    if(!file.eof()&&file.fail())return out;
+    if(!std::filesystem::is_regular_file(path))throw std::runtime_error("Career save is not a regular file");
+    auto bytes=read_bytes(path,131072);
     for(unsigned char c:bytes)if(c!='\n'&&(c<32||c>126))return out;
     const auto at=bytes.rfind("SHA256 ");if(at==std::string::npos)return out;
-    const auto body=bytes.substr(0,at);if(bytes.substr(at)!="SHA256 "+digest(body)+"\n")return out;
+    const auto body=bytes.substr(0,at);out.revision=digest(body);
+    if(bytes.substr(at)!="SHA256 "+out.revision+"\n")return out;
     std::istringstream in(body);std::string magic,car,states,extra;unsigned version=0,page=0,seen=0;
     auto& p=out.profile;
     if(!(in>>magic>>version>>out.generation>>page>>p.difficulty>>p.bank>>p.selected_event>>seen>>car>>states) ||
-       magic!="NFSU_CAREER"||(version<1||version>14)||!out.generation||page>(version>=14?11U:10U)||seen>1||states.size()!=256)return out;
+       magic!="NFSU_CAREER"||(version<1||version>17)||!out.generation||page>(version>=14?11U:10U)||seen>1||states.size()!=256)return out;
     out.version=version;
     if(version>=2 && !(in>>p.style_points))return out;
     p.style_high_water=p.style_points;
@@ -75,6 +98,38 @@ Saved read_slot(const std::filesystem::path& path,const CareerCatalog& catalog,s
         std::string tag;if(!(in>>tag>>p.ride.turbo_brand)||tag!="PERFORMANCE_BRANDS")return out;
         for(auto& flag:p.performance_sponsors){unsigned value=0;if(!(in>>value)||value>1)return out;flag=value!=0;}
     }
+    if(version>=15) {
+        std::string tag,wins;
+        if(!(in>>tag>>wins)||tag!="NG_PLUS"||wins.size()!=p.status.size())return out;
+        auto& unlocks=p.carried_unlocks.emplace();
+        for(unsigned i=0;i<wins.size();++i) {
+            if(wins[i]!='0'&&wins[i]!='1')return out;
+            unlocks[i]=wins[i]=='1'?kEventStatusWon:0;
+        }
+    }
+    if(version>=16) {
+        std::string tag;unsigned active=0,photos=0;
+        if(!(in>>tag>>active>>photos)||tag!="NG_PLUS_M3"||active>1||(photos>>p.magazine_covers.size()))return out;
+        // The runtime falls back to the owned car. Keep the stored identity
+        // attached to each photo, including when the next save is a new NG+.
+        const bool available=catalog.ng_m3_available(p);
+        p.ng_m3=available&&active;
+        if(!available&&active)p.parked_m3_car=car;
+        for(unsigned i=0;i<p.magazine_covers.size();++i)if(photos&(1U<<i)) {
+            p.magazine_covers[i].ng_m3=available;
+            p.magazine_covers[i].parked_m3=!available;
+        }
+    }
+    if(version>=17) {
+        std::string tag;
+        const auto read_body=[&](M3Body& body) {
+            if(!(in>>body))return false;
+            body=migrate_m3_body(body);
+            return valid_m3_body(body);
+        };
+        if(!(in>>tag)||tag!="M3_BODY"||!read_body(p.m3_body))return out;
+        for(auto& cover:p.magazine_covers)if(!read_body(cover.m3_body))return out;
+    }
     if(in>>extra)return out;
     p.page=static_cast<CareerPage>(page);p.car=car=="-"?"":car;p.customization_seen=seen!=0;
     if(!p.magazine_covers.empty()) {
@@ -91,7 +146,7 @@ Saved read_slot(const std::filesystem::path& path,const CareerCatalog& catalog,s
         p.frontend_hints=career_hint_bit(67);
     for(unsigned i=0;i<256;++i){if(states[i]<'0'||states[i]>'5')return out;p.status[i]=std::uint8_t(states[i]-'0');}
     std::string error;out.valid=catalog.valid(p,error);
-    if(out.valid&&version<14&&legacy_bytes)*legacy_bytes=std::move(bytes);
+    if(out.valid&&version<17&&legacy_bytes)*legacy_bytes=std::move(bytes);
     return out;
 }
 bool retain_migration_backup(const std::filesystem::path& backup,const CareerCatalog& catalog,const std::string& bytes) {
@@ -113,18 +168,38 @@ bool retain_migration_backup(const std::filesystem::path& backup,const CareerCat
 }
 }
 bool load_career(const std::filesystem::path& base,const CareerCatalog& catalog,CareerProfile& p,std::string& error) {
+    return CareerSaveSession{}.loadSlots(base,catalog,p,error,false);
+}
+bool CareerSaveSession::loadSlots(const std::filesystem::path& base,const CareerCatalog& catalog,CareerProfile& p,std::string& error,bool checked) {
+    base_.clear();revision_.clear();
     if(catalog.free_drive())return refuse(error,"free driving cannot read career saves");
     try {
         const auto a=read_slot(slot(base,0),catalog),b=read_slot(slot(base,1),catalog);
-        if(!a.exists&&!b.exists){p=CareerProfile{};return catalog.valid(p,error);}
+        if(!a.exists&&!b.exists){
+            if(checked)return refuse(error,"Selected career is unavailable. Check storage and retry.");
+            p=CareerProfile{};return catalog.valid(p,error);
+        }
         if(!a.valid&&!b.valid)return refuse(error,"career saves damaged; existing files preserved");
-        p=(!b.valid||(a.valid&&a.generation>=b.generation))?a.profile:b.profile;
+        const auto& current=newest(a,b);
+        p=current.profile;
+        repair_hatch_spoiler(catalog,p);
+        // Older versions wrote Samantha's award to slot 31 over the old
+        // stack. Only repair the validated active ride, never saved photos.
+        for(unsigned i=31;i<=34;++i)if(career_vinyl::exclusive(catalog,p,i)) {
+            career_vinyl::fit(p.ride,i,p.ride.installed[i],true);
+            break;
+        }
         if((p.page==CareerPage::menu || p.page==CareerPage::map || p.page==CareerPage::briefing) &&
            catalog.select_available_event(p) && p.page==CareerPage::briefing)p.page=CareerPage::map;
+        revision_=current.revision;base_=base;
         error.clear();return true;
     }catch(const std::exception& e){error=e.what();return false;}
 }
 bool save_career(const std::filesystem::path& base,const CareerCatalog& catalog,const CareerProfile& p,std::string& error) {
+    // One-shot export and creation. Gameplay always uses the session it loaded.
+    return CareerSaveSession{}.writeSlot(base,catalog,p,error,false);
+}
+bool CareerSaveSession::writeSlot(const std::filesystem::path& base,const CareerCatalog& catalog,const CareerProfile& p,std::string& error,bool checked) {
     if(catalog.free_drive())return refuse(error,"free driving cannot write career saves");
     try {
         if(!catalog.valid(p,error))return false;
@@ -132,10 +207,25 @@ bool save_career(const std::filesystem::path& base,const CareerCatalog& catalog,
         std::string legacy_bytes[2];
         const auto a=read_slot(slot(base,0),catalog,&legacy_bytes[0]),b=read_slot(slot(base,1),catalog,&legacy_bytes[1]);
         if((a.exists||b.exists)&&!a.valid&&!b.valid)return refuse(error,"refusing to overwrite damaged career");
-        const auto previous=std::max(a.valid?a.generation:0,b.valid?b.generation:0);
+        const auto& current=newest(a,b);
+        // The digest includes the generation. Also reject a profile swap at
+        // equal generation, a disappeared slot pair, or a different path.
+        if(checked&&(base_.empty()||base_!=base||revision_!=current.revision))
+            return refuse(error,"Career changed on disk. Reload the profile before saving.");
+        const auto previous=current.valid?current.generation:0;
         if(previous==std::numeric_limits<std::uint64_t>::max())return refuse(error,"career save sequence exhausted");
-        const unsigned target=!a.valid?0:!b.valid?1:a.generation<=b.generation?0:1;
-        std::ostringstream body;body<<"NFSU_CAREER 14\n"<<previous+1<<' '<<unsigned(p.page)<<' '<<p.difficulty<<' '<<p.bank<<' '
+        const unsigned target=!a.valid?0:!b.valid?1:a.generation<b.generation?0:1;
+        const bool parked=p.carried_unlocks&&!catalog.ng_m3_available(p);
+        const bool active_m3=p.ng_m3||(parked&&p.car==p.parked_m3_car);
+        bool body_saved=p.m3_body!=kM3Auto;
+        unsigned m3_photos=0;
+        for(unsigned i=0;i<p.magazine_covers.size();++i) {
+            const auto& cover=p.magazine_covers[i];
+            if(cover.ng_m3||(parked&&cover.parked_m3))m3_photos|=1U<<i;
+            if(p.carried_unlocks&&cover.m3_body!=kM3Auto)body_saved=true;
+        }
+        const bool has_m3=body_saved||active_m3||m3_photos;
+        std::ostringstream body;body<<"NFSU_CAREER "<<(body_saved?17:has_m3?16:p.carried_unlocks?15:14)<<'\n'<<previous+1<<' '<<unsigned(p.page)<<' '<<p.difficulty<<' '<<p.bank<<' '
             <<p.selected_event<<' '<<unsigned(p.customization_seen)<<' '<<(p.car.empty()?"-":p.car)<<'\n';
         for(auto s:p.status)body<<unsigned(s);
         body<<'\n'<<p.style_points<<' '<<p.style_high_water<<'\n';
@@ -166,18 +256,43 @@ bool save_career(const std::filesystem::path& base,const CareerCatalog& catalog,
         body<<p.new_parts_event<<'\n'<<p.frontend_hints<<'\n';
         body<<"PERFORMANCE_BRANDS "<<p.ride.turbo_brand<<'\n';
         for(auto flag:p.performance_sponsors)body<<unsigned(flag)<<' ';body<<'\n';
+        if(p.carried_unlocks) {
+            body<<"NG_PLUS ";
+            for(auto earned:*p.carried_unlocks)body<<(earned==kEventStatusWon?'1':'0');
+            body<<'\n';
+        }
+        if(has_m3)body<<"NG_PLUS_M3 "<<unsigned(active_m3)<<' '<<m3_photos<<'\n';
+        if(body_saved) {
+            body<<"M3_BODY "<<p.m3_body;
+            for(const auto& cover:p.magazine_covers)body<<' '<<cover.m3_body;
+            body<<'\n';
+        }
         const auto text=body.str();
         // Retain exact pre-upgrade slots for older NRO rollback.
         const Saved* previous_slots[]={&a,&b};
+        if(body_saved)for(unsigned i=0;i<2;++i)if(previous_slots[i]->valid&&previous_slots[i]->version<17) {
+            auto backup=base;backup+=".before-v17."+std::to_string(i);
+            if(!retain_migration_backup(backup,catalog,legacy_bytes[i]))
+                return refuse(error,"BMW body migration backup failed; save retained");
+        }
+        if(has_m3)for(unsigned i=0;i<2;++i)if(previous_slots[i]->valid&&previous_slots[i]->version==15) {
+            auto backup=base;backup+=".before-v16."+std::to_string(i);
+            if(!retain_migration_backup(backup,catalog,legacy_bytes[i]))
+                return refuse(error,"NG+ migration backup failed; save retained");
+        }
         for(unsigned version:{9U,10U,11U,12U,13U,14U})for(unsigned i=0;i<2;++i)if(previous_slots[i]->valid&&previous_slots[i]->version<version) {
             auto backup=base;backup+=".before-v"+std::to_string(version)+"."+std::to_string(i);
             if(!retain_migration_backup(backup,catalog,legacy_bytes[i]))
                 return refuse(error,"migration backup verification failed; save retained");
         }
         if(!base.parent_path().empty())std::filesystem::create_directories(base.parent_path());
-        std::ofstream file(slot(base,target),std::ios::binary|std::ios::trunc);file<<text<<"SHA256 "<<digest(text)<<'\n';file.flush();
+        const auto revision=digest(text);
+        std::ofstream file(slot(base,target),std::ios::binary|std::ios::trunc);file<<text<<"SHA256 "<<revision<<'\n';file.flush();
         if(!file)return refuse(error,"career save write failed; previous slot retained");
-        file.close();if(!file || !read_slot(slot(base,target),catalog).valid)return refuse(error,"career save verification failed");
+        file.close();if(!file)return refuse(error,"career save close failed");
+        const auto written=read_slot(slot(base,target),catalog);
+        if(!written.valid||written.revision!=revision)return refuse(error,"career save verification failed");
+        revision_=revision;
         error.clear();return true;
     }catch(const std::exception& e){error=e.what();return false;}
 }
@@ -204,8 +319,8 @@ std::string profile_fold(std::string text) {
     return text;
 }
 std::string profile_text(const std::filesystem::path& path) {
-    if(!std::filesystem::is_regular_file(path)||std::filesystem::file_size(path)>1024)return {};
-    std::ifstream in(path,std::ios::binary);std::string bytes((std::istreambuf_iterator<char>(in)),{});
+    if(!std::filesystem::is_regular_file(path))return {};
+    const auto bytes=read_bytes(path,1024);
     for(unsigned char c:bytes)if(c!='\n'&&(c<32||c>126))return {};
     const auto at=bytes.rfind("SHA256 ");
     if(at==std::string::npos||bytes.substr(at)!="SHA256 "+digest(bytes.substr(0,at))+"\n")return {};
@@ -231,7 +346,8 @@ bool CareerProfiles::valid_name(const std::string& name)noexcept {
     for(unsigned char c:name)if(c<32||c>126)return false;
     return true;
 }
-bool CareerProfiles::list(std::vector<CareerProfileEntry>& entries,unsigned& selected,std::string& error)const {
+bool CareerProfiles::list(std::vector<CareerProfileEntry>& entries,unsigned& selected,std::string& error,bool* incomplete)const {
+    if(incomplete)*incomplete=false;
     try {
         entries.clear();selected=0;
         const auto legacy=root_/"career";
@@ -242,9 +358,23 @@ bool CareerProfiles::list(std::vector<CareerProfileEntry>& entries,unsigned& sel
             const auto key=dir.path().filename().string();
             if(key.size()!=9||key[0]!='p'||!std::all_of(key.begin()+1,key.end(),[](char c){return c>='0'&&c<='9';}))continue;
             const unsigned id=unsigned(std::stoul(key.substr(1)));if(!id)continue;
-            auto name=profile_text(dir.path()/"name");if(name.empty()||name.back()!='\n')continue;name.pop_back();
             const auto base=dir.path()/"career";
-            if(!valid_name(name)||(!std::filesystem::exists(slot(base,0))&&!std::filesystem::exists(slot(base,1))))continue;
+            std::string name;
+            try {
+                // An interrupted creation can leave an empty directory. Once a
+                // career exists, even a lost name must reserve its identity.
+                if(!std::filesystem::exists(slot(base,0))&&!std::filesystem::exists(slot(base,1)))continue;
+                name=profile_text(dir.path()/"name");
+            }catch(const std::runtime_error&) {
+                if(incomplete)*incomplete=true;
+                continue;
+            }
+            if(!name.empty()&&name.back()=='\n')name.pop_back();
+            else name.clear();
+            if(!valid_name(name)) {
+                if(incomplete)*incomplete=true;
+                continue;
+            }
             entries.push_back({id,name,base});
         }
         for(auto& entry:entries)entry.saved_at=profile_saved_at(entry.base);
@@ -268,16 +398,60 @@ bool CareerProfiles::select(unsigned id,std::string& error) {
     }catch(const std::exception& e){error=e.what();return false;}
 }
 bool CareerProfiles::create(const std::string& name,const CareerCatalog& catalog,CareerProfileEntry& entry,std::string& error) {
+    return create_profile(name,catalog,CareerProfile{},entry,error);
+}
+bool CareerProfiles::create_new_game_plus(const std::string& name,const CareerCatalog& catalog,
+    const CareerProfile& completed,CareerProfileEntry& entry,CareerProfile& started,std::string& error) {
+    entry={};
+    if(catalog.free_drive()||!completed.can_start_new_game_plus())return refuse(error,"Finish Underground to start New Game+.");
+    if(!catalog.valid(completed,error))return false;
+    CareerProfile next;
+    next.name=name;
+    next.page=CareerPage::map;
+    next.selected_event=1;
+    next.status[0]=kEventStatusWon;
+    auto& unlocks=next.carried_unlocks.emplace();
+    const auto& earned=completed.unlock_status();
+    for(unsigned i=0;i<earned.size();++i)if(earned[i]==kEventStatusWon)unlocks[i]=kEventStatusWon;
+    next.ng_m3=completed.ng_m3;next.m3_body=completed.m3_body;
+    next.parked_m3_car=completed.parked_m3_car;
+    next.car=completed.car;
+    next.ride=completed.ride;
+    next.bank=completed.bank;
+    next.difficulty=completed.difficulty;
+    next.style_points=completed.style_points;
+    next.style_high_water=completed.style_high_water;
+    next.performance_sponsors=completed.performance_sponsors;
+    next.customization_seen=completed.customization_seen;
+    next.frontend_hints=completed.frontend_hints;
+    next.magazine_covers=completed.magazine_covers;
+    next.magazine_random=completed.magazine_random;
+    next.magazine_pending=completed.magazine_pending;
+    if(!create_profile(name,catalog,next,entry,error))return false;
+    started=std::move(next);return true;
+}
+bool CareerProfiles::create_profile(const std::string& name,const CareerCatalog& catalog,
+    const CareerProfile& initial,CareerProfileEntry& entry,std::string& error) {
     try {
+        entry={};
         if(!valid_name(name))return refuse(error,"Use1-12 printable letters, numbers or symbols, without outer spaces.");
-        std::vector<CareerProfileEntry> entries;unsigned selected=0;if(!list(entries,selected,error))return false;
+        std::vector<CareerProfileEntry> entries;unsigned selected=0;bool incomplete=false;
+        if(!list(entries,selected,error,&incomplete))return false;
+        if(incomplete)return refuse(error,"Some profiles unavailable. Check storage and retry.");
         for(const auto& e:entries)if(profile_fold(e.name)==profile_fold(name))return refuse(error,"A profile with this name already exists.");
         const auto folder=root_/"profiles";std::filesystem::create_directories(folder);
         unsigned id=1;for(;id<=99999999;++id)if(std::filesystem::create_directory(folder/profile_key(id)))break;
         if(id>99999999)return refuse(error,"No free profile identifiers.");
-        const auto dir=folder/profile_key(id);CareerProfile fresh;
-        if(!save_career(dir/"career",catalog,fresh,error)||!profile_write(dir/"name",name+"\n",error))return false;
-        entry={id,name,dir/"career"};return select(id,error);
+        const auto dir=folder/profile_key(id);
+        // list() treats either slot as a published profile. This fresh
+        // directory has no fallback, so verify the name and first save
+        // before making slot zero visible with a same-directory rename.
+        const auto pending=dir/"career.tmp";
+        if(!profile_write(dir/"name",name+"\n",error)||!save_initial_(pending,catalog,initial,error))return false;
+        std::filesystem::rename(slot(pending,0),slot(dir/"career",0));
+        entry={id,name,dir/"career",{}};
+        if(!select(id,error))return refuse(error,"Profile saved. Retry selection.");
+        return true;
     }catch(const std::exception& e){error=e.what();return false;}
 }
 }

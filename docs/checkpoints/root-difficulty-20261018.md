@@ -138,7 +138,7 @@ build/difficulty-original-r2/difficulty-r4-receipt.json and its source manifest.
 No upload yet; hardware visual/balance/drag loading acceptance remains pending.
 
 Owner confirmed Netloader readiness and authorized upload. Sent the sealed
-nfsu-drag-start-difficulty-r4.nro using nxlink -s -a 192.168.1.56.
+nfsu-drag-start-difficulty-r4.nro using nxlink -s -a 192.0.2.1.
 Upload record: build/difficulty-original-r2/upload-difficulty-r4-run1.json.
 Owned nxlink PID2836, start2026-10-18T15:35:03.5887076Z. Output reached
 starting server / server active; stderr empty. No game stdout received at

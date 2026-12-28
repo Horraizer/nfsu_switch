@@ -92,6 +92,7 @@ unsigned frames(const std::filesystem::path& root) {
     auto scene=std::make_unique<RaceGpuScene>();
     scene->set_start_scenes_enabled(false);scene->set_particles_enabled(false);
     scene->set_original_draw_distance(true);scene->set_race_visuals(true);
+    scene->set_wet_road_reflections(true);
     need(scene->load(posix_file_system(),root,error,nullptr,nullptr,false,false,true,&car,nullptr,63),error);
     auto run=std::make_unique<RaceRun>();const VehicleUpgradeLevels levels{2,2,2,2,2,2,2,2,2,0,0};
     need(run->set_event(63,error)&&run->set_car("RSX",error)&&run->set_difficulty(2,error)&&
@@ -112,6 +113,80 @@ unsigned frames(const std::filesystem::path& root) {
         snapshot->set_traffic(root,{},error,1,nullptr,1201)&&snapshot->start(error,&pose),error);
     auto frame=std::make_unique<RaceGpuFrame>();need(scene->frame(*snapshot,*frame,error),error);
     unsigned failures=inspect(scene->track(),*frame,"solo-recorded-pose");
+    // Movement can reuse the fixed camera's order. Expiry must invalidate
+    // that order exactly once, without reordering any surviving groups.
+    using Key=std::pair<std::size_t,std::size_t>;
+    auto order=[&] {
+        std::vector<Key> result;
+        for(std::size_t i=0;i<frame->track_draws;++i) {
+            const auto v=frame->commands.draw_view(i);
+            result.emplace_back(v.instance,v.definition.group);
+        }
+        return result;
+    };
+    const auto keys=order();
+    const auto triangles=frame->triangles;
+    need(!keys.empty()&&snapshot->props(),"missing track or prop control");
+    need(scene->frame(*snapshot,*frame,error)&&order()==keys&&frame->triangles==triangles,
+         "repeated frame changed selected order");
+    bool sampled=false;
+    for(const auto& prop:snapshot->props()->objects()) {
+        std::size_t i=0;
+        for(;i<keys.size();++i) {
+            const auto id=keys[i].first;
+            if(id>=scene->track().scene.instances.size())continue;
+            const auto& x=scene->track().scene.instances[id];
+            if(x.section_number==prop.section&&x.instance_index==prop.instance)break;
+        }
+        if(i==keys.size())continue;
+        auto& moving=const_cast<RaceProp&>(prop);
+        moving.moved=true;
+        for(unsigned j=0;j<3;++j) {
+            moving.state.rigid_body.position[0]+=.5F;
+            const auto target=race_prop_visual_position(prop);
+            need(scene->frame(*snapshot,*frame,error)&&order()==keys,"moved visible prop duplicated");
+            const auto draw=frame->commands.draw_view(i);
+            for(unsigned k=0;k<3;++k)need(draw.placement.rows[12+k]==target[k],"stale moved prop placement");
+        }
+        const auto retired=[&](std::size_t id) {
+            if(id>=scene->track().scene.instances.size())return false;
+            const auto& x=scene->track().scene.instances[id];
+            return x.section_number==prop.section&&x.instance_index==prop.instance;
+        };
+        std::vector<Key> survivors;
+        auto remaining=frame->triangles;
+        for(std::size_t k=0;k<keys.size();++k) {
+            if(retired(keys[k].first))remaining-=frame->commands.draw_view(k).definition.index_count/3;
+            else survivors.push_back(keys[k]);
+        }
+        need(survivors.size()<keys.size()&&remaining<frame->triangles,"missing retirement control");
+        std::vector<Key> cube_survivors;
+        for(const auto& d:frame->commands.frontend_cube_draws)
+            if(!retired(d.instance))cube_survivors.emplace_back(d.instance,d.group);
+        need(cube_survivors.size()<frame->commands.frontend_cube_draws.size(),"missing moved cube prop control");
+        const auto reflections=[&](bool survivors_only) {
+            std::vector<Key> wet;
+            for(std::size_t d=0;d<frame->commands.reflection_draw_count();++d) {
+                const auto& draw=frame->commands.reflection_draw(d);
+                if(!survivors_only||!retired(draw.instance))wet.emplace_back(draw.instance,draw.group);
+            }
+            return wet;
+        };
+        const auto wet_survivors=reflections(true);
+        need(!wet_survivors.empty()&&wet_survivors.size()<frame->commands.reflection_draw_count(),
+             "missing moved wet road prop or surviving reflection control");
+        moving.expired=true;
+        for(unsigned j=0;j<2;++j) {
+            need(scene->frame(*snapshot,*frame,error),error);
+            need(order()==survivors&&frame->triangles==remaining,"expired prop retained or live draw order changed");
+            std::vector<Key> cube;
+            for(const auto& d:frame->commands.frontend_cube_draws)cube.emplace_back(d.instance,d.group);
+            need(cube==cube_survivors,"expired prop in cube or live cube draw order changed");
+            need(reflections(false)==wet_survivors,"expired prop in wet road or live reflection order changed");
+        }
+        sampled=true;break;
+    }
+    need(sampled,"no visible moving prop");
     const auto camera=snapshot->camera();
     scene.reset();snapshot.reset();run.reset();frame.reset();
 

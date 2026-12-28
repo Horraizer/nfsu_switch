@@ -21,6 +21,13 @@ provider memory and a running agent are never the only copy of a decision,
 measurement or unfinished change. A provider outage does not change the role
 rules, validation requirements or ownership of another session's worktree.
 
+## Switch release naming
+
+A playable Switch build must be named exactly NFSU_switch.nro. The
+forwarder uses sdmc:/switch/nfsu-switch/NFSU_switch.nro. Keep version
+labels in the outer archive or folder. Verify the filename, SD path
+and gameplay target before release. Separate any diagnostic builds.
+
 ## Roles
 
 | Role | Owns | Never does |

@@ -22,6 +22,15 @@ std::int32_t race_result_estimate_ticks(const RaceGapMap&,const RaceGapActor&,
 std::int32_t race_gap_ticks(const RaceGapMap&,const RaceGapActor& row,const RaceGapActor& player,
                            std::int32_t since_go) noexcept;
 std::string race_gap_text(std::int32_t ticks);
+struct RaceStandings;
+// Local to one human view. Unlike the sidebar this time is not recomputed
+// while the car travels from one checkpoint to the next.
+struct RaceSplitNotice {
+    std::int32_t since=0,ticks=0;
+    void update(const RaceGapMap&,const std::array<RaceGapActor,4>&,
+                const RaceStandings&,unsigned player,const RaceTimingState&) noexcept;
+    float scale(std::int32_t now) const noexcept;
+};
 enum class RaceLeaderboardMode {gaps,names,cars};
 // 4A2B10: one branch per update; phase changes take effect next update.
 struct RaceLeaderboardCycle {

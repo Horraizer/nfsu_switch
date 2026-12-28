@@ -57,6 +57,7 @@ function(nfsu_case label code needles banned)
     endif()
     string(REGEX MATCHALL "\nat step " at_lines "\n${stdout_text}")
     list(LENGTH at_lines at_count)
+    set(last_output "${stdout_text}" PARENT_SCOPE)
     set(last_at "${at_count}" PARENT_SCOPE)
     if(text MATCHES "terminate called")
         nfsu_fail("${label}: the run terminated on an exception:\n${text}")
@@ -144,51 +145,58 @@ nfsu_case("missing tables" 3 "error: the track or event table is not valid" "${r
           "${work}/missing_TRACKB1003.lzc" 1 grid)
 
 # ---------------------------------------------------------------------------
-# Every proving-ground scenario, pinned
-# ---------------------------------------------------------------------------
-
-set(pins
-    "rest=D5A9027D7F58D8F6B1CC18A9B7F69DF1F86DE8B1ECAE039822B64953807D9439"
-    "drive=606CF4053F5719957B63F757A8B78A411B36BC594F2EF9D0DDD5A8450B105DFB"
-    "slope=E124F9D34411E5BDED01400D884DFA03378F199CB682A721A0D49559C88E9F28"
-    "wall=3E57CAD1C2962B938602A134394B93EB07C958D20B9827F23C0F52046CDB81AF"
-    "wall-glance=F10C543374EEBA519020F3036BB5CB765887862F40A3884A8033F39CD380256A"
-    "wall-fast=AF1A29DACB2FD3555CA9B0351B8F50BF9BD47AA377D7A1875352C8C5313A9F50"
-    "wall-square=3DFC3A3EC1FD84FB56923C86F6715FEA5CAD50EEC7E3FE39B845DA1A17960815"
-    "wall-oblique=A66A940CF9AB197AEBB0F7A0974170AC7D8850E44AD37B302C0834412C79F90B"
-    "drop=A9CDFEDDB82EE7460377D995A6D161EFD3B775BF073C7C50A4D8CACBFF2C7F73"
-    "leave=D7CD15EF89CA632CB193B2718AB03186D4A4A9CF77A6D75CD2E385274B0AB2B7"
-    "zone=15E1D8ED106515C1DE58A30916C51F8EA49FCE4B6E82CDE94E36D67ED648580E"
-    "zone-point=EAD83E5BD01062267C38681944E294A944D7BEDEA24A717C8CF873679226D16A"
-    "far=C0D148758CA3F340E0CE4FB80418BEF029417622B6E755D1152C8EDBA599606E")
-foreach(pin IN LISTS pins)
-    string(REPLACE "=" ";" parts "${pin}")
-    list(GET parts 0 name)
-    list(GET parts 1 hash)
-    nfsu_case("the ${name} scenario" 0
-              "course: proving ground, built in code, 51 polygons, route of 24 nodes, 2 zones;start: grid slot 0 marker 0 x 32 y 48 z 10 angle 0x00000000 ground 10.0000;sha256 ${hash};pinned: EQUAL to stored scenario ${hash}"
-              "DIFFERENT"
-              --proving-ground ${name} --every 0)
-endforeach()
-
-# What the pinned runs print on the way: a contact streak, the resets and
-# the checks that asked for them.
-nfsu_case("a wall is met" 0
-          "contact step 390 polygon 32 wall depth 0.0682" ""
-          --proving-ground wall --every 0)
-nfsu_case("out of bounds, then reset" 0
-          "reset-requested step 434 out-of-bounds;bounds step 434: no collision under the car nor one unit along +x;reset step 436 out-of-bounds node 10 ground 176.000 40.000 10.0000 heading 0x0000030A speed 0.000"
-          "" --proving-ground leave --every 0)
-nfsu_case("a RESET zone" 0
-          "race step 262 reset-zone index 0;reset step 264 reset-zone node 15 ground 128.000 72.000 10.0000 heading 0x00008000 speed 0.000"
-          "" --proving-ground zone --every 0)
-nfsu_case("a RESET_TO_POINT zone" 0
-          "reset step 262 reset-to-point-zone zone 1 ground 40.000 56.000 10.0000 heading 0x00000000 speed 8.000"
-          "" --proving-ground zone-point --every 0)
-nfsu_case("off the path" 0
-          "reset-requested step 2 off-path;reset step 4 off-path node 0 ground 16.000 40.000 10.0000"
-          "" --proving-ground far --every 0)
-
+# The C++ test verifies all scenario pins. Verify the CLI reports
+# a digest for the full run and compare it with the file input below.
+nfsu_case("proving ground" 0
+          "course: proving ground, built in code, 51 polygons, route of 24 nodes, 2 zones;start: grid slot 0 marker 0 x 32 y 48 z 10 angle 0x00000000 ground 10.0000;pinned:"
+          "" --proving-ground rest --every 0)
+set(rest_hash "${last_hash}")
+string(LENGTH "${rest_hash}" rest_length)
+if(NOT rest_length EQUAL 64)
+    nfsu_fail("rest did not print a full telemetry digest")
+endif()
+# Check the first contact, actual response and end of contact. The
+# high-precision physics digest is checked in vehicle_track_tests.
+nfsu_case("a wall is met" 0
+          "contact step 390 polygon 32 wall depth ;hull 2 impulse -;at step 390 t 3.250;hull 2 contacts 1;contact-end step 474: 22 steps with contact;contact-steps 22 impulses 22"
+          "" --proving-ground wall --every 390)
+if(NOT last_output MATCHES "contact step 390 polygon 32 wall depth ([0-9.]+) hull 2")
+    nfsu_fail("no wall penetration reported")
+else()
+    set(depth "${CMAKE_MATCH_1}")
+    string(FIND "${last_output}" "contact-steps 22 impulses 22 deepest ${depth} resets 0" match)
+    if(match LESS 0 OR NOT depth GREATER 0)
+        nfsu_fail("wall contact depth and final summary disagree")
+    endif()
+endif()
+
+# Nodes and reset zones supply XY only. Their raw origin has no road Z.
+# Check the actual fitted body at the reset step, not that input origin.
+# The flat deck is at 10 m and the stock centre rests 0.50 m above it.
+function(check_placement step xy)
+    if(NOT last_output MATCHES "at step ${step} t [0-9.]+ pos ([^ ]+ [^ ]+) ([0-9]+[.][0-9]+) kmh")
+        nfsu_fail("missing vehicle position on reset step ${step}")
+    elseif(NOT CMAKE_MATCH_1 STREQUAL xy OR CMAKE_MATCH_2 LESS 10.49 OR CMAKE_MATCH_2 GREATER 10.51)
+        nfsu_fail("bad fitted position on reset step ${step}: ${CMAKE_MATCH_1} ${CMAKE_MATCH_2}")
+    endif()
+    set(failures "${failures}" PARENT_SCOPE)
+endfunction()
+nfsu_case("out of bounds, then reset" 0
+          "reset-requested step 434 out-of-bounds;bounds step 434: no collision under the car nor one unit along +x;reset step 436 out-of-bounds node 10 ground 176.000 40.000 ;heading 0x0000030A speed 0.000"
+          "" --proving-ground leave --every 436)
+check_placement(436 "176.000 40.000")
+nfsu_case("a RESET zone" 0
+          "race step 262 reset-zone index 0;reset step 264 reset-zone node 15 ground 128.000 72.000 ;heading 0x00008000 speed 0.000"
+          "" --proving-ground zone --every 264)
+check_placement(264 "128.000 72.000")
+nfsu_case("a RESET_TO_POINT zone" 0
+          "reset step 262 reset-to-point-zone zone 1 ground 40.000 56.000 ;heading 0x00000000 speed 8.000"
+          "" --proving-ground zone-point --every 262)
+check_placement(262 "40.000 56.000")
+nfsu_case("off the path" 0
+          "reset-requested step 2 off-path;reset step 4 off-path node 0 ground 16.000 40.000 "
+          "" --proving-ground far --every 4)
+check_placement(4 "16.000 40.000")
 # --every: a line every N steps and never on the last one; --steps: the
 # first N steps and no pin, since a shortened run is not the pinned one.
 nfsu_case("--every 60 over 240 steps" 0 "final step 240" "" --proving-ground rest --every 60)
@@ -206,7 +214,7 @@ nfsu_case("--steps 10" 0 "telemetry: records 10 bytes 15640 sha256" "pinned:"
 file(WRITE "${work}/rest.txt" "# the rest scenario\n240 0 1 0 0 none\n")
 nfsu_case("the file form of rest" 0 "scenario rest.txt: a script file, from the start" "pinned:"
           --proving-ground --script "${work}/rest.txt" --every 0)
-if(NOT last_hash STREQUAL "D5A9027D7F58D8F6B1CC18A9B7F69DF1F86DE8B1ECAE039822B64953807D9439")
+if(NOT last_hash STREQUAL rest_hash)
     nfsu_fail("the file form of rest hashes ${last_hash}, not the rest scenario's")
 endif()
 file(WRITE "${work}/bad.txt" "240 0 1 0 0 sideways\n")

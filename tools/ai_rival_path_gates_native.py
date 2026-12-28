@@ -521,11 +521,65 @@ def verify_traffic_policy_dispatch(image):
     return count
 
 
+def verify_traffic_placement(image):
+    # Exercise both callers of 583250 and 44AA10. Supply storage and
+    # skip only the unrelated road-policy allocation after the +4D4 store.
+    controller, frame, grid, record, pool, strategy = range(0x1160000, 0x1166000, 0x1000)
+    context, target, ref, state, other, out = range(0x1166000, 0x116C000, 0x1000)
+    count = 0
+    for lane in range(11, 23):
+        m = Machine(image)
+        m.allowed = [(0x59932B, 0x59933E), (0x5994D0, 0x59950E), (0x59A7CB, 0x59A7DE),
+                     (0x59A88A, 0x59A8DC), (0x456FE0, 0x456FF3), (0x583250, 0x583291),
+                     (0x583D70, 0x583D7C), (0x44AA10, 0x44AAE8), (0x44A080, 0x44A0D6),
+                     (0x44A170, 0x44A177), (0x44A200, 0x44A299), (0x674898, 0x67490D),
+                     (0x453920, 0x453A56), (0x647B70, 0x647B81), (0x44D5F0, 0x44D637),
+                     (0x5314D0, 0x5314D3), (0x577FD0, 0x577FD3)]
+        m.put(0x73609C, pool)
+        m.hook(0x457060, "road-policy-storage")
+        m.hook(0x567160, "strategy-storage", value=strategy)
+        m.put(context, ACTOR)
+        m.put(ACTOR + 0x2C, controller)
+        m.put(context + 0x394, 11)
+        m.put(target + 0x1D4, ref)
+        m.put(ref + 0x1C, state)
+        m.put(ref + 0x24, 6)
+        m.put(ref + 0x90, other)
+        m.hook(0x44F470, "supplied-zero-time-obstacle", value=target)
+        m.hook(0x44EFD0, "intersection-admitted", value=1)
+        for startup, placement in ((True, record), (False, 0), (False, record)):
+            if startup:
+                m.put(grid + 0x10, lane)
+                m.put(grid + 0x18, placement)
+                m.put(frame - 0x70, controller)
+                m.run(0x59932B, end=0x59933E, ebx=grid, ebp=frame)
+                m.run(0x5994D0, end=0x59950E, ebx=grid, ebp=frame)
+            else:
+                m.put(frame + 0x14, lane)
+                m.put(frame + 0x20, placement)
+                m.put(frame - 0x20, controller)
+                m.run(0x59A7CB, end=0x59A7DE, ebp=frame)
+                m.run(0x59A88A, end=0x59A8DC, ebp=frame)
+            assert m.get(controller + 0x4D4) == int(lane >= 17)
+            assert m.get(controller + 0x4E0) == placement
+            assert m.get(controller + 0x3FC) == strategy
+            assert m.get(strategy + 0x14) == (5 if placement else 4)
+            for racer, speed in ((True, 20.), (True, 20.01), (False, 21.)):
+                m.put(state + 0x90, speed, "f")
+                m.put(other + 0x1C, STATUS if racer else 0)
+                m.run(0x453920, (out, out + 4, out + 8), esi=context)
+                skipped = placement and racer and speed > 20.
+                assert m.reg("eax") == (0xFFFFFFFF if skipped else 300)
+                assert m.get(out) == (0 if skipped else target)
+            count += 1
+    return count
+
+
 def verify_traffic_authored_exit(image):
     controller, context, road, record = 0x1160000, 0x1161000, 0x1162000, 0x116A000
     count = 0
     for direction in (0, 1):
-        for anchor in (-1, 0, 1, 16):
+        for low, high in ((-1, -1), (0, 0), (1, 1), (16, 16), (1, 16), (16, -1), (16, -2)):
             for point in (0, 1, 14, 15, 16, 17, 18, 19):
                 machine = Machine(image)
                 machine.allowed = [(0x5835F0, 0x58368D), (0x582F50, 0x582F57)]
@@ -538,11 +592,11 @@ def verify_traffic_authored_exit(image):
                 machine.put(road + 0x10, 20, "h")
                 machine.put(0x77AF30 + 13 * 4, road)
                 machine.put(record, 13)
-                machine.put(record + 4, anchor, "h")
-                machine.put(record + 6, anchor, "h")
+                machine.put(record + 4, low, "h")
+                machine.put(record + 6, high, "h")
                 machine.run(0x5835F0, ecx=controller, edi=record, budget=150)
-                expected = point < max(1, anchor) if direction else point > (18 if anchor < 0 else anchor)
-                assert bool(machine.reg("eax") & 255) == expected, (direction, anchor, point, expected)
+                expected = point < max(1, low) if direction else point > (18 if high == -1 else high)
+                assert bool(machine.reg("eax") & 255) == expected, (direction, low, high, point, expected)
                 assert not machine.events
                 count += 1
     return count
@@ -692,6 +746,7 @@ def main():
     traffic = verify_traffic_admission(image)
     manager = verify_traffic_manager(image)
     lanes = verify_traffic_lane_direction(image)
+    placements = verify_traffic_placement(image)
     exits = verify_traffic_authored_exit(image)
     policies = verify_traffic_policy_dispatch(image)
     pace = verify_traffic_pace_gate(image)
@@ -707,6 +762,7 @@ def main():
     print(f"PASS {near} original 59AD90/421550 participant-distance veto cases")
     print(f"PASS {traffic} original 5988C0 traffic eligibility decisions with supplied child results")
     print(f"PASS {policies} original 5988C0 policy dispatch and distance cases")
+    print(f"PASS {placements} original grid/reuse direction, strategy and 453920 offer cases")
     print(f"PASS {exits} original 5835F0 authored road exit cases")
     print(f"PASS {lanes} original 59AEA0 lane direction and 4216F0 RNG cases")
     print(f"PASS {manager} original 598600 traffic manager cases with supplied eligibility and placements")

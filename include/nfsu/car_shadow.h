@@ -57,6 +57,7 @@ unsigned char car_shadow_silhouette_alpha(int pixel_size, double height_fraction
 // stable; only the road-projected vertices change between frames.
 class CarShadowSilhouette {
 public:
+    void invalidate_ground() noexcept { ground_cache_.world=nullptr; }
     bool initialize(const VehicleHull&, std::string&);
     bool append(UploadTable&, const RenderTexture&, std::size_t ramp_resource,
                 RecordedDraw&, std::string&) const;
@@ -69,6 +70,18 @@ private:
     std::vector<MeshVertex> vertices_;
     std::vector<MeshTriangle> triangles_;
     CarShadowGroundCache ground_cache_;
+};
+
+// A recycled traffic slot can be active on both sides of a relocation.
+// Discard only the old body's ground history, before the first pose query.
+struct TrafficShadowHistory {
+    std::uint64_t activation=0;
+    void observe(std::uint64_t next,CarShadowAsset& asset,CarShadowSilhouette* silhouette) {
+        if(next==activation)return;
+        activation=next;
+        asset.ground_cache.world=nullptr;
+        if(silhouette)silhouette->invalidate_ground();
+    }
 };
 
 bool prepare_car_shadow_ramp(const StockFrameInputs&, const StockFrame&,

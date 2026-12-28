@@ -218,9 +218,10 @@ void main()
     }
 
     // Original world.efx light sprite: authored RGB * vertex color * two.
+    // world.efx doubles RGBA for light sprites. Purge keeps its own alpha.
     if (material.alpha.w == 5.0 || material.alpha.w == 6.0) {
         outColor = vec4(sampled.rgb * (material.environment_color.rgb / 255.0) * 2.0,
-                        sampled.a * material.alpha.x);
+                        sampled.a * material.alpha.x * (material.alpha.w == 5.0 ? 2.0 : 1.0));
         return;
     }
 

@@ -34,6 +34,8 @@ public:
     const CarPartDatabase& parts()const{return parts_;}
     const std::vector<CareerStyleUnlock>& style_rewards()const{return style_;}
     static int slot_category(int slot)noexcept;
+    static unsigned source_slot_for(unsigned target)noexcept;
+    bool known_visual_key(unsigned category,std::uint32_t key)const noexcept;
     static int performance_category(unsigned field)noexcept;
     static int sponsor_index(std::uint32_t brand)noexcept;
     static std::uint32_t sponsor_icon(std::uint32_t brand)noexcept;
@@ -63,6 +65,9 @@ public:
 private:
     bool ready_=false;
     CarPartDatabase parts_;
+    // Use offsets, not pointers. Catalogs are copied into preview jobs.
+    std::vector<std::uint32_t> by_name_;
+    std::array<std::vector<std::uint32_t>,16> visual_keys_;
     std::vector<std::pair<std::uint32_t,int>> wheel_sizes_;
     std::vector<std::pair<std::uint32_t,std::array<unsigned char,16>>> decal_fitment_;
     std::array<CareerTuningPrice,32> prices_{};

@@ -1,5 +1,7 @@
 #include "nfsu/custom_vinyl.h"
 #include "nfsu/career.h"
+#include "nfsu/career_race_flow.h"
+#include "nfsu/race_finish_flow.h"
 #include "nfsu/arg_path.h"
 #include "nfsu/career_ride.h"
 #include "nfsu/car_neon.h"
@@ -43,12 +45,16 @@ using namespace nfsu;
 #include "career_trade_live.inc"
 #include "car_shadow_roster_retail.inc"
 #include "career_garage_original_tests.inc"
+#include "career_garage46.inc"
+#include "career_garage48.inc"
+#include "golf_spoilers_retail.inc"
 #include "performance_packages_retail.inc"
 #include "reward_rims_motion.inc"
 #include "career_info_tests.inc"
 #include "free_drive_retail.inc"
 #include "custom_vinyl_retail.inc"
 #include "bonus_cars_retail.inc"
+#include "career_race_flow.inc"
 int main(int argc,char** argv) {
     if(argc<2||argc>4){std::cerr<<"retail root required\n";return 2;}
     const auto base=std::filesystem::temp_directory_path()/("nfsu-career-"+
@@ -60,6 +66,14 @@ int main(int argc,char** argv) {
         if(argc==3&&std::string(argv[2])=="--quick-race"){verify_quick_race(argv[1]);return 0;}
         if(argc>=3&&std::string(argv[2])=="--free-drive"){verify_free_drive(argv[1],argc==4?argv[3]:"");return 0;}
         CareerCatalog catalog;std::string error;if(!catalog.load(argv[1],error))throw std::runtime_error(error);
+        if(argc==2||(argc==3&&std::string(argv[2])=="--golf-spoilers")) {
+            verify_golf_spoilers(argv[1],catalog,base);
+            if(argc==3)return 0;
+        }
+        if(argc==2||(argc==3&&std::string(argv[2])=="--race-flow")) {
+            verify_career_race_flow(argv[1],catalog,base);
+            if(argc==3)return 0;
+        }
         if(argc>=3&&std::string(argv[2])=="--reward-rims-motion") {
             verify_reward_rims_motion(argv[1],catalog,argc==4?argument_path(argv[3]):std::filesystem::path{});return 0;
         }
@@ -99,6 +113,20 @@ int main(int argc,char** argv) {
         }
         {
             const auto& tuning=catalog.tuning();check(tuning.ready()&&tuning.parts().ok(),"original tuning catalog resident");
+            {
+                const auto copy=tuning;
+                for(const auto& part:copy.parts().records) {
+                    const int category=copy.slot_category(part.slot);
+                    const auto key=copy.ownership_key(part);
+                    if(category>=0&&key)check(copy.known_visual_key(unsigned(category),key),"owned key survives catalog copy");
+                    if(part.slot==17&&part.upgrade_level&&tuning.find_part("CIVIC",17,part.part_name_hash)==
+                       &tuning.parts().records[std::size_t(&part-copy.parts().records.data())])
+                        check(copy.find_part("CIVIC",17,part.part_name_hash)==&part,
+                              "wheel lookup refers to copied records");
+                }
+                check(!copy.known_visual_key(16,1)&&!copy.known_visual_key(0,0)&&
+                      !copy.known_visual_key(3,0xffffffffU),"invalid visual ownership rejected");
+            }
             for(const auto& row:kNativeWheelFits)for(unsigned i=0;i<std::size(kNativeWheelIndices);++i) {
                 const auto& part=tuning.parts().records.at(kNativeWheelIndices[i]);
                 check(tuning.wheel_fits(row.car,part)==(row.matches[i]=='1'),"original50D779 wheel dimensions on all real racer/part pairs");
@@ -270,6 +298,23 @@ int main(int argc,char** argv) {
             const auto capture=[&](const CareerGarage& chooser,const std::string& name) {
                 FrontendUiFrame ui;art.record_career(1280,720,catalog,p,0,"",ui,&chooser);
                 check(!ui.vertices.empty()&&ui.vertices.size()<=6*kFrontendUiMaxQuads,"unique UI bounded GPU recording");
+                if(chooser.unique_intro()) {
+                    // The four frame pieces share their UV origin. The two
+                    // mirrored pieces must point out of the panel as well.
+                    unsigned orientations=0,parts=0;
+                    for(std::size_t i=0;i+3<ui.vertices.size();i+=4) {
+                        const auto* q=ui.vertices.data()+i;
+                        const auto dx=q[2].px-q[0].px,dy=q[2].py-q[0].py;
+                        if(q[0].pz!=-1.F||std::abs(dx)<390||std::abs(dx)>520||
+                           std::abs(dy)<145||std::abs(dy)>200)continue;
+                        check((dx>0?q[0].px<20:q[0].px>1260)&&
+                              (dy>0?q[0].py<230:q[0].py>480),
+                              name+" frame corner overlaps the reward panel");
+                        orientations|=1U<<((dx<0?1:0)+(dy<0?2:0));
+                        ++parts;
+                    }
+                    check(parts==4&&orientations==15,name+" needs four distinct frame corners");
+                }
                 std::vector<unsigned char> pixels(1280*720*4,0);
                 art.draw_career({pixels.data(),1280,720,1280*4},catalog,p,0,"",&chooser);
                 std::ofstream image(out/(name+".ppm"),std::ios::binary);image<<"P6\n1280 720\n255\n";
@@ -332,6 +377,21 @@ int main(int argc,char** argv) {
                 check(!menu.entries().empty(),("nonempty garage leaf "+name).c_str());
                 FrontendUiFrame ui;art.record_career(1280,720,catalog,p,0,"",ui,&menu);
                 check(!ui.vertices.empty()&&ui.additive.size()<=kFrontendUiMaxQuads,"garage leaf GPU bounds");
+                if(name=="decal-white"||name=="decal-black") {
+                    FrontendUiFrame single;
+                    art.record_career(1280,720,catalog,p,0,"",single,&menu,true);
+                    // A notice appends glyphs in the same font as the help line.
+                    // Compare atlas UVs so the assertion reads the actual label.
+                    const auto contains=[&](const FrontendUiFrame& actual,const std::string& button) {
+                        FrontendUiFrame reference;
+                        art.record_career(1280,720,catalog,p,0,button+(menu.white_decal()?"Black Decal":"White Decal"),reference,&menu);
+                        check(reference.vertices.size()>ui.vertices.size(),"decal help reference glyphs");
+                        return std::search(actual.vertices.begin(),actual.vertices.end(),
+                            reference.vertices.begin()+ui.vertices.size(),reference.vertices.end(),
+                            [](const auto& a,const auto& b){return a.u==b.u&&a.v==b.v;})!=actual.vertices.end();
+                    };
+                    check(contains(single,"Top: ")&&contains(ui,"X: "),"decal color help needs the active button");
+                }
                 std::vector<unsigned char> pixels(1280*720*4,0);art.draw_career({pixels.data(),1280,720,1280*4},catalog,p,0,"",&menu);
                 std::ofstream image(out/(name+".ppm"),std::ios::binary);image<<"P6\n1280 720\n255\n";
                 for(std::size_t i=0;i<pixels.size();i+=4)image.write(reinterpret_cast<const char*>(pixels.data()+i),3);
@@ -638,6 +698,8 @@ int main(int argc,char** argv) {
                 for(unsigned i=0;i<250;++i) {
                     check(scene.frame(1.F/60,ticks+=67,error),error.c_str());
                     check(validate_draw_update(uploaded,scene.commands(),scene.draw_capacity(),error),error.c_str());
+                    if(i==29)check(scene.selected_car_type()==names[selected],"starter model visible within half a second");
+                    if(i==47)check(!scene.car_transitioning(),"starter animation settles within 0.8 seconds");
                     if(selected==1 && (i==0||i==45||i==91||i==135||i==249)) {
                         std::vector<unsigned char> pixels;check(scene.render_reference(pixels,error),error.c_str());
                         std::ofstream image(out/("switch-"+std::to_string(i)+".ppm"),std::ios::binary);
@@ -656,7 +718,7 @@ int main(int argc,char** argv) {
                 check(scene.frame(1.F/60,ticks+=67,error),error.c_str());
                 check(validate_draw_update(uploaded,scene.commands(),scene.draw_capacity(),error),error.c_str());
             }
-            check(!scene.car_transitioning(),"rapid selection coalesces and settles");
+            check(!scene.car_transitioning()&&scene.selected_car_type()==names[29%names.size()],"rapid selection coalesces and settles on last input");
             std::cout<<"PASS resident browser switching, rapid input, unchanged uploads and draw bounds\n";
             return 0;
         }
@@ -913,9 +975,25 @@ int main(int argc,char** argv) {
             check(chooser.entries().size()==3,"TJ offers original three category choices");
             bool purchased=false;
             check(chooser.accept(catalog,reward,purchased,error)&&!purchased&&!chooser.unique_intro(),"native reward explanation dismissed first");
+            std::array<float,3> base_stats{},projected{},installed_stats{};
+            check(catalog.performance_ratings(reward,base_stats),"TJ installed stats");
+            for(unsigned index=0;index<3;++index) {
+                const auto next=chooser.preview(reward,index);
+                auto accepted=reward;
+                check(catalog.award_unique(accepted,chooser.entries()[index].value,0,error),"TJ comparison award");
+                check(next.ride.unique==accepted.ride.unique&&next.pending_unique==7&&next.bank==award_bank&&
+                      next.ride.performance==reward.ride.performance,"TJ preview changes just the selected unique flag");
+            }
+            // Stock Golf acceleration can stay at the minimum bar width.
+            // The drivetrain offer changes the handling bar even at stock.
+            check(catalog.performance_ratings(chooser.preview(reward,1),projected)&&projected[2]!=base_stats[2],
+                  "TJ drivetrain hover changes handling");
+            check(catalog.performance_ratings(chooser.preview(reward),projected)&&
+                  !reward.ride.unique[2],"TJ engine preview leaves installed ride alone");
             check(chooser.accept(catalog,reward,purchased,error)&&!purchased,"first award confirmation only");
             check(chooser.accept(catalog,reward,purchased,error)&&purchased,"single confirmed unique applies");
             check(reward.ride.unique[2]&&!reward.ride.unique[6]&&!reward.ride.unique[7]&&reward.bank==award_bank&&!reward.pending_unique,"one unique engine flag without package/cash mutation");
+            check(catalog.performance_ratings(reward,installed_stats)&&projected==installed_stats,"TJ preview matches installed engine");
             check(!catalog.award_unique(reward,19,0,error),"no second unique from same challenge");
             for(unsigned event:{8U,9U,10U,11U,12U,13U,14U,15U}) {
                 reward.selected_event=event;check(catalog.begin_event(reward,error),"next authored campaign event opens");
@@ -1187,7 +1265,10 @@ int main(int argc,char** argv) {
         check(!load_career(base,catalog,resumed,error),"damaged saves not replaced by new career");
         check(!save_career(base,catalog,p,error),"damaged saves not overwritten");
         for(unsigned i=0;i<2;++i){auto path=base;path+=i?".1":".0";std::filesystem::remove(path);}
+        verify_unique_vinyl(catalog,base);
         verify_original_garage(argv[1],catalog);
+        verify_garage46(catalog,base);
+        verify_garage48(argv[1],catalog,base);
         std::cout<<"PASS career retail transitions, original rewards/starters/movies, save resume and interrupted-write recovery\n";
         return 0;
     }catch(const std::exception& e){std::cerr<<"FAIL career: "<<e.what()<<'\n';return 1;}

@@ -104,14 +104,14 @@ void check_quarter_span_boundary() {
 }
 
 
-void check_span_retry() {
+void check_span_retry(unsigned w,unsigned h,unsigned rows=512) {
     constexpr unsigned capacity=900;
     Fixture f;
-    std::vector<unsigned char> atlas(512*512*4);
+    std::vector<unsigned char> atlas(512*rows*4);
     for (int y=8;y<=48;y+=4) for (int x=8;x<=48;x+=4)
         atlas[4*(512*y+x)+3]=255;
     f.atlas.data=atlas.data();f.atlas.bytes=atlas.size();
-    f.atlas.texture.width=f.atlas.texture.height=512;
+    f.atlas.texture.width=512;f.atlas.texture.height=rows;
     std::vector<MeshVertex> vertices(4*capacity);
     std::vector<std::uint16_t> indices(6*capacity);
     for (unsigned q=0;q<capacity;++q) {
@@ -119,7 +119,7 @@ void check_span_retry() {
             auto& v=vertices[4*q+k];
             v=f.vertices[k];
             v.u=(k==1||k==2?63.5F:.5F)/512;
-            v.v=(k>=2?63.5F:.5F)/512;
+            v.v=(k>=2?63.5F:.5F)/rows;
         }
         for(unsigned k=0;k<6;++k) indices[6*q+k]=std::uint16_t(q*4+f.index[k]);
     }
@@ -131,7 +131,7 @@ void check_span_retry() {
     for(unsigned k=1;k<=16;++k)group_bytes[k]=28+12*k;
     RaceParticleSpans::CommandBudget budget{1024*1024,1216,group_bytes};
     const auto prepare=[&](unsigned quads) {
-        return tiles.prepare_spans(f.frame,vertices.data(),quads,1920,1080,&budget);
+        return tiles.prepare_spans(f.frame,vertices.data(),quads,w,h,&budget);
     };
     check(prepare(8) && tiles.spans().used_quarter(),"quarter control did not fit");
     const auto fine_bytes=tiles.spans().command_bytes(budget.fixed,group_bytes);
@@ -153,30 +153,30 @@ void check_span_retry() {
     // geometry cannot contribute coverage inherited from a preceding call.
     budget.available=0;
     bool dense=false;
-    check(!tiles.prepare_spans(f.frame,vertices.data(),13,1920,1080,&budget,&dense) && !dense,
+    check(!tiles.prepare_spans(f.frame,vertices.data(),13,w,h,&budget,&dense) && !dense,
           "light refused batch selected compact water");
-    check(!tiles.prepare_spans(f.frame,vertices.data(),14,1920,1080,&budget,&dense) && dense,
+    check(!tiles.prepare_spans(f.frame,vertices.data(),14,w,h,&budget,&dense) && dense,
           "fourteen-screen refused batch missed compact water");
     vertices[4].pz=0;
-    check(!tiles.prepare_spans(f.frame,vertices.data(),14,1920,1080,&budget,&dense) && !dense,
+    check(!tiles.prepare_spans(f.frame,vertices.data(),14,w,h,&budget,&dense) && !dense,
           "invalid projection leaked a preceding heavy decision");
-    check(!tiles.prepare_spans(f.frame,vertices.data(),15,1920,1080,&budget,&dense) && dense,
+    check(!tiles.prepare_spans(f.frame,vertices.data(),15,w,h,&budget,&dense) && dense,
           "invalid projection discarded later valid footprints");
-    check(!tiles.prepare_spans(f.frame,nullptr,15,1920,1080,&budget,&dense) && !dense,
+    check(!tiles.prepare_spans(f.frame,nullptr,15,w,h,&budget,&dense) && !dense,
           "empty input inherited a previous footprint");
     budget.available=1024*1024;
-    check(!tiles.prepare_spans(f.frame,vertices.data(),15,1920,1080,&budget,&dense) && dense,
+    check(!tiles.prepare_spans(f.frame,vertices.data(),15,w,h,&budget,&dense) && dense,
           "partial span prefix lost the dense suffix");
     vertices[4].pz=2;
-    check(tiles.prepare_spans(f.frame,vertices.data(),8,1920,1080,&budget,&dense) && !dense,
+    check(tiles.prepare_spans(f.frame,vertices.data(),8,w,h,&budget,&dense) && !dense,
           "ready span plan inherited a dense refusal");
 }
 
 
 
 
-void check_spans() {
-    constexpr unsigned size=512,w=1920,h=1080,n=8;
+void check_spans(unsigned w,unsigned h) {
+    constexpr unsigned size=512,n=8;
     Fixture f;
     std::vector<unsigned char> atlas(size*size*4);
     // Include disconnected islands inside the stamp and a texel on the
@@ -232,8 +232,40 @@ void check_spans() {
         }
     }
     check(contributions>1000,"empty span reference");
-    check(!plan.prepare_spans(f.frame,f.vertices.data(),n,1280,720),"untested resolution used spans");
+    check(!plan.prepare_spans(f.frame,f.vertices.data(),n,960,540),"540p used spans");
+    check(!plan.prepare_spans(f.frame,f.vertices.data(),n,1920,720),"mismatched resolution used spans");
     check(!plan.prepare_spans(f.frame,f.vertices.data(),1,w,h),"small stream used spans");
+    // An invisible quad may precede or follow the visible spray in the one draw.
+    // Compare all retained rectangles and source quad IDs against the visible batch.
+    for (unsigned hidden : {0U, n-1}) {
+        const auto saved=f.vertices;
+        for (unsigned k=0;k<4;++k) f.vertices[4*hidden+k].px+=8.F;
+        check(plan.prepare_spans(f.frame,f.vertices.data(),n,w,h),"outside-screen control refused");
+        const auto expected_boxes=plan.spans().boxes();
+        const auto expected_groups=plan.spans().groups();
+        for (unsigned k=0;k<4;++k) {
+            f.vertices[4*hidden+k]=saved[4*hidden+k];
+            f.vertices[4*hidden+k].pz=-2.F;
+        }
+        const bool ready=plan.prepare_spans(f.frame,f.vertices.data(),n,w,h);
+        check(ready,"one quad behind the camera disabled the visible spray plan");
+        if (ready) {
+            const auto& actual=plan.spans();
+            check(actual.boxes().size()==expected_boxes.size() && actual.groups().size()==expected_groups.size(),
+                  "hidden spray changed coverage or draw count");
+            for (std::size_t i=0;i<std::min(actual.boxes().size(),expected_boxes.size());++i) {
+                const auto& a=actual.boxes()[i];const auto& b=expected_boxes[i];
+                check(a.x==b.x && a.y==b.y && a.right==b.right && a.bottom==b.bottom,"visible spray bounds changed");
+            }
+            for (std::size_t i=0;i<std::min(actual.groups().size(),expected_groups.size());++i) {
+                const auto& a=actual.groups()[i];const auto& b=expected_groups[i];
+                check(a.first==b.first && a.count==b.count && a.quad==b.quad,"visible spray order changed");
+            }
+        }
+        f.vertices=saved;
+    }
+    f.vertices[0].pz=-2.F;
+    check(!plan.prepare_spans(f.frame,f.vertices.data(),n,w,h),"quad straddling the eye plane was culled");
     f.vertices[0].pz=.05F;
     check(!plan.prepare_spans(f.frame,f.vertices.data(),n,w,h),"near-plane clipping accepted");
     f.vertices[0].pz=2;
@@ -246,9 +278,15 @@ void check_spans() {
 int main()try {
     check_optional_shader_load();
     check_water_list_failure();
-    check_span_retry();
+    static_assert(RaceParticleTiles::dense_threshold(1920,1080)==14000000);
+    static_assert(RaceParticleTiles::dense_threshold(1280,720)==6222222);
+    check_span_retry(1920,1080);
+    check_span_retry(1280,720);
+    check_span_retry(1280,720,576);
+    check_span_retry(1920,1080,576);
     check_quarter_span_boundary();
-    check_spans();
+    check_spans(1920,1080);
+    check_spans(1280,720);
     Fixture f;
     RaceParticleTiles plan;
     check(plan.initialize(f.atlas,f.indices,f.vertices.size()),"valid atlas refused");

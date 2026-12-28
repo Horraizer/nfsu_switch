@@ -4,7 +4,7 @@
 #include <stdexcept>
 namespace nfsu::audio {
 bool FrontendSfx::load(const std::filesystem::path& root,std::string& error) {
-    std::lock_guard<std::mutex> lock(mutex_); ready_=false;mixer_=Mixer{};
+    std::lock_guard<std::mutex> lock(mutex_); ready_=false;mixer_=Mixer{};last_output_frame_=0;
     try {
         std::ifstream input(root/"Sound/GLOBAL/FE_COMMON_MB.abk",std::ios::binary|std::ios::ate);
         if(!input || input.tellg()!=115832) throw std::runtime_error("original frontend common bank size mismatch");
@@ -45,13 +45,25 @@ void FrontendSfx::play(FrontendSound cue) {
     if(ready_) {mixer_.play(voice_,&clips_[index],false,kFrontendCueGainQ15,65536);voice_=(voice_+1)%kMixVoices;}
 }
 bool FrontendSfx::active() {
+    std::lock_guard<std::mutex> lock(mutex_);return active_locked();
+}
+bool FrontendSfx::pending(std::uint64_t played_frames){
     std::lock_guard<std::mutex> lock(mutex_);
+    return active_locked()||last_output_frame_>played_frames;
+}
+bool FrontendSfx::active_locked() const {
     for(std::size_t i=0;i<kMixVoices;++i)if(mixer_.active(i))return true;
     return false;
 }
-void FrontendSfx::reset(){std::lock_guard<std::mutex> lock(mutex_);mixer_=Mixer{};voice_=0;}
-void FrontendSfx::mix(std::int16_t* stereo,std::size_t frames) {
-    std::lock_guard<std::mutex> lock(mutex_);mixer_.render(stereo,frames,stereo,32768);
+void FrontendSfx::reset(){
+    std::lock_guard<std::mutex> lock(mutex_);
+    mixer_=Mixer{};voice_=0;last_output_frame_=0;
+}
+void FrontendSfx::mix(std::int16_t* stereo,std::size_t frames,std::uint64_t output_end_frame) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if(!active_locked())return;
+    last_output_frame_=output_end_frame;
+    mixer_.render(stereo,frames,stereo,32768);
 }
 bool FrontendSpeech::play(const std::filesystem::path& root,int entry,std::string& error,unsigned variant) {
     if(entry<0){stop();error.clear();return true;}
@@ -96,7 +108,8 @@ bool FrontendSpeech::drained(std::uint64_t played_frames) {
 }
 void FrontendSpeech::mix(std::int16_t* pcm,std::size_t frames,std::uint64_t output_end_frame) {
     std::lock_guard<std::mutex> lock(mutex_);
-    if(mixer_.active(0))last_output_frame_=output_end_frame;
+    if(!mixer_.active(0))return;
+    last_output_frame_=output_end_frame;
     mixer_.render(pcm,frames,pcm,32768);
 }
 

@@ -1,10 +1,13 @@
 #include "nfsu/race_run.h"
+#include "nfsu/m3_handling.h"
 #include "nfsu/start_crowd.h"
 #include "nfsu/car_assets.h"
 #include "nfsu/car_collision_hull.h"
-#include "nfsu/race_events.h"
+#include "race_selection.h"
 #include "nfsu/platform.h"
+#include "nfsu/posix_file_system.h"
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <limits>
 #include <fstream>
@@ -23,11 +26,10 @@ std::filesystem::path asset(const std::filesystem::path& root, const TrackSlice&
 //47B890 binds34035 directly.47F0AC derives the countdown from authored
 // frames; DDay2338 has no cinematic camera (47C020:+60 and+6C both zero).
 // Header-only traversal avoids another resident copy of STREAML1RA.
-bool load_race_start_timing(const std::filesystem::path& root,unsigned event,float& value,float& cinematic,std::string& error,unsigned race_index) {
-    SupportedRaceSelection selection;
-    if(!supported_race_selection(event,race_index,selection)){error="start timing selection unavailable";return false;}
-    const bool drift=selection.type==RaceType::drift;
-    std::ifstream file(root/(std::string("Tracks/STREAM")+(drift?selection.region:"L1RA")+".BUN"),std::ios::binary|std::ios::ate);
+static bool read_start_timing(const std::filesystem::path& root,const char* region,unsigned id,
+                              float& value,float& cinematic,unsigned& tail,std::string& error) {
+    const auto path=root/(std::string("Tracks/STREAM")+region+".BUN");
+    std::ifstream file(path,std::ios::binary|std::ios::ate);
     if(!file){error="intro scene stream unavailable";return false;}
     const auto length=file.tellg();if(length<8){error="intro scene stream empty";return false;}
     auto word=[](const unsigned char* p){return std::uint32_t(p[0])|std::uint32_t(p[1])<<8|std::uint32_t(p[2])<<16|std::uint32_t(p[3])<<24;};
@@ -42,10 +44,13 @@ bool load_race_start_timing(const std::filesystem::path& root,unsigned event,flo
             if(size>end-first)return false;
             if(kind==0x34035 && size>=0x70) {
                 unsigned char scene[0x70];if(!file.read(reinterpret_cast<char*>(scene),sizeof scene))return false;
-                if(word(scene+4)==(drift?kFirstDriftStartScene:2338U)) {
+                if(word(scene+4)==id) {
                     if(found)return false;
                     const auto stop=word(scene+0x64),go=word(scene+0x68),release=word(scene+0x6c);
-                    if(stop<go || go<=release || word(scene+0x60)!=0 || (!drift && release!=0))return false;
+                    // Bound the frame count before it drives held-brake preparation.
+                    if(stop>10000 || stop<go || go<=release || word(scene+0x60)!=0 ||
+                       (id==2338 && release!=0))return false;
+                    tail=stop-go;
                     // Native x87 keeps the intermediate before one final float store.
                     value=float((double(go)*(1.0/double(30.0F))-double(release)*(1.0/double(30.0F)))*double(1.0F/3.0F));
                     cinematic=float(double(release)/30);found=true;
@@ -57,6 +62,20 @@ bool load_race_start_timing(const std::filesystem::path& root,unsigned event,flo
     };
     if(!walk(0,std::uint64_t(length),0) || !found){error="intro scene timing or camera domain unsupported";return false;}
     return true;
+}
+
+static bool event_start_timing(const std::filesystem::path& root,unsigned event,float& value,float& cinematic,
+                               std::string& error,unsigned race_index,unsigned& tail) {
+    SupportedRaceSelection selection;
+    if(!supported_race_selection(event,race_index,selection)){error="start timing selection unavailable";return false;}
+    const bool drift=selection.type==RaceType::drift;
+    return read_start_timing(root,drift?selection.region:"L1RA",drift?kFirstDriftStartScene:2338U,
+                             value,cinematic,tail,error);
+}
+
+bool load_race_start_timing(const std::filesystem::path& root,unsigned event,float& value,float& cinematic,std::string& error,unsigned race_index) {
+    unsigned tail=0;
+    return event_start_timing(root,event,value,cinematic,error,race_index,tail);
 }
 
 bool RaceRun::set_event(std::uint32_t event,std::string& error,unsigned race_index) {
@@ -102,9 +121,9 @@ bool RaceRun::set_initial_camera_pov(int pov,std::string& error) {
     }
     initial_camera_pov_=pov;error.clear();return true;
 }
-bool RaceRun::set_difficulty(unsigned difficulty,std::string& error) {
+bool RaceRun::set_difficulty(unsigned difficulty,std::string& error,bool new_game_plus) {
     if(metadata_ready_||session_||quick_race_||difficulty>2){error="difficulty must be 0..2 before metadata/start";return false;}
-    difficulty_=difficulty;return true;
+    difficulty_=difficulty;new_game_plus_=new_game_plus;return true;
 }
 bool RaceRun::set_performance_levels(const VehicleUpgradeLevels& levels, std::string& error) {
     if (metadata_ready_ || session_) { error = "performance setup must precede metadata/start"; return false; }
@@ -139,10 +158,10 @@ bool RaceRun::set_steering(RaceSteering mode, std::string& error) {
         mode != RaceSteering::recovered_predicate1) { error="invalid steering mode"; return false; }
     steering_=mode; return true;
 }
-bool RaceRun::set_car(const std::string& car_type_name, std::string& error) {
+bool RaceRun::set_car(const std::string& car_type_name, std::string& error,bool m3_gtr) {
     if (metadata_ready_ || session_) { error="car selection must precede metadata/start"; return false; }
     if (car_type_name.empty()) { error="car selection needs a car type name"; return false; }
-    car_=car_type_name; return true;
+    car_=car_type_name;m3_gtr_=m3_gtr;return true;
 }
 bool RaceRun::set_intro_grid(const VehiclePose& pose,const VehicleHull& hull,
                             const std::vector<RaceRivalSetup>& rivals,const std::array<int,3>& contexts,std::string& error,
@@ -157,11 +176,20 @@ bool RaceRun::read_metadata(const std::filesystem::path& front, const std::files
                             std::string& error, TrackSliceLoadObserver* observer) {
     {
         SupportedRace race;
-        if (!load_supported_race(front, global, event_number_, race, error,race_index_)) return false;
+        // Read FrontB last so AI settings come from the validated event
+        // image, without reopening and decompressing it a second time.
+        TrackInfoTable tracks;
+        {
+            std::vector<unsigned char> globals;
+            tracks=load_track_info_table(global,globals);
+        }
         if (observer) observer->checkpoint("race track info");
         std::vector<unsigned char> event_image;
-        const auto events=load_race_event_table(front,event_image);const auto* descriptor=find_race_event(events,event_number_);
-        if(!events.ok()||!descriptor||descriptor->offset+0x14c>event_image.size()){error="event AI settings unavailable";return false;}
+        const auto events=load_race_event_table(front,event_image);
+        const auto* descriptor=find_race_event(events,event_number_);
+        if(!resolve_supported_race(event_number_,race_index_,descriptor,
+                                   find_track_info(tracks,track_number_),race,error))return false;
+        if(!descriptor||descriptor->offset+0x14c>event_image.size()){error="event AI settings unavailable";return false;}
         std::memcpy(&catchup_weight_,event_image.data()+descriptor->offset+0x12c,4);
         std::memcpy(&catchup_traffic_selector_,event_image.data()+descriptor->offset+0x134,4);
         if(catchup_traffic_selector_>3){error="catch-up traffic selector invalid";return false;}
@@ -177,6 +205,10 @@ bool RaceRun::read_metadata(const std::filesystem::path& front, const std::files
             throttle_selector=quick_race_->mode==QuickRaceMode::drag?difficulty_:2;
         }
         if(!race_rival_throttle_cap(throttle_selector,rival_throttle_cap_)){error="rival throttle selector invalid";return false;}
+        // Hard NG+ Drag permits full throttle on early grids too. Leave
+        // actual pedal decisions, gear changes and opponent packages alone.
+        if(new_game_plus_&&!quick_race_&&!free_drive_&&difficulty_==2&&race_type_==RaceType::drag)
+            rival_throttle_cap_=1.F;
         if(!free_drive_&&race_type_==RaceType::time_trial) {
             float seconds=0;std::memcpy(&seconds,event_image.data()+descriptor->offset+0x1c+4*difficulty_,4);
             if(!std::isfinite(seconds)||seconds<=0||double(seconds)*4000+.5>kRaceTicksLimit) {
@@ -243,20 +275,30 @@ bool RaceRun::start(const std::filesystem::path& root, const TrackSlice& track, 
     }
     if(track.backing_set!=TrackStreamSet::permanent&&
        !select_track_stream_sections(table_,zones_,track_number_,track.backing_set,selected,error))return false;
-    prepared_.insert(selected.records.begin(),selected.records.end());
-    std::uint64_t prepared_bytes=0;for(auto index:selected.records)prepared_bytes+=table_.records[index].size;
-    if (prepared_.size() != track.sections) { error = "prepared track and race residency differ"; return false; }
+    // A rejected upload must not leave stale records for a corrected start.
+    std::set<std::size_t> prepared(selected.records.begin(),selected.records.end());
+    for (const auto i : track.route_records) {
+        if (track.backing_set != TrackStreamSet::permanent || i >= table_.records.size() ||
+            !prepared.insert(i).second) {
+            error = "invalid route backing record"; return false;
+        }
+    }
+    std::uint64_t prepared_bytes=0;for(auto index:prepared)prepared_bytes+=table_.records[index].size;
+    if (prepared.size() != track.sections) { error = "prepared track and race residency differ"; return false; }
     if(prepared_bytes!=track.input_bytes){error="prepared track byte coverage differs";return false;}
+    prepared_=std::move(prepared);
     TrackResidencyOptions options; options.budget_bytes = track_stream_pool_bytes(table_);
     std::vector<TrackResidencyStep> startup;
     if (!residency_.start(table_, zones_, track_number_, track_residency_table_costs(table_), options, startup, error)) return false;
     if (observer) observer->checkpoint("race residency prepared");
-    const std::string version = "NFSU_RACE_STATE 1\n";
-    sequence_.update(version.data(), version.size());
+    constexpr char version[] = "NFSU_RACE_STATE 1\n";
+    if(replay_hashes_)sequence_.update(version, sizeof(version)-1);
     for (const auto& step : startup) {
         if (!apply(step, error)) return false;
-        const auto line = track_residency_step_line(table_, step) + "\n";
-        sequence_.update(line.data(), line.size());
+        if(replay_hashes_) {
+            const auto line = track_residency_step_line(table_, step) + "\n";
+            sequence_.update(line.data(), line.size());
+        }
     }
     if (resident_ != startup_records || bytes_read_ != startup_bytes) {
         error = "race startup differs from the uploaded permanent set"; return false;
@@ -283,8 +325,12 @@ bool RaceRun::start(const std::filesystem::path& root, const TrackSlice& track, 
             error="selected car collision solid unavailable: "+car_;return false;
         }
     }
+    if(m3_gtr_||(quick_race_&&quick_race_->m3_gtr)) {
+        if(!apply_m3_handling(spec,error))return false;
+        if(player_hull_.points.empty())fit_m3_hull(hull);
+    }
     if(!player_hull_.points.empty())course_.start=player_grid_pose_;
-    if(race_type_==RaceType::drag)course_.start.gearbox=VehicleGearbox::manual;
+    if(manual_transmission_||race_type_==RaceType::drag)course_.start.gearbox=VehicleGearbox::manual;
     session_ = std::make_unique<RaceSession>(course_,spec,race_type_==RaceType::drift?RaceSteering::recovered_predicate1:steering_,hull);
     session_->set_player_name(player_name);
     // 47D680 resolves anchors on the selected CarTypeInfo, never a global
@@ -307,7 +353,7 @@ bool RaceRun::start(const std::filesystem::path& root, const TrackSlice& track, 
     if(race_type_==RaceType::drift&&!session_->prepare_style(root,error,event_number_))return false;
     if(!rivals_.empty()) {
         course_.start=player_grid_pose_;
-        if(race_type_==RaceType::drag)course_.start.gearbox=VehicleGearbox::manual;
+        if(manual_transmission_||race_type_==RaceType::drag)course_.start.gearbox=VehicleGearbox::manual;
         std::array<float,3> low_slip{};
         std::array<const VehicleHull*,4> hulls{};hulls[3]=&player_hull_;
         for(unsigned i=0;i<rivals_.size();++i) {
@@ -359,7 +405,13 @@ bool RaceRun::start(const std::filesystem::path& root, const TrackSlice& track, 
     }
     if (observer) observer->checkpoint("race session constructed");
     float countdown=kRaceCountdownStepSeconds,cinematic=0;
-    if(!free_drive_&&(event_number_==0||race_type_==RaceType::drift) && !load_race_start_timing(root,event_number_,countdown,cinematic,error,race_index_))return false;
+    unsigned tail=0;
+    if(!free_drive_&&(event_number_==0||race_type_==RaceType::drift) &&
+       !event_start_timing(root,event_number_,countdown,cinematic,error,race_index_,tail))return false;
+    // DDay 2338 has no camera release or animated cars. Its world still
+    // runs before countdown, including traffic and the AI's world timers.
+    const bool fixed_start=!free_drive_&&event_number_==0&&!authored_start_&&!road_scene&&!rivals_.empty();
+    if(fixed_start)authored_scene_end_=countdown*3.F+float(tail)/30.F;
     if(road_scene) {
         if(!session_->prepare_road_grid(traffic_grid_spacing_,traffic_grid_clearance_,error))return false;
         unsigned scene=0;
@@ -370,6 +422,22 @@ bool RaceRun::start(const std::filesystem::path& root, const TrackSlice& track, 
            !apply_start_clock(clock.release,clock.go,error,clock.animated_slots,clock.end))return false;
         road_start_clock_=std::move(clock);
     }
+    // Drag has no road camera loader. Stage before the playlist draw,
+    // then use the same record for the release-to-GO driving interval
+    // and for the post-GO delay before the first traffic sweep.
+    const bool drag_scene=!free_drive_&&race_type_==RaceType::drag&&session_->traffic();
+    if(drag_scene) {
+        SupportedRaceSelection selection;
+        if(!supported_race_selection(event_number_,race_index_,selection)) {
+            error="traffic scene region unavailable";return false;
+        }
+        unsigned id=0;
+        float release=0;
+        if(!session_->prepare_road_grid(traffic_grid_spacing_,traffic_grid_clearance_,error)||
+           !draw_road_start_scene(posix_file_system(),root,unsigned(rivals_.size()+1),player_grid_,
+                                  session_->world_random_state(),id,error)||
+           !read_start_timing(root,selection.region,id,countdown,release,tail,error))return false;
+    }
     if(authored_start_){countdown=authored_countdown_;cinematic=authored_cinematic_;}
     VehiclePose start;
     const bool drift_start=!free_drive_&&race_type_==RaceType::drift;
@@ -377,6 +445,7 @@ bool RaceRun::start(const std::filesystem::path& root, const TrackSlice& track, 
         SupportedRaceSelection selection;
         if(!supported_race_selection(event_number_,race_index_,selection)||
            !load_drift_start_pose(root,course_,start,error,selection.region))return false;
+        if(manual_transmission_)start.gearbox=VehicleGearbox::manual;
     }
     if(!session_->start(error,drift_start?&start:nullptr,countdown,cinematic,
                         road_scene_slots_,authored_scene_end_))return false;
@@ -394,8 +463,9 @@ bool RaceRun::start(const std::filesystem::path& root, const TrackSlice& track, 
         if(!place_road_start_car(course_,car.spec(),road_start_clock_->release_cars[grid-1],position,axes,error))return false;
         session_->set_road_release_pose(actor,position,axes);
     }
-    if(!road_scene&&traffic_grid_spacing_>0&&!session_->stage_traffic_grid(traffic_grid_spacing_,traffic_grid_clearance_,error))
+    if(!road_scene&&!drag_scene&&traffic_grid_spacing_>0&&!session_->stage_traffic_grid(traffic_grid_spacing_,traffic_grid_clearance_,error))
         return false;
+    if(tail)session_->set_traffic_scene_tail(tail);
     if (observer) observer->checkpoint("race session started");
     return true;
 }
@@ -496,21 +566,37 @@ bool RaceRun::commit(std::string& error) {
     if (!std::includes(prepared_.begin(),prepared_.end(),resident_.begin(),resident_.end())) {
         error = "race residency left the uploaded backing"; return false;
     }
-    auto record = session_->record();
-    const auto line = track_residency_step_line(table_, step) + "\n";
-    record.insert(record.end(), line.begin(), line.end());
+    if (!replay_hashes_) { pending_=false; return true; }
+    // Stream the original record, newline-terminated residency row and
+    // little-endian section IDs without copying or extending the telemetry.
+    Sha256 state;
+    const auto& record = session_->record();
+    state.update(record.data(),record.size());
+    const auto line = track_residency_step_line(table_, step);
+    state.update(line.data(),line.size());
+    state.update("\n",1);
+    std::array<std::uint8_t,256> ids;
+    std::size_t used=0;
     for (auto index : resident_) {
         const auto r = static_cast<std::uint32_t>(index);
-        for (unsigned k = 0; k < 4; ++k) record.push_back(static_cast<std::uint8_t>(r >> (8*k)));
+        for (unsigned k = 0; k < 4; ++k) ids[used++]=static_cast<std::uint8_t>(r >> (8*k));
+        if(used==ids.size()) { state.update(ids.data(),used); used=0; }
     }
-    const auto digest = sha256(record.data(), record.size());
+    if(used)state.update(ids.data(),used);
+    const auto digest = state.finish();
     sequence_.update(digest.data(), digest.size());
     step_line_ = std::to_string(session_->timing().step) + " " + sha256_hex(digest) + "\n";
     steps_.update(step_line_.data(), step_line_.size());
     pending_ = false; return true;
 }
-std::string RaceRun::sequence_hash() const { auto copy = sequence_; return sha256_hex(copy.finish()); }
-std::string RaceRun::steps_hash() const { auto copy = steps_; return sha256_hex(copy.finish()); }
+std::string RaceRun::sequence_hash() const {
+    if(!replay_hashes_)return {};
+    auto copy = sequence_; return sha256_hex(copy.finish());
+}
+std::string RaceRun::steps_hash() const {
+    if(!replay_hashes_)return {};
+    auto copy = steps_; return sha256_hex(copy.finish());
+}
 bool RaceRun::matches_event1_replay() const {
     if (event_number_ != 1 || steering_ != RaceSteering::baseline) return false;
     if (!session_ || pending_) return false;
@@ -558,8 +644,10 @@ std::vector<std::string> RaceRun::result_lines() const {
                 (rival.finish_valid?" finish "+format_race_ticks(rival.finish_ticks):" unfinished"));
         }
     }
-    lines.push_back("state-sha256 " + sequence_hash());
-    lines.push_back("steps-sha256 " + steps_hash());
+    if(replay_hashes_) {
+        lines.push_back("state-sha256 " + sequence_hash());
+        lines.push_back("steps-sha256 " + steps_hash());
+    }
     lines.push_back("stream loads " + std::to_string(loads_) + " releases " + std::to_string(releases_) +
                     " bytes-read " + std::to_string(bytes_read_));
     return lines;

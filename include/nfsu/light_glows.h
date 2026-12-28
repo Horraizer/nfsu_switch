@@ -48,11 +48,6 @@ std::size_t original_car_glow_count(const CarGlowAnchors&) noexcept;
 std::array<OriginalCarGlow,2> place_nitrous_purge(const CarGlowAnchors& anchors,
     const PreparedCarScene& car,const CameraFrame& camera,bool active,std::uint64_t tick) noexcept;
 // Authored exhaust markers and SFX_FIREB; port axial billboard animation.
-std::array<OriginalCarGlow,3> place_nitrous_flames(const CarExhaustAnchors& anchors,
-    const PreparedCarScene& car,const CameraFrame& camera,bool active,std::uint64_t tick) noexcept;
-bool draw_nitrous_flames(Frame& frame,const RenderOptions& options,
-    const RenderTexture& texture,const std::array<OriginalCarGlow,3>& flames,
-    RenderStats& stats,std::string& error);
 bool load_original_car_glow_textures(const std::filesystem::path& root,
     std::array<RenderTexture,3>& textures,std::string& error);
 OriginalCarGlows place_original_car_glows(const CarGlowAnchors& anchors,

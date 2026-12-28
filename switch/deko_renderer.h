@@ -72,11 +72,12 @@ public:
               const RaceHudAtlas* hud_atlas = nullptr);
     bool open_race_target(const RecordedCommands&, std::string&, std::size_t draw_capacity,
                           bool profile_frame, bool sky_with_opaque, std::uint32_t& scene_height,
-                          const RaceHudAtlas*, bool split_screen = false, const FrontendUiAtlas* pause_atlas = nullptr);
+                          const RaceHudAtlas*, bool split_screen = false, const FrontendUiAtlas* pause_atlas = nullptr,
+                          bool request_blur = true);
     using SplitViewSource=std::function<bool(unsigned,const RecordedCommands*&,const RaceHudFrame*&,std::string&)>;
     // Consume each borrowed view before requesting the next one.
     bool present_split(const SplitViewSource&,std::string&,SplitLayout=SplitLayout::stacked,
-                       DekoSplitTiming* timing=nullptr);
+                       DekoSplitTiming* timing=nullptr,const FrontendUiFrame* shared_ui=nullptr);
     // Replace drained scene uploads without detaching the native window or
     // changing the displayed image. Both source owners survive this call.
     bool replace_frontend(const RecordedCommands&,std::size_t capacity,std::string& error);
@@ -88,6 +89,9 @@ public:
     // Shared two-human results use the existing full-size targets/resources.
     bool finish_split_presentation(std::string& error);
     bool restore_race_overlay(const RaceHudAtlas& atlas,std::string& error);
+    // Opaque finish loading has exclusive UI ownership while the worker
+    // mutates the race scene. Never traverse a borrowed draw in this mode.
+    bool present_loading(const FrontendUiFrame& frame,std::string& error);
     bool present_frontend(const FrontendUiFrame& frame,std::string& error,DekoPresentTiming* timing=nullptr);
     // Mode changes replace the swapchain and its scene/depth images after
     // waiting for GPU work. Resident assets are uploaded again on this rare path.
@@ -95,7 +99,8 @@ public:
                             std::size_t draw_capacity, bool profile_frame,
                             bool sky_with_opaque, std::uint32_t& scene_height,
                             const RaceHudAtlas* hud_atlas, bool split_screen = false,
-                            const FrontendUiAtlas* pause_atlas = nullptr);
+                            const FrontendUiAtlas* pause_atlas = nullptr,
+                            bool request_blur = true);
     // Reuses resident GPU resources. Presentation may have a frame in flight.
     bool update(const RecordedCommands& commands, std::string& error,
                 DekoUpdateTiming* timing = nullptr);
@@ -122,6 +127,7 @@ public:
     std::uint64_t profile_storage_bytes() const noexcept;
     bool close(std::string& error);
 private:
+    bool reset_target(std::string& error);
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

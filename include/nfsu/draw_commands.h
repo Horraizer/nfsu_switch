@@ -46,6 +46,7 @@ struct DrawMaterialUniform {
 
 struct RecordedDraw {
     std::int8_t window_slot = -1;
+    std::uint8_t race_light_slot = 0;
     unsigned frontend_sprite_kind=0; // 0: road,1/2: head inner/outer,3: tail.
     unsigned frontend_sprite_view=0; // Optional native FE sprite view; zero is shared geometry.
     // Native blended WINDSHIELD/WINDOWMASK or slot20/21 DECAL, independent
@@ -133,7 +134,11 @@ public:
     bool race_environment = false;
     unsigned cube_face_mask = 63;
     DrawFrameUniform frontend_floor_frame;
+    // Vertex binding 3. Slot zero belongs to the player (or the FE).
+    // The next three are rivals, the last is the traffic directional rig.
+    static constexpr unsigned race_light_slots=5;
     FrontendLighting frontend_light;
+    std::array<FrontendLighting,race_light_slots-1> actor_lights{};
     bool frontend_light_enabled=false;
     bool frontend_car_only=false; // Authored magazine photo composition.
     std::array<DrawFrameUniform,6> frontend_cube_frames;

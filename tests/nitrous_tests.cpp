@@ -186,6 +186,21 @@ void torque_tests() {
           "original explicit time and mode multiplier");
     context.clock = 80000;
     check(nfsu::nitrous_engine_torque(2, angular, 0.5F, true, context) == boosted, "time window ends modifier");
+    context.override_7361a8 = false;
+    // PC 1.4, 46D059..46D0C4, x87 precision 007F. A tolerance would
+    // miss the single-bit changes in the interpolated crank torque.
+    check(nfsu::nitrous_engine_torque(0.25F, 350, 0.5F, true, context) == 0x1.ef2968p-2F,
+          "nitrous interpolation rounds both products before summing");
+    check(nfsu::nitrous_engine_torque(0.25F, 108, 0.5F, true, context) == 0x1.9b343p-2F,
+          "nitrous curve just above idle");
+    context.activation_seconds = 0.5F;
+    context.clock = 4000;
+    context.flag_78a344 = true;
+    check(nfsu::nitrous_engine_torque(0, 900, 0.5F, true, context) == 0x1.3b873p-1F,
+          "nitrous multiplier includes rounded half-second boundary");
+    ++context.clock;
+    check(nfsu::nitrous_engine_torque(0, 900, 0.5F, true, context) == 0x1.a4b44p-2F,
+          "nitrous multiplier ends one tick later");
 }
 void engine_bridge_tests() {
     nfsu::NitrousResource resource;

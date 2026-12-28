@@ -26,7 +26,7 @@ for any new output directory. Existing workspace ancestors are permitted.
 ```powershell
 python -B tools/event0_trace_test.py
 $reference = Join-Path (Get-Location).Path '../../../reference'
-python tools/event0_trace.py --root 'E:/Games/nfs/Need For Speed - Underground/Need For Speed Underground' --reference $reference --out build/268-research-final
+python tools/event0_trace.py --root 'X:/Games/nfs/Need For Speed - Underground/Need For Speed Underground' --reference $reference --out build/268-research-final
 ```
 
 The reference expression applies to the assigned detached worktree under

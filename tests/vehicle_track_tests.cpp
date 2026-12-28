@@ -67,14 +67,14 @@ std::vector<nfsu::VehicleTrackTelemetry> run(const nfsu::VehicleTrackCourse& cou
     nfsu::VehicleTrackSession session(stock_model(), course, approx);
     check(session.valid(), "a session over the course is valid: " + session.error());
     if (!session.start(nfsu::vehicle_track_scenario_pose(course.start, s))) {
-        check(false, s.name + ": the session starts");
+        check(false, s.name + ": start refused: " + session.error());
         return out;
     }
     const std::uint64_t steps = s.script.total_steps();
     for (std::uint64_t i = 0; i < steps; ++i) {
         nfsu::VehicleTrackTelemetry t;
         if (!session.step(s.script.input_at(i), t)) {
-            check(false, s.name + ": step " + std::to_string(i + 1) + " is refused");
+            check(false, s.name + ": step " + std::to_string(i + 1) + " refused: " + session.error());
             return out;
         }
         out.push_back(t);
@@ -664,7 +664,13 @@ struct WallCase {
     double ny;
 };
 
+bool ends_along_wall(const std::vector<nfsu::VehicleTrackTelemetry>& samples,double min_speed) {
+    return !samples.empty() && samples.back().velocity.x > min_speed &&
+           std::fabs(axes(samples.back().orientation).x.y) < 0.2;
+}
+
 void test_walls() {
+    check(!ends_along_wall({},2.0),"a refused wall run has no final orientation");
     const nfsu::VehicleTrackCourse course = proving_ground();
     const double oblique = std::sqrt(28.0 * 28.0 + 48.0 * 48.0);
     const WallCase cases[] = {
@@ -718,17 +724,14 @@ void test_walls() {
         for (const nfsu::VehicleTrackTelemetry& t : r) {
             turn = std::max(turn, std::fabs(t.angular_velocity.z));
         }
-        const Axes a = axes(r.back().orientation);
-        check(!r.empty() && r.back().velocity.x > 25.0 && std::fabs(a.x.y) < 0.2 &&
-                  turn < 2.0,
+        check(ends_along_wall(r,25.0) && turn < 2.0,
               "at 35 m/s the car slides on along the wall, turning at most 2 rad/s, got " +
                   text(turn));
     }
     // At 15 and 45 degrees the car turns along the wall and keeps going.
     for (const char* name : {"wall", "wall-glance"}) {
         const std::vector<nfsu::VehicleTrackTelemetry> r = run(course, scenario(name));
-        const Axes a = axes(r.back().orientation);
-        check(!r.empty() && std::fabs(a.x.y) < 0.2 && r.back().velocity.x > 2.0,
+        check(ends_along_wall(r,2.0),
               std::string(name) + ": the car ends along the wall, moving along it");
     }
 }

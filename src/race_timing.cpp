@@ -1,4 +1,5 @@
 #include "nfsu/race_timing.h"
+#include "nfsu/race_standings.h"
 
 #include <cmath>
 #include <algorithm>
@@ -11,7 +12,7 @@ namespace nfsu {
 
 namespace {
 
-bool valid_knockout_order(const unsigned* order,std::size_t count) {
+bool valid_field_order(const unsigned* order,std::size_t count) {
     if(!order || count<2 || count>4)return false;
     unsigned seen=0;
     for(std::size_t i=0;i<count;++i) {
@@ -362,19 +363,13 @@ void time_crossing(const RaceRoute& route, RaceTimingState& state, std::size_t i
     racer.crossing_ticks[slot] = crossing;
 }
 
-// The first place no racer holds yet (0x00435BD0).
-int first_free_place(const RaceTimingState& state) noexcept {
-    int place = 1;
-    bool taken = true;
-    while (taken) {
-        taken = false;
-        for (const RaceRacerTiming& racer : state.racers) {
-            if (racer.position == place) {
-                taken = true;
-                ++place;
-                break;
-            }
-        }
+// 435BD0 scans from the front for finishers, 4357D0/435824 from
+// the back for drag retirements. The current racer is still unplaced.
+int free_place(const RaceTimingState& state, bool last) noexcept {
+    int place = last ? static_cast<int>(state.racers.size()) : 1;
+    while (std::any_of(state.racers.begin(), state.racers.end(),
+                       [place](const auto& racer) { return racer.position == place; })) {
+        place += last ? -1 : 1;
     }
     return place;
 }
@@ -577,7 +572,7 @@ bool race_car_held(const RaceTimingState& state) noexcept {
 bool step_race_timing(const RaceRoute& route, const RaceTimingConfig& config,
                       RaceTimingState& state, const RaceTimingInput* inputs,
                       std::vector<RaceTimingEvent>& events, std::string& error,
-                      const unsigned* knockout_order) {
+                      const unsigned* knockout_order,const RaceStandings* previous_standings) {
     if (state.outcome == RaceOutcome::quit || state.outcome == RaceOutcome::clock_limit) {
         error = std::string("the race has ended: ") + race_outcome_name(state.outcome);
         return false;
@@ -595,12 +590,16 @@ bool step_race_timing(const RaceRoute& route, const RaceTimingConfig& config,
         error = "the world timer would pass " + std::to_string(kRaceTicksLimit) + " ticks";
         return false;
     }
+    if(previous_standings&&(knockout_order||previous_standings->count!=config.racers||
+       !valid_field_order(previous_standings->order.data(),config.racers))) {
+        error="invalid finish standings";return false;
+    }
     if(knockout_order) {
         if(config.racers<2 || config.racers>4 || config.humans>config.racers ||
            route.point_to_point || route.laps!=int(config.racers)-1) {
             error="invalid knockout race configuration";return false;
         }
-        if(!valid_knockout_order(knockout_order,config.racers)) {
+        if(!valid_field_order(knockout_order,config.racers)) {
             error="invalid knockout rank permutation";return false;
         }
     }
@@ -627,6 +626,8 @@ bool step_race_timing(const RaceRoute& route, const RaceTimingConfig& config,
         state.race_ticks = race_quantize_ticks(wrap_sub(now, state.race_start_ticks));
     }
 
+    std::array<RaceStandingSample,4> finish_samples{};
+    unsigned finishers=0;
     // 0x004355F1..0x0043563C: every racer not finished.
     for (std::size_t r = 0; r < state.racers.size(); ++r) {
         RaceRacerTiming& racer = state.racers[r];
@@ -649,6 +650,14 @@ bool step_race_timing(const RaceRoute& route, const RaceTimingConfig& config,
                 // 0x004A19F2), which reads the finish line's split.
                 racer.lap = event.lap;
                 racer.highest_lap = event.lap;
+                if(previous_standings&&event.lap==route.laps) {
+                    // 434A10, 433D91..DB1 store lap + fraction as a float.
+                    // A forward crossing can wrap across percent zero.
+                    float past=event.percent-route.boundaries[std::size_t(route.finish)].percent;
+                    if(past<0)past+=100.F;
+                    finish_samples[r].progress=float(event.lap)+past*kHundredth;
+                    ++finishers;
+                }
                 racer.new_lap = true;
                 racer.lap_shown_valid = true;
                 racer.lap_shown_since = now;
@@ -706,6 +715,32 @@ bool step_race_timing(const RaceRoute& route, const RaceTimingConfig& config,
     if(knockout_order)
         apply_lap_knockout(config,state,knockout_order,config.racers,error);
 
+    // 4356D1 sorts before both retirement and ordinary finish dispatch.
+    // Equal progress retains the preceding order, even for different times.
+    RaceStandings ranked;
+    const unsigned* order = previous_standings ? previous_standings->order.data() : knockout_order;
+    if (previous_standings && finishers > 1) {
+        ranked = *previous_standings;
+        ranked.update(finish_samples, ranked.count);
+        order = ranked.order.data();
+    }
+    // 4357AA..43584B writes reason 7 before trying reason 6. Both precede
+    // 435A17, which skips terminal rows even on their final crossing step.
+    if (state.go_valid) {
+        for (std::size_t r = 0; r < state.racers.size(); ++r) {
+            const auto actor = order ? order[r] : r;
+            const auto& input = inputs[actor];
+            auto& racer = state.racers[actor];
+            if ((!input.drag_totalled && !input.drag_blown) || racer.status != RacerStatus::not_finished) {
+                continue;
+            }
+            racer.status = input.drag_totalled ? RacerStatus::totalled : RacerStatus::blown_engine;
+            racer.position = free_place(state, true);
+            racer.finish_valid = false;
+            racer.finish_step = state.step;
+        }
+    }
+
     //Career type4 uses native runtime mode2 (4B5FDF), not challenge
     //byte78A346.4358FB accepts an under-limit completed split; the normal
     //finish below still completes an over-limit route.5A3098 then decides
@@ -719,14 +754,14 @@ bool step_race_timing(const RaceRoute& route, const RaceTimingConfig& config,
         })==route.laps;
     if (route.laps != 0 && knockout_final) {
         for (std::size_t r = 0; r < state.racers.size(); ++r) {
-            const auto actor=knockout_order?knockout_order[r]:r;
+            const auto actor=order?order[r]:r;
             RaceRacerTiming& racer = state.racers[actor];
             if (racer.status != RacerStatus::not_finished || racer.highest_lap != route.laps) {
                 continue;
             }
             const auto finish = static_cast<std::size_t>(route.finish);
             racer.status = RacerStatus::normal_completion;
-            racer.position = first_free_place(state);
+            racer.position = free_place(state, false);
             racer.finish_valid = racer.crossing_valid[finish] && state.race_start_valid;
             racer.finish_ticks = wrap_sub(racer.crossing_ticks[finish], state.race_start_ticks);
             racer.finish_step = state.step;
@@ -932,7 +967,7 @@ bool apply_lap_knockout(const RaceTimingConfig& config,RaceTimingState& state,
     if(!order || count!=state.racers.size() || count!=config.racers || count<2 || count>4 || config.humans>count) {
         error="invalid knockout ranking";return false;
     }
-    if(!valid_knockout_order(order,count)) {
+    if(!valid_field_order(order,count)) {
         error="invalid knockout rank permutation";return false;
     }
     // Retired actors can still coast in the world. Their positions cannot

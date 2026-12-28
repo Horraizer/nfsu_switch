@@ -7,8 +7,70 @@
 #include <cmath>
 namespace nfsu {
 struct RaceWorldContactProbe {
+static bool sleeping_proxy_scan(bool pressure,std::string& error) {
+ // A touches only the car's broad bounds. B touches only A's. Separate
+ // heights exclude any actual impulse, so conversion cannot wake A.
+ VehicleTrackCourse course;
+ if(!build_vehicle_proving_ground(course,error))return false;
+ auto world=std::make_unique<RaceSession>(course);
+ if(!world->start(error))return false;
+ world->props_=std::make_unique<RaceProps>();
+ auto& props=*world->props_;
+ VehicleHull hull;
+ for(float x:{-.25F,.25F})for(float y:{-.25F,.25F})for(float z:{-.25F,.25F})
+  hull.points.push_back({x,y,z});
+ const auto origin=world->car().position;
+ const float edge=float(origin.x)+world->contact_bounds_.radius;
+ const auto add=[&](float x,float y,float z) {
+  RaceProp p;p.spec=stock_240sx_vehicle_spec();p.spec.handling.centre_of_mass={};
+  p.points=hull.points;p.box=race_contact_box(hull);
+  p.bounds=race_track_body_bounds(p.spec,p.box);
+  p.placement_bounds={x-.25F,y-.25F,x+.25F,y+.25F};
+  p.state.position={x,y,z};p.state.orientation={1,0,0,0};
+  vehicle_import_rigid(p.spec.handling,p.state);
+  p.body_id=p.proxy_id=-1-int(props.objects_.size());
+  props.objects_.push_back(std::move(p));
+ };
+ add(edge+.125F,float(origin.y),8.F);
+ add(edge+.6F,float(origin.y),12.F);
+ props.proxy_order_={0,1};props.widest_proxy_=.5F;
+ if(pressure) {
+  for(unsigned i=0;i<31;++i) {
+   add(float(origin.x)+2.F*i,float(origin.y)+10.F,8.F);
+   auto& p=props.objects_.back();p.moved=true;p.world_slot=i;p.body_id=int(10+i);
+  }
+  world->world_shape_ids_.assign(31,true);
+ }
+ const auto scan=[&]() {
+  std::array<RaceContactPose,4> old{};
+  old[0]=race_contact_pose(world->car());old[0].time-=1.F/60.F;
+  if(!props.prepare_frame(course.world,error,1.F/60.F))return false;
+  props.world_frame_ready_=true;
+  return world->resolve_world_contacts(old,{},error,nullptr,nullptr,nullptr);
+ };
+ if(!scan())return false;
+ auto& a=props.objects_[0];const auto& b=props.objects_[1];
+ if(a.body_id<0||a.awake||b.body_id>=0||b.expired||b.proxy_discarded||
+    std::none_of(world->world_contact_pairs_.begin(),world->world_contact_pairs_.end(),
+     [](const auto& p){return p.a==0&&p.prop==0;})) {
+  error="inert prop must remain a target without consuming its neighbor";return false;
+ }
+ // Keep the positions fixed and change only the initiating flag. The
+ // original pool limit still applies when B is actually discovered.
+ a.awake=true;
+ if(!scan())return false;
+ if(pressure?(!b.proxy_discarded||!b.expired):(b.body_id<0||b.expired)) {
+  error="awake prop did not discover its neighbor under the original pool rules";return false;
+ }
+ return true;
+}
+
 static int run(const char* root) {
  int failures=0;
+ for(bool full:{false,true}) {
+  std::string reason;
+  if(!sleeping_proxy_scan(full,reason)){std::cerr<<"prop scan (full="<<full<<"): "<<reason<<"\n";++failures;}
+ }
  // Market Street's second bus sign has a quantized, non-orthogonal placement.
  // Reference: PC 1.4 placement loader 595468 and rigid-body setup 597140.
  {
@@ -344,7 +406,12 @@ static int run(const char* root) {
   const auto actor_id=[&](unsigned id){return traffic&&id==1?4U:id;};
   if(actual.a!=actor_id(want.a)||actual.b!=actor_id(want.b)||actual.remaining!=want.remaining||
      float(actual.point.x)!=want.point[0]||float(actual.point.y)!=want.point[1]||float(actual.point.z)!=want.point[2]){
-   std::cerr<<"queue geometry "<<expected.actor<<" "<<wall<<" "<<j<<"\n";++failures;
+   std::cerr<<"queue geometry "<<expected.actor<<" "<<wall<<" "<<j<<std::setprecision(17)
+            <<" actual "<<actual.a<<" "<<actual.b<<" "<<actual.remaining
+            <<" "<<actual.point.x<<","<<actual.point.y<<","<<actual.point.z
+            <<" expected "<<actor_id(want.a)<<" "<<actor_id(want.b)<<" "<<want.remaining
+            <<" "<<want.point[0]<<","<<want.point[1]<<","<<want.point[2]<<"\n";
+   ++failures;
   }
  }
  unsigned body=0;

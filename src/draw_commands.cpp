@@ -307,8 +307,11 @@ bool validate_recorded_commands(const RecordedCommands& commands, std::string& e
                    r.elements * r.element_bytes != r.bytes)
             return fail(r.name, "invalid buffer shape");
     }
-    if(commands.frontend_light_enabled)for(const auto& vector:commands.frontend_light.harmonic)
+    if(commands.frontend_light_enabled || commands.race_environment)for(const auto& vector:commands.frontend_light.harmonic)
         for(float value:vector)if(!std::isfinite(value))return fail("frontend light","nonfinite harmonic");
+    if(commands.race_environment)for(const auto& rig:commands.actor_lights)
+        for(const auto& vector:rig.harmonic)for(float value:vector)
+            if(!std::isfinite(value))return fail("actor light","nonfinite harmonic");
     if(commands.frontend_cube_draws.size()>(commands.race_environment?kRaceCubeDrawLimit:256U))return fail("frontend cube","draw capacity exceeded");
     if (commands.reflection_draw_count() > 4096) return fail("reflection commands", "capacity exceeded");
     for (std::size_t draw_index = 0; draw_index < commands.draw_count()+commands.reflection_draw_count()+commands.frontend_cube_draws.size(); ++draw_index) {
@@ -321,6 +324,7 @@ bool validate_recorded_commands(const RecordedCommands& commands, std::string& e
         if (!known) return fail(d.name, "unknown shader program");
         const bool shadow = std::strcmp(d.program->name,"car_shadow_textured")==0;
         const bool frontend = std::strcmp(d.program->name,"frontend_car_textured")==0;
+        if(d.race_light_slot>=RecordedCommands::race_light_slots)return fail(d.name,"race light slot outside allocation");
         if(frontend && !commands.frontend_light_enabled)return fail(d.name,"missing frontend harmonic record");
         const bool shaded = frontend || std::strcmp(d.program->name,"car_shaded_textured")==0 ||
                             std::strcmp(d.program->name,"car_shaded_linear_textured")==0;
@@ -664,7 +668,8 @@ bool record_lamp_reflections(const RenderOptions& options, const UploadTable& up
         bool prepared=false;
         for (std::size_t n = 0; n < lamps.lights.size(); ++n) {
             TrackTransform placement;
-            if (!wet_road_lamp_placement(lamps.lights[n], *camera, placement)) continue;
+            std::uint8_t alpha;
+            if (!wet_road_lamp_placement(lamps.lights[n],*camera,options.width,placement,alpha)) continue;
             if (!prepared) {
                 prototype.vertex_resource = resource; prototype.index_resource = resource+1; prototype.texture_resource = resource+2;
                 prototype.vertex_count = 4; prototype.index_count = 6;
@@ -673,11 +678,13 @@ bool record_lamp_reflections(const RenderOptions& options, const UploadTable& up
                 if (!pipeline(prototype, true, &lamps.texture, 0, lamps.texture.hash, unlit, error)) return false;
                 for (std::size_t i = 0; i < prototype.program->variant_count; ++i)
                     if (std::strcmp(prototype.program->variants[i].name, "additive") == 0) prototype.pipeline = prototype.program->variants[i];
-                prototype.material.alpha[0] = 150.0F/255;
+                prototype.material.alpha[3]=5; // Same world.efx RGBA sprite as the direct light.
+                for(unsigned k=0;k<3;++k)prototype.material.environment_color[k]=lamps.vertices[0].color[k];
                 prototype.material.environment_range[3] = 1; // Unlit effect sprite.
                 prepared=true;
             }
             RecordedDraw draw=prototype;draw.name="wet lamp "+std::to_string(n);
+            draw.material.alpha[0]=float(alpha)/255;
             for (std::size_t i = 0; i < 3; ++i) {
                 for (std::size_t j = 0; j < 3; ++j) draw.placement.rows[i*4+j] = placement.linear[i*3+j];
                 draw.placement.rows[12+i] = placement.translation[i];

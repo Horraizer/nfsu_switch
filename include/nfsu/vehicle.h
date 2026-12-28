@@ -553,6 +553,8 @@ struct VehicleInput {
 
 struct VehicleWheelState {
     std::uint32_t surface=0; // wheel+150, retained with prepared forces
+    // Wheel+24, published at Actor+2C0. Also used by the jump predictor.
+    float phase = 0;
     // Rolling speed of the wheel, rad/s; positive rolls the car forward.
     double spin = 0.0;
     // Strut compression as the force rule uses it, metres, clamped to
@@ -822,7 +824,7 @@ void encode_vehicle_telemetry(const VehicleTelemetry& record,
 // and Release builds produce it: the pin docs/VEHICLE.md records, which
 // nfsu_vehicle_tests requires and nfsu_switch_vehicle compares the
 // console's run against.
-constexpr const char* kVehiclePinnedMixedSha256 = "BA45FD978A3442B6F2F18D2BBD69627CC563C78D74DBEB7FB7A170BC578F44DD";
+constexpr const char* kVehiclePinnedMixedSha256 = "66786316C61ECC26CFBA076898CD1A08D5640E920A3E567A8815FFD858EEE23C";
 
 // SHA-256 over the encoded records of a run, in step order.
 class VehicleTelemetryHash {

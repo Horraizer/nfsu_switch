@@ -600,7 +600,7 @@ Exact required command lines and results (C:/Strawberry/c/bin was prepended
 to PATH for all phases):
 
 ```text
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE= "-DNFSU_RETAIL_ROOT=E:/Games/nfs/Need For Speed - Underground/Need For Speed Underground"
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE= "-DNFSU_RETAIL_ROOT=X:/Games/nfs/Need For Speed - Underground/Need For Speed Underground"
 exit 0
 cmake --build build
 exit 0
@@ -609,7 +609,7 @@ exit 0
 100% tests passed, 0 tests failed out of 244
 Total Test time (real) = 1995.86 sec
 
-cmake -S . -B build-release -G Ninja -DCMAKE_BUILD_TYPE=Release "-DNFSU_RETAIL_ROOT=E:/Games/nfs/Need For Speed - Underground/Need For Speed Underground"
+cmake -S . -B build-release -G Ninja -DCMAKE_BUILD_TYPE=Release "-DNFSU_RETAIL_ROOT=X:/Games/nfs/Need For Speed - Underground/Need For Speed Underground"
 exit 0
 cmake --build build-release
 exit 0

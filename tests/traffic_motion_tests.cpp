@@ -103,6 +103,12 @@ int main(){
         const auto before=state;input.dt=-1;
         check(!nfsu::traffic_motion_step(input,state)&&state.x==before.x&&state.speed==before.speed,"negative time refuses without mutation");
     }
+    {
+        nfsu::TrafficMotion state{0,0,0,30};
+        nfsu::TrafficMotionInput input;input.front_axle=1;input.rear_axle=-1;input.dt=1.F/60.F;
+        check(nfsu::traffic_motion_step(input,state)&&near(state.x,.5000017881393433F)&&state.speed==24.58650016784668F,
+              "rigid speed at GO contributes to displacement before the ordinary cap");
+    }
     for(const auto& c:drivers) {
         nfsu::AiDriverForwardInput input;input.path.count=2;
         input.path.points[0]={10,c.lateral,0};input.path.points[1]={100,c.lateral*10,0};

@@ -131,7 +131,7 @@ these final runs. The only later tracked edit is this handoff itself.
 Commands and results (host toolchain directory was first on PATH):
 
 ```text
-COMMAND: cmake -S . -B build -G Ninja '-DNFSU_RETAIL_ROOT=E:/Games/nfs/Need For Speed - Underground/Need For Speed Underground'
+COMMAND: cmake -S . -B build -G Ninja '-DNFSU_RETAIL_ROOT=X:/Games/nfs/Need For Speed - Underground/Need For Speed Underground'
 RESULT: exit 0
 LOG: build/ai-runtime-r62/root-r2-build-configure.log
 COMMAND: cmake --build build -j 5
@@ -140,7 +140,7 @@ LOG: build/ai-runtime-r62/root-r2-build-build.log
 COMMAND: ctest --test-dir build --output-on-failure -j 5
 RESULT: exit 0
 LOG: build/ai-runtime-r62/root-r2-build-ctest.log
-COMMAND: cmake -S . -B build-release -G Ninja '-DNFSU_RETAIL_ROOT=E:/Games/nfs/Need For Speed - Underground/Need For Speed Underground' -DCMAKE_BUILD_TYPE=Release
+COMMAND: cmake -S . -B build-release -G Ninja '-DNFSU_RETAIL_ROOT=X:/Games/nfs/Need For Speed - Underground/Need For Speed Underground' -DCMAKE_BUILD_TYPE=Release
 RESULT: exit 0
 LOG: build/ai-runtime-r62/root-r2-build-release-configure.log
 COMMAND: cmake --build build-release -j 5
@@ -154,7 +154,7 @@ LOG: build/ai-runtime-r62/root-r2-build-release-ctest.log
 MSYS2 commands used the environment in root-nro-build-r2.py:
 
 ```text
-COMMAND: /usr/bin/cmake -S . -B build-switch-ai-r62 -G Ninja -DCMAKE_TOOLCHAIN_FILE=cmake/switch-toolchain.cmake -DCMAKE_BUILD_TYPE=Release -DPython3_EXECUTABLE=/c/Users/horra/AppData/Local/Programs/Python/Python312/python.exe -DNFSU_RACE_BUILD_TAG=ai-runtime-r62-r2 -DNFSU_RACE_FXAA=ON -DNFSU_RACE_MSAA2=OFF -DNFSU_RACE_MSAA8=OFF -DNFSU_RACE_FPS_OVERLAY=OFF -DNFSU_SWITCH_SPEED_BLUR_PROBE=OFF -DNFSU_SWITCH_DEKO_DEBUG=OFF -DNFSU_SWITCH_FRONTEND_PREFLIGHT=OFF
+COMMAND: /usr/bin/cmake -S . -B build-switch-ai-r62 -G Ninja -DCMAKE_TOOLCHAIN_FILE=cmake/switch-toolchain.cmake -DCMAKE_BUILD_TYPE=Release -DPython3_EXECUTABLE=/c/Users/Developer/AppData/Local/Programs/Python/Python312/python.exe -DNFSU_RACE_BUILD_TAG=ai-runtime-r62-r2 -DNFSU_RACE_FXAA=ON -DNFSU_RACE_MSAA2=OFF -DNFSU_RACE_MSAA8=OFF -DNFSU_RACE_FPS_OVERLAY=OFF -DNFSU_SWITCH_SPEED_BLUR_PROBE=OFF -DNFSU_SWITCH_DEKO_DEBUG=OFF -DNFSU_SWITCH_FRONTEND_PREFLIGHT=OFF
 RESULT: exit 0
 LOG: build/ai-runtime-r62/root-switch-r2-configure.log
 COMMAND: /usr/bin/cmake --build build-switch-ai-r62 --target nfsu_switch_race_nro -j 2

@@ -33,6 +33,12 @@ public:
     bool white_decal()const;
     unsigned color_channel()const{return state_.channel;}
     unsigned color_channels()const{return state_.channels;}
+    bool can_change_finish()const {
+        return page()==GaragePage::colors&&(slot()==30||slot()==38);
+    }
+    bool wing_browser(const CareerProfile& profile)const {
+        return profile.using_m3()&&page()==GaragePage::parts&&slot()==11&&!confirming();
+    }
     void change_finish(int direction,const CareerCatalog&,const CareerProfile&);
     unsigned color_family()const{return state_.group;}
     bool back(const CareerCatalog&,const CareerProfile&); // true at root exit
@@ -52,6 +58,11 @@ public:
                           std::vector<CareerRideSetup>& variants,std::vector<unsigned>& indices,std::string& error)const;
     unsigned selected()const{return state_.selection;}
     unsigned preview_index()const{return state_.page==GaragePage::colors?state_.preview:state_.selection;}
+    // Preview 0 always belongs to the durable car. The first Trade In
+    // review compares that car, while selection still names the target.
+    unsigned display_variant(const std::vector<unsigned>& indices)const {
+        return previewing()&&trade_review_!=1&&preview_index()<indices.size()?indices[preview_index()]:0;
+    }
     bool confirming()const{return confirm_;}
     unsigned trade_review()const{return trade_review_;}
     GarageDialog dialog()const{return dialog_;}
@@ -84,5 +95,22 @@ private:
     void remember_color_cursor();
     void restore_color_cursor();
     unsigned color_cursor_index()const;
+};
+
+// Input precedes rendering. A job finishing during this input tick does
+// not count as showing the selected variant on the last submitted frame.
+struct GaragePresentation {
+    unsigned index=0,review=0;
+    bool visible=false;
+    void presented(const CareerGarage& garage,bool bank_ready,bool transitioning) {
+        index=garage.preview_index();review=garage.trade_review();
+        visible=bank_ready&&garage.previewing()&&
+            (garage.page()!=GaragePage::trade_in||!transitioning);
+    }
+    bool can_accept(const CareerGarage& garage,const CareerProfile& profile,
+                    const std::string& resident,bool transitioning)const {
+        return !garage.previewing()||(visible&&index==garage.preview_index()&&review==garage.trade_review()&&
+            (garage.page()!=GaragePage::trade_in||!transitioning)&&resident==garage.preview_signature(profile));
+    }
 };
 }

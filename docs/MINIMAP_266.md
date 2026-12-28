@@ -23,7 +23,7 @@ to this shell's Python path. No retail executable is launched.
 $env:PYTHONPATH = Join-Path (Get-Location).ProviderPath 'build/266-s4-deps'
 $reference = Join-Path (Get-Location).ProviderPath '../../../reference'
 $source = git rev-parse HEAD
-python -B tools/minimap266_trace.py --root 'E:/Games/nfs/Need For Speed - Underground/Need For Speed Underground' --reference $reference --out build/266-minimap-evidence --source $source
+python -B tools/minimap266_trace.py --root 'X:/Games/nfs/Need For Speed - Underground/Need For Speed Underground' --reference $reference --out build/266-minimap-evidence --source $source
 python -B tools/minimap266_test.py --report build/266-minimap-evidence
 ```
 

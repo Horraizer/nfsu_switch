@@ -1,5 +1,6 @@
 #include "nfsu/race_hud.h"
 #include "nfsu/arg_path.h"
+#include "nfsu/race_result.h"
 #include "nfsu/image.h"
 #include <algorithm>
 #include <cmath>
@@ -26,13 +27,53 @@ void focused() {
     check(state.direction==saved.direction && state.velocity==saved.velocity,"same tick/pause retains filter");
     update_race_minimap_direction({{-1,0}},134,1,state);
     check(state.direction==MapPoint{{-1,0}} && state.velocity==MapPoint{},"port reset restarts map history");
+    update_race_minimap_direction({{1,0}},10134,1,state);
+    check(state.direction==MapPoint{{1,0}}&&state.velocity==MapPoint{},"U-turn across a hidden HUD interval");
     VehicleTrackCourse course;std::string error;
     check(build_vehicle_proving_ground(course,error),"course builds");
+    // A live launch without a warmup must have the same controls as a
+    // connected pad on a road start, without swallowing a displayed tick.
+    for(bool attached:{false,true})for(bool warmup:{false,true}) {
+        RaceSession launch(course,stock_240sx_vehicle_spec(),live_race_steering(false));
+        if(!launch.start(error)||(warmup&&!launch.advance(GamepadFrame{},error))) {
+            check(false,"prepare live pad launch");return;
+        }
+        GamepadFrame boundary;boundary.pads[0].connected=attached;
+        boundary.pads[0].buttons=gamepad_button_bit(GamepadButton::select)|gamepad_button_bit(GamepadButton::face_north);
+        const auto step=launch.timing().step;
+        launch.prime_live_pad(boundary);
+        check(launch.timing().step==step,"connection baseline advances no ticks");
+        auto held=boundary;held.pads[0].connected=true;
+        held.pads[0].buttons|=gamepad_button_bit(GamepadButton::trigger_right);
+        const auto pov=launch.camera().pov;
+        for(unsigned i=0;i<250;++i)if(!launch.advance(held,error)) {
+            check(false,"advance live pad launch");return;
+        }
+        check(launch.timing().go_valid&&launch.camera().pov==pov&&!launch.telemetry().resets&&
+              (launch.telemetry().model.throttle>.1)==attached,"launch pedal, menu carry and late connection");
+    }
     RaceSession session(course);
     std::vector<RaceRivalSetup> rivals;
     for(unsigned i=0;i<3;++i){auto pose=course.start;pose.ground.x+=4*(i+1);rivals.push_back({stock_240sx_vehicle_spec(),pose,stock_240sx_hull(),"rival"});}
     check(session.set_rivals(rivals,error),"three rivals configured");
     check(session.start(error),"session starts");
+    {
+        RaceResultStatistics stats;
+        std::array<RaceStatisticsSample,4> samples{};
+        samples[0].top=samples[1].top=20;samples[0].distance=samples[1].distance=1609.344;
+        samples[0].seconds=160.9344;
+        stats.replace_samples(samples,1);
+        const auto usa=stats.values(session,"test");
+        const auto metric=stats.values(session,"test",0,true);
+        check(usa.at("Data_4")=="44.74 MPH"&&usa.at("Data_6")=="1.01 MI"&&
+              metric.at("Data_4")=="72.00 KM/H"&&metric.at("Data_5")=="36.00 KM/H"&&metric.at("Data_6")=="1.61 KM",
+              "unit selection preserves original US distance conversion and raw samples");
+        check(stats.values(session,"rival",1,true).at("Data_5")=="0.00 KM/H","zero-time rival average");
+        const bool point=course.route.point_to_point;course.route.point_to_point=true;
+        const auto sprint=stats.values(session,"test",0,true);
+        check(sprint.at("Data_3")=="72.00 KM/H"&&sprint.at("Data_5")=="1.61 KM","metric sprint summary");
+        course.route.point_to_point=point;
+    }
     // The synthetic proving loop has no authored start-line marker. Give
     // presentation an explicit line at its existing grid marker.
     course.route.start=0;
@@ -138,7 +179,15 @@ int capture(const std::filesystem::path& root,const std::filesystem::path& outpu
     check(atlas.countdown_ready && atlas.lap_fonts[1]['3'].width && atlas.lap_fonts[1]['G'].width,
         "original321_Go object and countdown glyphs loaded");
     RaceMinimapState state;
+    bool seen[5]{};
     for (unsigned tick=0;tick<=360;++tick) {
+        RaceHudFrame hidden;
+        build_race_hud_frame(session,atlas,1280,720,hidden,false,0,true);
+        const auto cue=race_countdown_value(session.timing_config(),session.timing());
+        if(!session.start_cinematic()){
+            seen[cue]=true;
+            check(hidden.quads==(cue==4?3:cue?1:0),"HUD off keeps only the start cue");
+        }
         if (tick==0 || tick==240 || tick==360) {
             RaceHudFrame frame;build_race_hud_frame(session,atlas,1280,720,frame);
             if (!append_race_minimap(session,atlas,1280,720,state,frame))return 1;
@@ -157,6 +206,8 @@ int capture(const std::filesystem::path& root,const std::filesystem::path& outpu
             if(!append_race_minimap(session,atlas,1280,720,state,ignored))return 1;
         }
     }
+    check(std::all_of(std::begin(seen),std::end(seen),[](bool value){return value;}),
+          "saw every countdown value including GO and clear");
     for(double time:{0.0,.2,.5,2.0}) {
         RaceHudFrame frame;build_race_hud_frame(session,atlas,1280,720,frame);
         check(append_race_minimap(session,atlas,1280,720,state,frame),"finish map fits");

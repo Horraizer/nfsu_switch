@@ -1,4 +1,5 @@
 #pragma once
+#include "nfsu/race_stop_images.h"
 #include "nfsu/event0_setup.h"
 #include "nfsu/car_shadow.h"
 #include "nfsu/car_neon.h"
@@ -8,6 +9,7 @@
 #include <optional>
 namespace nfsu {
 struct RaceCarDress;
+class TrackSliceLoadObserver;
 // Visual starting grid only. No rival performance or controller is invented.
 // Rival physical specs include original adaptive performance matching.
 struct IntroGridActor {
@@ -24,6 +26,7 @@ struct IntroGridActor {
     CarShadowAsset shadow;
     std::unique_ptr<CarNeonAsset> neon;
     CarGlowAnchors glow_anchors{};
+    RaceStopImages stop_images;
 };
 // The PC tournament advances its round descriptor while the configured traffic
 // slots remain in RaceParameters. Each track builds new actors and poses.
@@ -41,6 +44,9 @@ struct IntroGrid {
 // Authenticates retail setup, installs each authored preset, projects grid markers
 // to the course, and prepares stable owned car payloads. Publishes only on success.
 bool load_intro_grid(const std::filesystem::path& root,IntroGrid& out,std::string& error);
+// prepare retains diagnostic frames. load_with_scene defers the human
+// and keeps only the rival scene, parts and markers needed for handoff.
+// Traffic in that mode and in solo Quick Race keeps the scene alone.
 enum class GridPlayerVisuals { prepare, load_with_scene };
 bool load_race_grid(const std::filesystem::path& root,unsigned event,const std::string& car,
                      unsigned difficulty,IntroGrid& out,std::string& error,const VehicleUpgradeLevels* owned_levels=nullptr,
@@ -48,9 +54,9 @@ bool load_race_grid(const std::filesystem::path& root,unsigned event,const std::
                      GridPlayerVisuals player_visuals=GridPlayerVisuals::prepare,const QuickRaceOptions* quick=nullptr,
                      std::optional<std::uint32_t> traffic_roster_seed=std::nullopt,
                      std::optional<std::uint32_t> campaign_random=std::nullopt,
-                     TournamentTrafficRoster* tournament_traffic=nullptr);
+                     TournamentTrafficRoster* tournament_traffic=nullptr,TrackSliceLoadObserver* loading=nullptr);
 bool load_quick_race_traffic(const std::filesystem::path&,const SupportedRaceSelection&,
-    unsigned density,std::vector<IntroGridActor>&,std::string& error);
+    unsigned density,std::vector<IntroGridActor>&,std::string& error,std::uint32_t random=0x60000000U,TrackSliceLoadObserver* loading=nullptr);
 // Common real roster/session setup; planner and driver own live AI behavior.
 bool prepare_intro_race(IntroGrid&,RaceSession&,std::string& error);
 }

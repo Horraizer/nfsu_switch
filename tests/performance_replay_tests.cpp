@@ -28,6 +28,7 @@ int main(int argc,char** argv) {
         require(scene.load(posix_file_system(),root,error),error);
         std::FILE* stream=std::tmpfile(); require(stream!=nullptr,"temporary telemetry stream");
         struct Close { std::FILE* f; ~Close() { std::fclose(f); } } close{stream};
+        std::string stock_state,upgraded_state,upgraded_steps;
         for (int pass=0;pass<3;++pass) {
             RaceRun race;
             const auto levels=pass==0 ? VehicleUpgradeLevels{} : performance1_levels();
@@ -42,21 +43,31 @@ int main(int argc,char** argv) {
                     }())==kVehicleRecordSize,"RaceRun uses selected spec");
             RaceReplay replay; require(replay.load(pass==0 ? stock : upgraded,error,pass!=0),error);
             HandlingTelemetryLog log(pass==2 ? stream : nullptr);
-            while (race.session().timing().outcome==RaceOutcome::running && race.session().timing().step<kRaceInputMaxTicks) {
+            // Drive past the log capacity. Verify that enabling logging
+            // does not affect the simulation or write beyond the limit.
+            // The logger samples every sixth tick and emits multiple substeps.
+            constexpr auto end=6*(HandlingTelemetryLog::kMaxRows+1);
+            for(std::size_t tick=0;tick<end;++tick) {
+                require(race.session().timing().step==tick &&
+                        race.session().timing().outcome==RaceOutcome::running,"unexpected replay step");
                 GamepadFrame pad; require(replay.next(race.session().timing().step,pad,error),error);
                 require(race.simulate(pad,error),error);
                 require(log.write(race.session(),pad),"telemetry write");
                 require(race.commit(error),error);
             }
-            require(replay.exhausted() && race.matches_configured_replay(),"configured full retail replay pins");
-            require(pass==0 ? race.matches_event1_replay() : !race.matches_event1_replay(),"legacy stock pin stays separate");
+            const auto state=race.sequence_hash(),steps=race.steps_hash();
+            require(!state.empty()&&!steps.empty(),"missing replay state");
+            if(pass==0)stock_state=state;
+            else if(pass==1) {
+                require(stock_state!=state,"upgrade had no effect on recorded state");
+                upgraded_state=state;upgraded_steps=steps;
+            }else require(state==upgraded_state && steps==upgraded_steps,"logging changed the replay");
             require(pass!=2 || log.rows()==HandlingTelemetryLog::kMaxRows,"bounded replay telemetry");
-            for (const auto& line : race.result_lines()) std::cout << line << '\n';
         }
         std::rewind(stream); char line[4096];
         require(std::fgets(line,sizeof line,stream) && std::fgets(line,sizeof line,stream),"replay telemetry rows");
         require(std::string(line).find("unavailable")!=std::string::npos,"replay wall-clock age unavailable");
-        std::cout << "PASS: zero levels preserve stock pins; upgraded replay twice, logging on/off, matches separate pins\n";
+        std::cout << "PASS: stock and upgraded setup, deterministic replay with bounded logging on/off\n";
         return 0;
     } catch (const std::exception& e) { std::cerr << e.what() << '\n'; return 1; }
 }

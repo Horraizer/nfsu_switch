@@ -149,6 +149,8 @@ public:
                 const VehicleHull& hull = stock_240sx_hull(),
                 RacePresentation presentation = RacePresentation::player);
     ~RaceSession();
+    // Local loading-to-drive boundary only. No solver, RNG or world tick.
+    void prime_live_pad(const GamepadFrame& grid) { controls_.update(grid); }
     bool set_crash_camera(const CrashCameraRoadSource*,unsigned intensity,unsigned track,std::string&);
     unsigned crash_camera_event()const noexcept{return crash_camera_.event();}
     bool crash_windows_damaged() const noexcept { return crash_windows_damaged_; }
@@ -167,7 +169,9 @@ public:
     float terrain_effect_distance(const VehicleVec3& position,const RaceSession* second_driver=nullptr) const noexcept;
     bool crash_camera_enabled()const noexcept{return crash_source_!=nullptr;}
     double world_frame_seconds()const noexcept{return frame_seconds_;}
-    std::uint64_t world_visual_frame()const noexcept{return crash_source_?std::uint64_t(visual_frames_):timing_.step;}
+    // Texture, neon and emitter phases use 60 Hz world time, including
+    // variable display intervals when a mode has no crash camera.
+    std::uint64_t world_visual_frame()const noexcept{return std::uint64_t(visual_frames_);}
     void use_retail_race_camera() noexcept { chase_.use_retail_race_mover(); }
     bool set_camera_table(const ChaseCameraTable&,std::string& error,int initial_pov=0);
     bool set_drag(bool enabled,std::string& error,float shift_scale=1.F);
@@ -202,7 +206,9 @@ public:
                                  unsigned track,std::string&);
     bool advance_humans(const std::array<GamepadFrame,2>&,std::string& error,
                         const std::array<RaceRivalPlans,2>* drag_plans=nullptr,
-                        RaceSimulationProfile* profile=nullptr,TimingService* timer=nullptr);
+                        RaceSimulationProfile* profile=nullptr,TimingService* timer=nullptr,
+                        const std::array<std::optional<AiRoadCursor>,2>& prior_roads={});
+    bool local_multiplayer() const noexcept {return human_rival_&&shared_local_camera_;}
     bool human_rival() const noexcept {return human_rival_;}
     void set_human_reset_source(VehicleRoadResetSource source){vehicle_.set_road_reset_source(source);}
     void enable_rival_physics_switching() noexcept;
@@ -219,7 +225,8 @@ public:
     bool stage_traffic_grid(float spacing,float clearance,std::string& error);
     const RaceProps* props() const {return props_.get();}
     const VehiclePropContactFrame& prop_contacts() const {return prop_contacts_;}
-    bool recycle_traffic_before_controllers(const AiRoadCursor* human_road,std::string& error);
+    bool recycle_traffic_before_controllers(const AiRoadCursor* human_road,std::string& error,
+                                            const AiRoadCursor* second_road=nullptr);
     // The world manager also exists on tracks with an empty actor pool.
     const RaceTraffic* traffic() const {return traffic_&&!traffic_->actors().empty()?traffic_.get():nullptr;}
     bool start(std::string& error,const VehiclePose* pose=nullptr,
@@ -244,6 +251,9 @@ public:
     void set_player_name(const std::string& name) { if(!name.empty())player_name_=name; }
     const std::string& player_name() const { return player_name_; }
     std::string leaderboard_label(unsigned actor) const;
+    RaceSplitNotice split_notice(unsigned player) const {
+        return player<split_notices_.size()?split_notices_[player]:RaceSplitNotice{};
+    }
     RaceLeaderboardMode leaderboard_mode() const {return leaderboard_cycle_.shown;}
     bool leaderboard_ready() const {return gap_map_.valid;}
     bool advance(const GamepadFrame& pad, std::string& error,
@@ -279,7 +289,13 @@ public:
     const RaceTimingConfig& timing_config() const { return timing_config_; }
     bool start_cinematic() const { return timing_.stage==RaceStage::prerace; }
     void update_start_stage();
+    // Live single-player loading only. Supply the active time from world
+    // creation to asset readiness before the first simulation step.
+    bool set_loading_elapsed_us(std::uint64_t elapsed_us);
     bool skip_start_cinematic();
+    // The same-race restart sequence releases parked traffic at GO.
+    void set_traffic_scene_tail(unsigned frames) noexcept {traffic_scene_tail_=frames;}
+    void hold_traffic_for_restart() noexcept {restart_traffic_held_=true;}
     std::int64_t start_scene_ticks() const noexcept;
     bool start_scene_finished(unsigned post_go_frames) const noexcept;
     const ChaseCameraView& camera() const { return view_; }
@@ -372,6 +388,7 @@ private:
     struct RoadReleasePose { VehicleVec3 position;PlayerRigidMatrix axes; };
     std::optional<RoadReleasePose> road_release_pose_;
     std::unique_ptr<RaceStartCarMotion> road_start_motion_;
+    unsigned traffic_scene_tail_=0;
     float road_scene_seconds_=0,road_scene_release_=0,road_scene_end_=0;
     bool road_scene_release_pending_=false;
     ChaseCameraView view_;
@@ -490,6 +507,7 @@ private:
     // Reserve only ordinary racer/legacy placeholder slots until traffic is configured.
     std::vector<RaceTrackPolygonCache> world_track_caches_=std::vector<RaceTrackPolygonCache>(10);
     bool external_contact_owner_=false;
+    bool restart_traffic_held_=false;
     friend class RaceRun;
     friend struct RaceWorldContactProbe;
     bool resolve_world_contacts(const std::array<RaceContactPose,4>&,
@@ -506,8 +524,9 @@ private:
     std::array<std::string,4> car_labels_;
     std::string player_name_="YOU";
     std::array<RaceGapActor,4> gap_actors_{};
+    std::array<RaceSplitNotice,2> split_notices_{};
     void update_standings();
-    bool update_race_camera(bool reset,bool finishing,std::string& error);
+    bool update_race_camera(bool reset,bool finishing,bool previous_wrong_way,std::string& error);
     bool shared_local_camera_=false;
     RaceStyle style_;
     RaceDrift drift_;
@@ -519,8 +538,9 @@ private:
     std::vector<RaceHullCache> near_pass_cache_=std::vector<RaceHullCache>(3);
     float drafting_=0;
     float external_human_drafting_=-1;
+    bool external_human_wall_contact_=false;
     std::vector<bool> style_shortcuts_;
-    void update_style(const RacePairFrame* shared_contacts=nullptr,unsigned actor=0);
+    void update_style(const RaceSession* shared_world=nullptr,unsigned actor=0);
 };
 
 struct RaceInputRun {

@@ -106,6 +106,20 @@ void check_round(const std::filesystem::path& root,unsigned round) {
     check(run.set_intro_traffic(traffic,error,grid.startup_random->before_world),error);
     auto& files=posix_file_system();TrackSlice track;StartCrowd crowd;
     check(load_track_slice(files,root,track,error,nullptr,nullptr,69,false,round),error);
+    if(round==2)for(unsigned restart=0;restart<2;++restart) {
+        auto free=std::make_unique<RaceRun>();
+        check(free->set_event(69,error,round)&&free->set_free_drive(true,error)&&
+              free->set_car("RSX",error)&&free->set_intro_traffic(traffic,error)&&
+              free->start(root,track,error),error);
+        AiRoadCursor raw;
+        check(free->session().traffic()&&!free->human_road_cursor(raw),
+              "Free Run retained a controller road before its first update");
+        check(free->simulate(race_input_frame({0,0,0},0),error)&&free->commit(error),error);
+        const auto* context=free->human_road_context();
+        check(context&&context->selected&&free->human_road_cursor(raw)&&
+              raw.route==context->road.route&&raw.point==context->road.point,
+              "Free Run lost the retained traffic reference");
+    }
     RaceRun::RoadSceneLoader scene{files,[&](unsigned id,RaceStartClock& clock,std::string& why){
         return crowd.load_camera(files,root,id,select.region,clock,why);
     }};

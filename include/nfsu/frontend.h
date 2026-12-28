@@ -1,4 +1,5 @@
 #pragma once
+#include "nfsu/race_preferences.h"
 #include "nfsu/screen_text.h"
 #include "nfsu/career.h"
 #include "nfsu/track.h"
@@ -16,19 +17,13 @@
 namespace nfsu {
 class CareerMagazineMenu;
 enum class FrontendAction { none, underground, free_drive, profiles, exit, multiplayer, options, statistics };
+class CareerSaveSession;
 bool open_underground(FrontendAction,const std::filesystem::path&,const CareerProfileEntry&,
                       CareerCatalog&,CareerProfile&,std::string& error);
+bool open_underground(FrontendAction,const std::filesystem::path&,const CareerProfileEntry&,
+                      CareerCatalog&,CareerProfile&,std::string& error,CareerSaveSession&);
 bool career_uses_event_map(CareerPage) noexcept;
 struct FrontendInput { bool up=false, down=false, accept=false, back=false, left=false, right=false, profiles=false; };
-struct RacePresentationOptions {
-    bool motion_blur=true;
-    bool low_car_reflections=false;
-    bool road_reflections=true;
-    bool metric_speed=false;
-    std::uint32_t race_height=0; // Auto follows handheld/docked mode.
-    bool diagnostic_logs=false;
-    int camera_pov=0;
-};
 class FrontendMenu {
 public:
     explicit FrontendMenu(bool multiplayer=false,bool options=false,bool statistics=false)
@@ -130,14 +125,18 @@ constexpr float kFrontendFontVertexZ=-2.0F;
 // Original4F0660 admits only positive transformed depth into the UI queue.
 inline bool frontend_info_depth_visible(float depth)noexcept{return depth>0;}
 // XY projection of the authored quaternion, including non-planar half-turns
-// on the original left/right/up/down menu arrows. Column composition stays
-// local to these flat information packages; other frontend paths are unchanged.
+// on the original menu arrows and dialog frame pieces.
 inline std::array<float,4> frontend_info_rotation(float x,float y,float z,float w)noexcept {
     return {{1-2*(y*y+z*z),2*(x*y-z*w),2*(x*y+z*w),1-2*(x*x+z*z)}};
 }
 struct FrontendUiAtlas {
     unsigned width=0,height=0;
     std::vector<unsigned char> rgba;
+};
+struct MultiplayerPanel {
+    std::string title,subtitle,controls,notice;
+    std::array<std::string,6> rows;
+    unsigned selected=0;
 };
 struct FrontendUiFrame {
     std::size_t background_quads=0;
@@ -183,6 +182,7 @@ inline bool race_finish_loading_ready(std::uint32_t phase_ticks,bool resources_r
 
 enum class PostRaceAction { none, leave, restart, quit_tournament, restart_tournament, next_race };
 enum class PostRacePage { menu, statistics, results, style, reward, confirmation };
+enum class PostRaceResultView { race, points, standings };
 // Original FE_SOUND notification IDs, not ABK entry ordinals.
 enum class PostRaceCue { none=0,left=1,right=2,up=3,down=4,select=5,back=6,dialog=12 };
 //49E100: ordered packages;49E040 walks back;496E00/497110/497180/
@@ -195,10 +195,12 @@ public:
         human_=racer_=std::min(human,racer_count_-1);
         page_=results?PostRacePage::results:style?PostRacePage::style:rewards?PostRacePage::reward:PostRacePage::menu;
     }
-    void tournament(bool next,bool won_round) {
+    void tournament(TournamentRoundOutcome outcome,bool won_round) {
         tournament_=true;
-        next_race_=next;
-        selected_=next&&won_round?count()-1:0;
+        next_race_=outcome==TournamentRoundOutcome::next_race;
+        // 5A2C00 checks for a later round, even if a DNF blocks Next Race.
+        final_round_=outcome==TournamentRoundOutcome::won||outcome==TournamentRoundOutcome::lost;
+        selected_=next_race_&&won_round?count()-1:0;
     }
     // A port LAN room cannot restart an authoritative world from one console.
     // It retains Continue/Statistics; local Quick Race keeps Restart Race.
@@ -231,6 +233,23 @@ public:
             if(before!=racer_)cue_=input.left?PostRaceCue::left:PostRaceCue::right;
             if(input.back||input.accept){cue_=input.back?PostRaceCue::back:PostRaceCue::select;return transition(PostRacePage::menu);}
             return PostRaceAction::none;
+        }
+        // 49BA10 / 735ED4: swap fields in the same FNG. Only leaving
+        // the last view fades. Back from another page restores that view.
+        if(page_==PostRacePage::results&&tournament_) {
+            using View=PostRaceResultView;
+            if(input.back) {
+                if(result_view_!=View::race) {
+                    result_view_=result_view_==View::standings?View::points:View::race;
+                    cue_=PostRaceCue::back;
+                }
+                return PostRaceAction::none;
+            }
+            if(input.accept&&(result_view_==View::race||(result_view_==View::points&&final_round_))) {
+                result_view_=result_view_==View::race?View::points:View::standings;
+                cue_=PostRaceCue::select;
+                return PostRaceAction::none;
+            }
         }
         if(page_!=PostRacePage::menu) {
             if(input.back) {
@@ -268,6 +287,7 @@ public:
     unsigned count()const{return tournament_?(next_race_?5:4):restart_?3:2;}
     unsigned revision()const{return revision_;}
     bool tournament()const{return tournament_;}
+    PostRaceResultView result_view()const{return result_view_;}
     bool next_race()const{return next_race_;}
     bool confirming()const{return page_==PostRacePage::confirmation;}
     bool confirmed()const{return confirm_;}
@@ -287,7 +307,8 @@ private:
         page_=page;reward_index_=reward;++revision_;return action;
     }
     unsigned selected_=0;
-    bool results_=false,style_=false,tournament_=false,next_race_=false,animated_=false,restart_=true;
+    PostRaceResultView result_view_=PostRaceResultView::race;
+    bool results_=false,style_=false,tournament_=false,next_race_=false,final_round_=false,animated_=false,restart_=true;
     bool fading_=false,confirm_=false,dialog_sound_=false;
     unsigned revision_=0,pending_reward_=0;double fade_ticks_=0;
     PostRaceCue cue_=PostRaceCue::none;
@@ -316,9 +337,10 @@ public:
     bool load_profile_pages(const std::filesystem::path&,std::string& error);
     void draw_profiles(ScreenImage,const std::vector<CareerProfileEntry>&,unsigned selected,const std::string& notice)const;
     void record_profiles(unsigned width,unsigned height,const std::vector<CareerProfileEntry>&,unsigned selected,
-                         const std::string& notice,FrontendUiFrame&)const;
+                         const std::string& notice,FrontendUiFrame&,const char* controls=nullptr)const;
     void record_options(unsigned width,unsigned height,const RacePresentationOptions&,unsigned selected,
                         const std::string& notice,FrontendUiFrame&)const;
+    void record_multiplayer(unsigned width,unsigned height,const MultiplayerPanel&,FrontendUiFrame&)const;
     void record_controller_test(unsigned width,unsigned height,const std::array<std::string,6>& rows,
                                 FrontendUiFrame&)const;
     void draw_pause(ScreenImage,const RacePauseMenu&)const;
@@ -332,7 +354,7 @@ public:
     void draw_post_race(ScreenImage image,const PostRaceMenu& menu,const PostRaceValues& values)const;
     void record_post_race(unsigned width,unsigned height,const PostRaceMenu& menu,
                           const PostRaceValues& values,FrontendUiFrame& frame)const;
-    bool load_career_event(const std::filesystem::path&,unsigned event,std::string& error);
+    bool load_career_event(const std::filesystem::path&,unsigned event,std::string& error,unsigned round=0);
     bool prepare_career_map(const std::filesystem::path&,const CareerProfile&,std::string& error);
     bool load_magazine(const std::filesystem::path&,const CareerMagazineRecipe&,std::string& error);
     void draw_magazine(ScreenImage,const CareerMagazineRecipe&,const std::string& car,bool background)const;
@@ -346,10 +368,14 @@ public:
     void draw_career_info(ScreenImage,const CareerCatalog&,const CareerProfile&,const CareerInfoMenu&)const;
     void record_career_info(unsigned width,unsigned height,const CareerCatalog&,const CareerProfile&,
                            const CareerInfoMenu&,FrontendUiFrame&)const;
+    void draw_career_info(ScreenImage,const CareerCatalog&,const CareerProfile&,const CareerInfoMenu&,bool metric)const;
+    void record_career_info(unsigned width,unsigned height,const CareerCatalog&,const CareerProfile&,
+                           const CareerInfoMenu&,FrontendUiFrame&,bool metric)const;
     void draw_career(ScreenImage,const CareerCatalog&,const CareerProfile&,unsigned selection,
                      const std::string& notice={},const CareerGarage* garage=nullptr)const;
     void record_career(unsigned width,unsigned height,const CareerCatalog&,const CareerProfile&,
-                       unsigned selection,const std::string& notice,FrontendUiFrame&,const CareerGarage* garage=nullptr)const;
+                       unsigned selection,const std::string& notice,FrontendUiFrame&,const CareerGarage* garage=nullptr,
+                       bool single_pad=false)const;
     void draw_free_drive(ScreenImage,const CareerCatalog&,const CareerProfile&,unsigned selection,unsigned course,const std::string& notice,const QuickRaceOptions* options=nullptr,bool choose_mode=false)const;
     void record_free_drive(unsigned width,unsigned height,const CareerCatalog&,const CareerProfile&,
                            unsigned selection,unsigned course,const std::string& notice,FrontendUiFrame&,const QuickRaceOptions* options=nullptr,bool choose_mode=false)const;

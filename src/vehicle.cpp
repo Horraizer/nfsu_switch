@@ -112,7 +112,7 @@ bool state_finite(const VehicleState& s) noexcept {
        finite(s.rigid_orientation.w)&&finite(s.rigid_orientation.x)&&
        finite(s.rigid_orientation.y)&&finite(s.rigid_orientation.z);
     for (const VehicleWheelState& w : s.wheels) {
-        ok = ok && finite(w.spin) && finite(w.compression) && finite(w.previous_compression) && finite(w.compression_rate) &&
+        ok = ok && finite(w.phase) && finite(w.spin) && finite(w.compression) && finite(w.previous_compression) && finite(w.compression_rate) &&
              finite(w.owner_grip) && finite(w.history_torque) && w.spin_direction>=0 && w.spin_direction<=2&&
              finite(w.prepared_torque)&&finite(w.prepared_force_long)&&finite(w.prepared_slip)&&
              finite(w.prepared_load)&&w.prepared_load>=0&&w.surface<29;
@@ -1890,6 +1890,14 @@ bool VehicleModel::step(VehicleState& state, const VehicleInput& raw_input,
         w.slip=wheel.prepared_slip;w.sliding=wheel.prepared_sliding;
         if(!player_surface_factors(wheel.surface,w.surface))return false;
         const float rate=player_wheel_acceleration(h,k,w,static_cast<float>(dt));
+        // 587170 writes the incoming spin as derivative zero. 46AA40
+        // advances both state words from that same snapshot, then 586DA0
+        // bounds the stored angle in blocks of 100 turns.
+        wheel.phase=float(double(wheel.phase)+double(float(dt))*w.spin);
+        constexpr float turn_block=628.3179931640625F;
+        if(wheel.phase>turn_block)wheel.phase-=turn_block;
+        else if(wheel.phase< -turn_block)wheel.phase+=turn_block;
+        if(std::fabs(wheel.phase)>6283.18017578125F)wheel.phase=0;
         player_wheel_integrate(w,rate,static_cast<float>(dt));
         wheel.spin=w.spin;wheel.history_torque=w.history_torque;wheel.spin_direction=w.spin_direction;
     }

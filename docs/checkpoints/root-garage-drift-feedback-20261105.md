@@ -17,7 +17,7 @@ ownership: root, active
 
 
 Default PC gate passed on final source:
-- cmake -S . -B build-crest-followup -G Ninja "-DNFSU_RETAIL_ROOT=E:/Games/nfs/Need For Speed - Underground/Need For Speed Underground": pass.
+- cmake -S . -B build-crest-followup -G Ninja "-DNFSU_RETAIL_ROOT=X:/Games/nfs/Need For Speed - Underground/Need For Speed Underground": pass.
 - cmake --build build-crest-followup: pass.
 - CTEST_PARALLEL_LEVEL=3 ctest --test-dir build-crest-followup --output-on-failure: 353/353, no skipped retail tests; retail manifest unchanged.
 - Bash ASCII HEAD path/blob gates: no matches. Byte scans cover changed files and new paths in the local scope.
@@ -30,7 +30,7 @@ still uses unmodified world clocks; physical braking under a natural blocked
 crossing has not been replayed against the original.
 
 Release PC gate passed on the same source:
-- cmake -S . -B build-release-crest -G Ninja "-DNFSU_RETAIL_ROOT=E:/Games/nfs/Need For Speed - Underground/Need For Speed Underground" -DCMAKE_BUILD_TYPE=Release: pass.
+- cmake -S . -B build-release-crest -G Ninja "-DNFSU_RETAIL_ROOT=X:/Games/nfs/Need For Speed - Underground/Need For Speed Underground" -DCMAKE_BUILD_TYPE=Release: pass.
 - cmake --build build-release-crest: pass.
 - CTEST_PARALLEL_LEVEL=6 ctest --test-dir build-release-crest --output-on-failure: 358/358, no skipped retail tests; retail manifest unchanged.
 - The initial Release test invocation at parallelism 3 was stopped and superseded before any of the long draw tests completed. The final invocation includes all five retail-full tests.

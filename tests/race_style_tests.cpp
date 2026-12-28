@@ -87,7 +87,15 @@ int main(int argc,char** argv) {try {
     s.new_checkpoint=false;s.impact=true;drive.update(score,s);s.impact=false;
     s.new_checkpoint=true;drive.update(score,s);
     check(score.item(17).total==50&&score.item(17).multiplier==1,"impact spoils section and chain");
-    s.finished=true;s.position=1;drive.update(score,s);
+    {
+        auto retired=score;auto scorer=drive;auto result=s;
+        result.finished=true;result.position=1;
+        scorer.update(retired,result);
+        check(retired.item(13).total==0&&retired.item(11).total==banked&&
+              retired.item(17).total==50&&retired.total()==int(banked)+50,
+              "a first-place retirement keeps earned style without a victory bonus");
+    }
+    s.finished=true;s.valid_finish=true;s.position=1;drive.update(score,s);
     check(score.item(13).total==500&&score.item(19).total==0,"victory without false clean race");
     const auto total=score.total();drive.update(score,s);check(score.total()==total,"finish idempotent");
     RaceStyle fresh;check(fresh.load(argv[1],error),error.c_str());
@@ -109,6 +117,24 @@ int main(int argc,char** argv) {try {
     RaceStyle traffic;check(traffic.load(argv[1],error),error.c_str());
     traffic.trigger(15,.5F,4000);traffic.update(4000,1.F/60);
     check(traffic.item(15).total==-25&&traffic.total()==-25,"original HIT TRAFFIC factor debits style");
+    for(bool before:{false,true}) {
+        RaceStyle bank;check(bank.load(argv[1],error),"near miss finish rules");
+        RaceStyleDriving driver;RaceStyleNearMiss passes;
+        RaceStyleDrivingSample sample;sample.racing=true;sample.speed=30;sample.position=2;
+        RaceNearPass pair{1,1,45,false};
+        const auto frame=[&](int now,bool finished,float gap) {
+            sample.now=now;sample.finished=finished;sample.seconds=1.F/60;
+            pair.hull_distance=gap;
+            driver.update_with_passes(bank,sample,passes,&pair,1);
+        };
+        frame(8000,false,1);
+        frame(8067,true,before?2.F:1.F);
+        const auto final_total=bank.total();
+        frame(8134,true,2); // separation after the line
+        frame(8201,true,1);frame(8268,true,2); // another pass under AI control
+        check(bank.item(22).total==(before?100:0)&&bank.total()==final_total,
+              "finish edge counts, coast cannot bank near misses");
+    }
     RaceStyleNearMiss near;
     RaceNearPass pass{1,1,45,false};near.update(traffic,8000,30,&pass,1);
     check(traffic.item(22).total==0,"close approach alone cannot score");

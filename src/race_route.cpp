@@ -1500,12 +1500,48 @@ void start_race_progress(const RaceRoute& route,
     progress.next_boundary = next_boundary_ahead(route, progress.previous_percent);
 }
 
+namespace {
+void commit_direction(RaceDirectionCheck& check, RaceProgress& progress, bool wrong,
+                      std::vector<RaceProgressEvent>& events) {
+    check.pending = false;
+    if (wrong == progress.wrong_way) return;
+    progress.wrong_way = wrong;
+    // Keep the view transition ahead of the lap events even when deferred.
+    events.insert(events.begin() + check.event_index, RaceProgressEvent{
+        wrong ? RaceEventKind::wrong_way_on : RaceEventKind::wrong_way_off,
+        progress.step, -1, check.lap, progress.coordinate.fraction * kWrapWhole});
+}
+} // namespace
+
+void publish_race_direction(RaceDirectionCheck& check, RaceProgress& progress,
+                            const RaceRouteMotion& motion,
+                            std::vector<RaceProgressEvent>& events) {
+    if (!check.pending) return;
+    bool wrong = false;
+    const unsigned hysteresis = progress.wrong_way ? kWrongWayHysteresis : 0U;
+    if (!check.suppressed && (check.reset_height == 0 || motion.height >= check.reset_height) &&
+        angle_between(check.reference, motion.heading) + hysteresis >= kWrongWayAngle) {
+        if (!(std::fabs(motion.forward_speed * kMilesPerHourPerMetre) > kWrongWaySpeed)) {
+            wrong = progress.wrong_way;
+        } else {
+            // 430F74..431010 checks velocity independently. Only the
+            // initial transition to wrong way needs four wheels.
+            const auto velocity = track_angle(motion.vx, motion.vy);
+            wrong = angle_between(check.reference, velocity) + hysteresis >= kWrongWayAngle &&
+                    (progress.wrong_way || motion.support >= 4);
+        }
+    }
+    commit_direction(check, progress, wrong, events);
+}
+
 void step_race_progress(const RaceRoute& route,
                         const RaceRouteTrack& track,
                         RaceProgress& progress,
                         const float position[2],
                         float step_seconds,
-                        std::vector<RaceProgressEvent>& events) {
+                        std::vector<RaceProgressEvent>& events,
+                        RaceDirectionCheck* direction_check) {
+    if (direction_check) *direction_check = {};
     if (progress.finished) {
         return;
     }
@@ -1552,21 +1588,16 @@ void step_race_progress(const RaceRoute& route,
     progress.off_path = off_path;
     const float percent = progress.coordinate.fraction * kWrapWhole;
 
-    // 0x00430E00, with the step as heading and velocity.
-    const float dx = position[0] - progress.previous_position[0];
-    const float dy = position[1] - progress.previous_position[1];
-    const float travelled = std::sqrt(dy * dy + dx * dx);
     const int direction = route.reverse ? 1 : 0;
-    bool wrong_way = false;
+    RaceDirectionCheck check;
     unsigned int reference =
         track_angle(progress.coordinate.tangent[0], progress.coordinate.tangent[1]);
-    bool decided = false;
     int reset = -1;
     const float* where = progress.coordinate.position;
     // 0x00430E55..0x00430E91: the four types in this order, the first zone
     // found deciding.
     if (find_zone(track, kZoneNoWrongWay, direction, where) >= 0) {
-        decided = true;
+        check.suppressed = true;
     } else {
         const int forced = find_zone(track, kZoneWrongWay, direction, where);
         if (forced >= 0) {
@@ -1578,13 +1609,11 @@ void step_race_progress(const RaceRoute& route,
                 reset = find_zone(track, kZoneResetToPoint, direction, where);
             }
             if (reset >= 0) {
-                // 0x00427ED0 resets the car and answers 1 unless the zone's
-                // +0x14 height is not zero and the car's +0x68 is at or
-                // above it (0x00427ED9..0x00427EF6); on 1 the wrong-way
-                // test answers no (0x00430EDA..0x00430EDC). A position has
-                // no height, so a zone with a height is taken to reset as
-                // one without does. The car is not moved.
-                decided = true;
+                // 427ED0 suppresses wrong-way only below the zone's height.
+                // The track owner still needs the zone index to resolve placement.
+                const float height = track.zones[static_cast<std::size_t>(reset)].height;
+                check.suppressed = !direction_check || height == 0.0F;
+                check.reset_height = height;
                 if (reset != progress.zone) {
                     emit(RaceEventKind::reset_zone, reset, percent);
                 }
@@ -1592,31 +1621,23 @@ void step_race_progress(const RaceRoute& route,
         }
     }
     progress.zone = reset;
-    if (!decided) {
+    check.reference = reference;
+    check.pending = true;
+    check.lap = progress.lap;
+    check.event_index = events.size();
+    if (direction_check) {
+        *direction_check = check;
+    } else {
+        // A position-only replay has no separate actor or contact pass.
+        const float dx = position[0] - progress.previous_position[0];
+        const float dy = position[1] - progress.previous_position[1];
+        const float travelled = std::sqrt(dy * dy + dx * dx);
         if (travelled > 0.0F) {
-            const unsigned int heading = track_angle(dx, dy);
-            const unsigned int hysteresis = progress.wrong_way ? kWrongWayHysteresis : 0U;
-            const unsigned int off = angle_between(reference, heading) + hysteresis;
-            if (off >= kWrongWayAngle) {
-                const float speed = travelled / step_seconds;
-                if (!(std::fabs(speed * kMilesPerHourPerMetre) > kWrongWaySpeed)) {
-                    // 0x00430FF4: too slow to decide; the flag stays.
-                    wrong_way = progress.wrong_way;
-                } else {
-                    // The velocity test repeats the heading test for a
-                    // point that has no heading of its own, and the
-                    // wheel-contact gate is taken as met.
-                    wrong_way = true;
-                }
-            }
+            publish_race_direction(check, progress, {track_angle(dx, dy), dx, dy,
+                                   travelled / step_seconds, 0, 4}, events);
         } else {
-            wrong_way = progress.wrong_way;
+            commit_direction(check, progress, !check.suppressed && progress.wrong_way, events);
         }
-    }
-    if (wrong_way != progress.wrong_way) {
-        emit(wrong_way ? RaceEventKind::wrong_way_on : RaceEventKind::wrong_way_off, -1,
-             percent);
-        progress.wrong_way = wrong_way;
     }
 
     // 0x004338C0: every boundary in table order.

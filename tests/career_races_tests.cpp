@@ -300,6 +300,11 @@ int main(int argc,char** argv) {
             check(start.go_valid&&start.step_ticks-start.go_ticks>=2*kRaceTicksPerSecond&&
                 start.outcome==RaceOutcome::running);
             record();
+            if(run.session().is_time_trial()) {
+                const auto limit=run.session().time_limit_ticks();
+                check(limit>start.race_ticks&&run.session().time_left_ticks()==limit-start.race_ticks);
+                std::cout<<"TRIAL ticks="<<limit<<" elapsed="<<start.race_ticks<<'\n';
+            }
             check(run.arm_finish_probe(error));tick(false);
             check(run.session().timing().outcome==RaceOutcome::finished&&run.session().player_won());
             record();
@@ -343,12 +348,25 @@ int main(int argc,char** argv) {
                     if(run.session().is_drift())for(unsigned i=0;i<4;++i)
                         places[run.session().drift_competition().standings()[i].actor]=i+1;
                     CareerTournament result;result.event=event;result.round=round+1;
-                    for(unsigned i=0;i<round;++i)result.places[i]={{1,2,3,4}};
+                    for(unsigned i=0;i<round;++i)result.places[i]={{4,3,2,1}};
                     result.places[round]=places;
-                    bind_post_race_tournament(values,run.session(),result,places,{{0,1,2,3}},labels);
+                    const auto heat=values;
+                    bind_post_race_tournament(values,result);
+                    for(unsigned n=0;n<4;++n) {
+                        const auto key=std::to_string(n+1);
+                        for(const auto* field:{"Name","CarModel_","Time","Lead","BestLap_"})
+                            check(values.at(field+key)==heat.at(field+key));
+                        check(values.at("PointEarned_"+key)=="Points Earned: "+std::to_string(8-2*n));
+                        const auto id=result.order()[n];
+                        const auto finish=std::to_string(places[id]);
+                        check(values.at("OverallName"+key)==heat.at("Name"+finish));
+                        check(values.at("OverallCarModel_"+key)==heat.at("CarModel_"+finish));
+                        check(values.at("OverallTotalPoints_"+key)==values.at("TotalPoints_"+finish));
+                        check(values.at("TotalPoints_"+finish)=="Total Points: "+std::to_string(result.totals()[id]));
+                    }
                     check(values.at("Name1")==player_name&&values.at("PlayerRow")=="1"&&
                         !values.at("Name2").empty()&&!values.at("Name3").empty()&&!values.at("Name4").empty());
-                    menu.tournament(next,places[0]==1);
+                    menu.tournament(result.outcome(true),places[0]==1);
                 }
                 menu.animate();
                 FrontendUiFrame ui;
@@ -402,13 +420,17 @@ int main(int argc,char** argv) {
             for(const auto* failed:{"engine:","effects:","remote0:","remote1:","remote2:","music:",
                                    "turbo:","remote Turbo","traffic:","small props:","collision:","cues:","cue sample "})
                 if(diagnostic.find(failed)!=std::string::npos)throw std::runtime_error(diagnostic);
-            const RacePersistentPayload payload{scene.car_bytes(),run.persistent_bytes(),
-                scene.track().contacts.memory.resident_bytes,scene.cache_bytes(),sound.resident_bytes(),hud.rgba.size()};
+            RacePersistentPayload payload{0,run.persistent_bytes(),0,0,sound.resident_bytes(),hud.rgba.size()};
+            const bool fits=scene.prepare_payload(run.session(),payload,error);
             std::cout<<"RACE_PAYLOAD "<<payload.description()<<std::endl;
+            check(fits);
             check(check_race_persistent_payload(payload,error));
             // Include the actual two-frame command reservations. A scene-only
             // upload sum missed these and passed while the Switch refused HUD.
             RaceGpuFrame frame;check(scene.frame(run.session(),frame,error));
+            if(payload.commands!=scene.cache_bytes())
+                throw std::runtime_error("race admission missed first-frame storage: "+
+                    std::to_string(payload.commands)+" vs "+std::to_string(scene.cache_bytes()));
             const auto& commands=frame.commands;
             DrawExecutionPlan plan;check(plan_draw_execution(commands,plan,error));
             SceneMemoryRequirement need;

@@ -54,7 +54,7 @@ bool LanLink::retired_peer(const LanAddress& address,std::uint32_t nonce,std::ui
 void LanLink::release_lobby_peer(std::uint64_t now)noexcept {
     retire_peer(peer_,peer_nonce_,now);peer_={};peer_known_=false;peer_nonce_=0;
     local_ready_=remote_ready_=false;guest_ride_ready_=false;guest_ride_={};race_options_.rides[1]={};
-    have_input_=false;remote_={};input_sequence_=0;last_input_=0;last_heartbeat_=0;++room_revision_;
+    reset_input_={};have_input_=false;remote_={};input_sequence_=0;last_input_=0;last_heartbeat_=0;++room_revision_;
     // A new attempt may reuse the same UDP endpoint. Rotate the opaque room
     // session so delayed old ready/input/bye packets cannot bind that attempt.
     if(!++session_)session_=1;
@@ -106,6 +106,8 @@ bool LanLink::poll(std::uint64_t now,std::string& error){
         if(host_&&message.kind==LanMessageKind::input){
             last_receive_=now;
             if(!have_input_||lan_newer(message.sequence,input_sequence_)){
+                if(have_input_&&now-last_input_>250000)reset_input_={};
+                reset_input_.observe(message.input);
                 have_input_=true;input_sequence_=message.sequence;remote_=message.input;last_input_=now;
             }
         }else if(!host_&&message.kind==LanMessageKind::snapshot){
@@ -161,7 +163,15 @@ bool LanLink::publish(const LanRaceFrame& frame,std::string& error){
 }
 GamepadState LanLink::remote_input(std::uint64_t now)const noexcept {
     if(have_input_&&now>=last_input_&&now-last_input_<=250000)return remote_;
-    GamepadState safe;safe.connected=true;safe.buttons=gamepad_button_bit(GamepadButton::trigger_left);return safe;
+    GamepadState safe;safe.connected=true;safe.forced_stop=true;
+    safe.buttons=gamepad_button_bit(GamepadButton::trigger_left);return safe;
+}
+GamepadState LanLink::take_remote_input(std::uint64_t now) noexcept {
+    const auto sample=remote_input(now);
+    if(sample.forced_stop) {
+        reset_input_={};return sample;
+    }
+    return reset_input_.take(sample);
 }
 bool LanLink::take_snapshot(LanRaceFrame& out,std::uint32_t* input_ack){
     if(!snapshot_count_)return false;

@@ -12,6 +12,34 @@
 #include <stdexcept>
 namespace nfsu {
 struct RaceParticleBirthProbe {
+    static bool flame_admission(RaceParticles& p,bool secondary) {
+        p.reset();
+        // First dry flame at 64 m on the captured approach. Only this
+        // pair is in range, so two free slots must admit both layers.
+        VehicleVec3 near_eye{-280,-871,33},far_eye{5000,5000,5000};
+        const auto eye=secondary?far_eye:near_eye;
+        const auto other=secondary?&near_eye:nullptr;
+        p.water_count_=kRaceWaterPool-2;
+        p.advance_environment_phase(1,eye,other,true);
+        const bool occupied=p.live_count()==kRaceWaterPool;
+        p.advance_environment_phase(1,eye,other,false);
+        unsigned a=0,b=0;
+        p.visit_environment([&](const RaceParticle& e) {
+            if(e.atlas!=RaceParticleAtlas::fire)return;
+            const auto& at=p.emitters_[e.environment_source].origin;
+            if(std::abs(at.x+281.402)>.1||std::abs(at.y+935.02)>.1)return;
+            if(at.z<33.55)++a;else ++b;
+        });
+        const bool both=occupied && a==1 && b==1 && p.water_count_==kRaceWaterPool-2;
+        auto count=p.live_count();
+        p.advance_environment(1,eye,other);
+        const bool once=count==p.live_count();
+        p.reset();p.advance_environment_phase(1,far_eye,nullptr,true);
+        const bool no_reserve=p.live_count()==0;
+        p.advance_environment_phase(1,far_eye,nullptr,false);
+        p.reset();
+        return both && once && no_reserve;
+    }
     static unsigned native_water_index(const NativeWaterMotionCase& row) {
         // Motion fixtures sort names; birth fixtures retain production preset order.
         const auto birth=std::find_if(kNativeWaterBirthCases.begin(),kNativeWaterBirthCases.end(),
@@ -50,6 +78,8 @@ void check_national_rail_wire(const std::filesystem::path& root) {
         RaceParticles site;
         std::string error;
         check(site.load_environment(image,error),error);
+        for(bool secondary:{false,true})
+            check(RaceParticleBirthProbe::flame_admission(site,secondary),"continuous fire under spray saturation");
         unsigned emitted=0, peak=0;
         bool saw_mixed_source_order=false;
         bool released_after_saturation=false;
@@ -282,9 +312,9 @@ void inspect(const RecordedCommands& commands,std::uint64_t tick,bool shaded,std
                 if(tick==0) {
                     const auto& resources=commands.resource_table().resources;
                     const auto& packed=resources.at(d.texture_resource);
-                    check(packed.texture.width==512 && packed.texture.height==512,"water atlas dimensions");
-                    const std::array<std::array<unsigned,2>,9> origins{{
-                        {0,128},{0,256},{256,0},{0,384},{0,0},{128,384},{64,384},{128,128},{256,256}
+                    check(packed.texture.width==512 && packed.texture.height==576,"water atlas dimensions");
+                    const std::array<std::array<unsigned,2>,13> origins{{
+                        {0,128},{0,256},{256,0},{0,384},{0,0},{128,384},{0,512},{128,512},{256,512},{256,384},{64,384},{128,128},{256,256}
                     }};
                     for(std::size_t layer=0;layer<origins.size();++layer) {
                         const auto& layout=kRaceParticleAtlases[layer];
@@ -317,8 +347,11 @@ void inspect(const RecordedCommands& commands,std::uint64_t tick,bool shaded,std
     for(std::size_t i=0;i<commands.reflection_draw_count();++i) {
         const auto& draw=commands.reflection_draw(i);
         if(draw.name.find("wet lamp ")==0) {
-            ++lamps;check(race_effect_fast_marker(draw,draw.material)==4,"wet lamp lost unlit specialization");
-            material_frame(draw,draw.material,commands.frame,commands.resource_table(),images);
+            ++lamps;
+            const auto m=race_effect_gpu_material(draw,draw.material);
+            check(!race_effect_fast_marker(draw,draw.material) && m.alpha[3]==5 &&
+                m.environment_color[0]==110 && m.environment_color[1]==100 && m.environment_color[2]==75 &&
+                m.alpha[0]>0 && m.alpha[0]<=150.F/255,"wet lamp lost reflected type-9 RGBA");
         }
     }
         std::cout<<"RACE_EFFECT tick="<<tick<<" static="<<statics<<" static_world="<<world_statics<<" dynamic="<<dynamics<<" zero_particles="<<skipped
@@ -556,7 +589,9 @@ int main(int argc,char** argv) {
             ++step.step;gentle.advance(step,race.session().spec(),10,0,&world);
             check(sparks.spark_count()>2 && gentle.spark_count()==0,
                   "solid wall scrape lost its authored burst at zero post-contact speed");
-            check(sparks.spark(0).origin.z==5,"wall spark lost the collision witness");
+            check(std::abs(sparks.spark(0).origin.z-5)<1e-5 &&
+                  sparks.spark(0).effect==RaceParticleEffect::wall_glow,
+                  "wall glow lost the collision witness");
             RacePairFrame contact;
             contact.count=1;
             auto& bumper=contact.pairs[0].contact;

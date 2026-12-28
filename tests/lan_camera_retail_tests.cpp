@@ -1,5 +1,6 @@
 #include "nfsu/lan_link.h"
 #include "nfsu/lan_scene.h"
+#include "nfsu/memory_budget.h"
 #include "nfsu/race_result.h"
 #include "nfsu/race_finish_flow.h"
 #include "nfsu/lan_results.h"
@@ -19,6 +20,10 @@ namespace nfsu {
 // Supplied terminal records after real GO/physics. This is a presentation
 // diagnostic, not an earned victory or a change to gameplay termination.
 struct RaceWorldContactProbe {
+    static void brake(const RaceSession& input,double value) {
+        auto& world=const_cast<RaceSession&>(input);
+        world.service_brake_=value;world.animation_.braking=value>0;
+    }
     static void lap_publication(const RaceSession& input,unsigned lap,bool retirement=false) {
         auto& world=const_cast<RaceSession&>(input);auto& timing=world.timing_;
         ++timing.step;timing.race_ticks=lap==1?210000:460000;
@@ -28,6 +33,9 @@ struct RaceWorldContactProbe {
             row.lap_ticks[1]=200000+int(actor)*10000;row.lap_total_ticks[1]=row.lap_ticks[1];
             if(lap==2){row.lap_ticks[2]=240000+int(actor)*10000;row.lap_total_ticks[2]=row.lap_ticks[1]+row.lap_ticks[2];}
             row.crossing_ticks[0]=timing.race_start_ticks+row.lap_total_ticks[lap];
+            row.lap_shown_valid=lap==1;
+            row.lap_shown_since=lap==1?row.crossing_ticks[0]+int(1-actor)*20:0;
+            row.lap_shown_ticks=lap==1?row.lap_ticks[1]:0;
             row.best_split_ticks[std::size_t(world.course_.route.finish)]=row.lap_ticks[1];
             if(lap==2){row.status=RacerStatus::normal_completion;row.finish_valid=true;row.position=int(actor+1);row.finish_ticks=row.lap_total_ticks[2];}
         }
@@ -102,6 +110,119 @@ void verify_statistics_menu(const RaceSession& session,const RaceResultStatistic
         menu.update(switch_row);
     }
 }
+// Use both production owners, real controls and the route crossing. Only
+// advance the lap number so the grid's first line is the final one. Do not
+// seed crossing events, standings, timestamps or results.
+void verify_two_human_finish(const std::filesystem::path& root) {
+    for(bool split:{false,true})for(unsigned winner:{1U,0U}) {
+        auto world=std::make_unique<LanRaceWorld>();
+        std::string error;LanRaceOptions options;options.laps=1;
+        require(split?world->load_local(root,1,0,QuickRaceMode::circuit,options,error):
+                      world->load(root,error,options),error);
+        auto& session=world->session();const auto& t=session.timing();
+        std::array<GamepadFrame,2> pad{};
+        for(auto& p:pad)p.pads[0].connected=true;
+        for(unsigned i=0;i<500&&!t.go_valid;++i)require(world->advance(pad,error),error);
+        require(t.go_valid&&t.racers.size()==2&&session.rival(0).timing().racers.size()==1,
+                "two-human timing owner and independent guest clock");
+        for(unsigned actor=0;actor<2;++actor) {
+            auto& progress=const_cast<RaceProgress&>((actor?session.rival(0):session).progress());
+            require(progress.lap==-1,"Olympic Square grid must be before the line");
+            progress.lap=0;
+        }
+        // Identical stock Civics. Change the second throttle onset to
+        // reverse their order while keeping the quantized stamps equal.
+        for(unsigned i=0;i<150&&t.outcome==RaceOutcome::running;++i) {
+            if(i==14)pad[0].pads[0].buttons=gamepad_button_bit(GamepadButton::trigger_right);
+            if(i==(winner?0U:11U))pad[1].pads[0].buttons=gamepad_button_bit(GamepadButton::trigger_right);
+            require(world->advance(pad,error),error);
+        }
+        const auto& a=t.racers[0];const auto& b=t.racers[1];
+        const float p0=session.progress().previous_percent,p1=session.rival(0).progress().previous_percent;
+        require(t.outcome==RaceOutcome::finished&&a.finish_valid&&b.finish_valid&&a.finish_step==b.finish_step&&
+                a.finish_ticks==b.finish_ticks&&(winner?p1>p0:p0>p1),"same-step crossing with known leader");
+        std::cout<<"two-human split="<<split<<" expected winner="<<winner<<" places="<<a.position<<','<<b.position
+                 <<" times="<<a.finish_ticks<<','<<b.finish_ticks<<'\n';
+        require(t.racers[winner].position==1&&t.racers[1-winner].position==2&&
+                session.standings().position(winner)==1&&post_race_two_human_order(session)[0]==winner,
+                "authoritative two-human finish must rank by progress");
+        // The shortened run skipped the start crossing. Supply the missing
+        // positive splits, leaving actual finish stamps and places intact.
+        RaceWorldContactProbe::lap(session,0,a.finish_ticks);
+        RaceWorldContactProbe::lap(session,1,b.finish_ticks);
+        RaceResultStatistics stats;stats.observe(session);
+        require(stats.sample(winner).positions[1]==1&&stats.sample(1-winner).positions[1]==2,
+                "simultaneous final lap follows classified order on both owners");
+        if(split) {
+            require(session.style().item(13).total==(winner?0:500)&&
+                    session.rival(0).style().item(13).total==(winner?500:0),"split winner earns VICTORY");
+            continue;
+        }
+        LanMessage sent,received;sent.kind=LanMessageKind::snapshot;sent.frame=world->snapshot();
+        write_lan_statistics(sent.frame,stats);
+        std::vector<std::uint8_t> bytes;
+        require(lan_encode(sent,bytes,error)&&lan_decode(bytes.data(),bytes.size(),received,error),error);
+        for(unsigned local=0;local<2;++local) {
+            LanRaceView view;
+            require(view.open(session,world->cameras(local),local,error,&world->host_hull())&&
+                    view.apply(local?received.frame:sent.frame,1./60,error),error);
+            const auto& player=view.session();
+            const auto report=post_race_two_human_report(player,{},{{"Local","Remote"}});
+            RaceResultStatistics imported;
+            require(read_lan_statistics(local?received.frame:sent.frame,local,imported),"read finish samples");
+            const auto detail=imported.values(player,"Local");
+            require(detail.at("PositionAfterEachLap_1")==report.at("PlayerRow")&&
+                    detail.at("Data_7")==std::string(local==winner?"1":"0"),"guest remaps the sole final lap leader");
+            require(player.player_won()==(local==winner)&&post_race_two_human_order(player)[0]==(local!=winner)&&
+                    report.at("PlayerRow")==std::string(local==winner?"1":"2"),
+                    "host and guest agree on winner after local actor remap");
+        }
+    }
+    std::cout<<"PASS simultaneous split and LAN finishes in both actor orders\n";
+}
+
+void check_split_ranks(const RaceSession& world,const RaceHudAtlas& atlas) {
+    const auto same=[](const RaceHudFrame& a,const RaceHudFrame& b) {
+        return a.quads&&a.quads==b.quads&&!std::memcmp(a.vertices.data(),b.vertices.data(),a.quads*4*sizeof(TrackVertex));
+    };
+    auto actual=std::make_unique<RaceHudFrame>(),expected=std::make_unique<RaceHudFrame>();
+    auto& order=const_cast<RaceStandings&>(world.standings());
+    const auto saved=order;
+    for(unsigned actor:{0U,1U}) {
+        const auto draw=[&](RaceHudFrame& frame) {
+            frame={};build_race_hud_frame(world,atlas,640,720,frame,false,actor);
+        };
+        if(world.is_drag()) {
+            const unsigned other=1-actor;
+            auto& row=const_cast<RaceRacerTiming&>(world.timing().racers[other]);
+            const auto before=row;
+            for(auto reason:{RacerStatus::totalled,RacerStatus::blown_engine,RacerStatus::normal_completion}) {
+                const unsigned place=reason==RacerStatus::normal_completion?1:2;
+                RaceWorldContactProbe::terminal(world,other,reason,place);
+                order.order[place-1]=other;order.order[2-place]=actor;draw(*expected);
+                std::swap(order.order[0],order.order[1]);draw(*actual);
+                require(same(*actual,*expected),"Drag survivor HUD reserves the other driver's assigned place");
+                row=before;
+            }
+        } else if(world.is_drift()) {
+            auto& first=const_cast<RaceStyleItem&>(world.style().item(0)).total;
+            auto& second=const_cast<RaceStyleItem&>(world.rival(0).style().item(0)).total;
+            const auto a=first,b=second;
+            for(float tie:{0.F,100.F}) {
+                // A sub-point lead has the same displayed integer scores.
+                first=tie+.5F;second=tie;draw(*expected);
+                first=tie;draw(*actual);
+                require(same(*actual,*expected)&&post_race_drift_position(world,actor)==actor+1,
+                        "tied Drift HUD and results keep actor zero first");
+                second=tie+.5F;draw(*actual);
+                require(!same(*actual,*expected)&&post_race_drift_position(world,actor)==2-actor,
+                        "Drift reverses the table on an actual lead");
+            }
+            first=a;second=b;
+        }
+    }
+    order=saved;
+}
 void verify_authoritative_network_statistics(const std::filesystem::path& root) {
     std::string error;LanLink host,guest;auto clock=now_us();LanRaceOptions options;
     require(host.host(0,0x265a001U,clock,error)&&guest.join("127.0.0.1",host.port(),0x265a002U,clock,error),error);
@@ -139,6 +260,18 @@ void verify_authoritative_network_statistics(const std::filesystem::path& root) 
         for(unsigned local=0;local<2;++local) {
             require(views[local].apply(local?received:sent,1./60,error),error);
             require(read_lan_statistics(local?received:sent,local,visible[local]),"normal result binding rejected authoritative statistics");
+            const auto& shown=views[local].session();
+            for(unsigned i=0;i<2;++i) {
+                const auto& source=authority.session();
+                const auto expected=race_lap_hud_snapshot(source.course().route,source.timing(),i^local);
+                const auto actual=race_lap_hud_snapshot(shown.course().route,shown.timing(),i);
+                RaceLapHudPanel wanted,got;
+                build_race_lap_hud_panel(expected,RaceLapHudStyle::native5,wanted);
+                build_race_lap_hud_panel(actual,RaceLapHudStyle::native5,got);
+                require(actual.hold_valid==expected.hold_valid&&actual.held_since==expected.held_since&&
+                        actual.held_ticks==expected.held_ticks&&got.current_held==wanted.current_held&&
+                        got.fields[0].text==wanted.fields[0].text,"LAN lap hold differs from the authority");
+            }
             if(!check)continue;
             const auto& state=views[local].session();const auto order=post_race_two_human_order(state);
             verify_statistics_menu(state,visible[local],order);
@@ -179,6 +312,14 @@ void verify_authoritative_network_statistics(const std::filesystem::path& root) 
     require(std::abs(physical.player_metres()-before-100)<1e-9,"600 supplied10m/s world steps must add100metres despite5-step snapshot spacing");
     for(unsigned lap=1;lap<=2;++lap) {
         RaceWorldContactProbe::lap_publication(authority.session(),lap);physical.observe(authority.session());publish(lap==2);
+        if(lap==1) {
+            // Skip all intermediate packets. The first car crossed earlier,
+            // including a backdate that must not age its presentation hold.
+            for(unsigned n=0;n<32;++n)RaceWorldContactProbe::constant_motion(authority.session());
+            publish(false);
+            for(unsigned n=0;n<150;++n)RaceWorldContactProbe::constant_motion(authority.session());
+            publish(false);
+        }
     }
     RaceWorldContactProbe::lap_publication(authority.session(),2,true);physical.observe(authority.session());
     require(authority.snapshot().cars[0].place==2&&authority.snapshot().cars[1].place==1,
@@ -187,15 +328,133 @@ void verify_authoritative_network_statistics(const std::filesystem::path& root) 
     std::cout<<"PASS authoritative network statistics, skipped snapshots, both menus and terminal rank\n";
 }
 }
+void verify_world_presentation(const std::filesystem::path& root) {
+    std::string error;
+    {
+        auto world=std::make_unique<LanRaceWorld>();auto scene=std::make_unique<LanScene>();
+        LanRaceOptions options;options.rides[0].car=bin_hash("240SX");options.rides[1].car=bin_hash("CIVIC");
+        options.laps=1;
+        require(world->load_local(root,2,0,QuickRaceMode::sprint,options,error),error);
+        require(scene->load_local(root,2,0,QuickRaceMode::sprint,options,world->models(),error),error);
+        // The chase camera beyond the sprint finish enters zone 707.
+        // Check submitted geometry, not just the union's table.
+        const auto& track=scene->track();
+        unsigned backed=0;
+        for(const auto& instance:track.scene.instances)backed+=instance.section_number==724;
+        require(track.track_number==1102&&backed,"sprint backing lacks section 724");
+        unsigned seen=0;
+        for(unsigned player:{0U,1U}) {
+            auto& camera=const_cast<ChaseCameraView&>((player?world->session().rival(0):world->session()).camera());
+            camera.eye={2310,-430,67};camera.forward={0,-1,0};camera.up={0,0,1};
+            camera.heading=0xc000;camera.pitch=0;camera.fov=16384;
+            RaceGpuFrame frame;auto hud=std::make_unique<RaceHudFrame>();
+            require(scene->split_frame(world->session(),player,frame,*hud,error),error);
+            require(scene->check_local_budget(world->session(),0,error),error);
+            unsigned draws=0;
+            for(std::size_t i=0;i<frame.track_draws;++i) {
+                const auto d=frame.commands.draw_view(i);
+                if(d.instance<track.scene.instances.size()&&track.scene.instances[d.instance].section_number==724)++draws;
+            }
+            require(validate_recorded_commands(frame.commands,error),error);
+            const auto& commands=frame.commands;
+            require(deko_static_package_fits(commands.static_track_instance_count(),
+                commands.static_track_definition_count(),commands.draw_count()-commands.static_track_draw_count(),
+                scene->draw_capacity()),"sprint backing exceeds Switch command capacity");
+            seen+=draws>0;
+        }
+        require(seen==2,"missing section 724 in split sprint");
+    }
+    {
+        // A solo non-winner shot exposes the player's rear lenses.
+        // Change only last brake input with the same authored pose.
+        auto solo=std::make_unique<RaceGpuScene>();solo->set_race_visuals(true);
+        solo->set_wet_road_reflections(true);
+        require(solo->set_original_draw_distance(true),error);
+        require(solo->load(posix_file_system(),root,error,nullptr,nullptr,false,true,true,nullptr,nullptr,1),error);
+        auto run=std::make_unique<RaceRun>();
+        require(run->start(root,solo->track(),error),error);
+        const auto& session=run->session();
+        RacePersistentPayload payload;
+        payload.course=run->persistent_bytes();
+        require(solo->prepare_payload(session,payload,error),error);
+        const auto full=payload.commands;
+        // Exercise the exact same scene with a one-byte deficit. Only
+        // the optional CPU corner cache may be evicted to make room.
+        payload.hud=kPersistentBudgetPlaceholder-payload.total()+1;
+        require(solo->prepare_payload(session,payload,error),error);
+        require(payload.commands<full&&payload.commands==solo->cache_bytes(),"corner cache not reclaimed");
+        payload.hud+=kPersistentBudgetPlaceholder-payload.total();
+        require(solo->prepare_payload(session,payload,error)&&payload.total()==kPersistentBudgetPlaceholder,
+                "exact final budget should fit");
+        ++payload.hud;
+        require(!solo->prepare_payload(session,payload,error)&&error.find("race persistent payload exceeds")==0,
+                "one byte over final budget accepted");
+        payload.hud=0;
+        require(solo->prepare_payload(session,payload,error),error);
+        auto& timing=const_cast<RaceTimingState&>(session.timing());
+        timing.outcome=RaceOutcome::finished;timing.racers[0].position=2;
+        require(solo->load_finish_scene(posix_file_system(),root,session,"L1RA",0,error),error);
+        const auto lamps=[&](double time,double brake) {
+            RaceWorldContactProbe::brake(session,brake);
+            RaceGpuFrame frame;
+            solo->set_finish_scene_seconds(time);
+            require(solo->frame(session,frame,error),error);
+            std::vector<float> colors;
+            for(std::size_t i=0;i<frame.commands.draw_count();++i) {
+                const auto d=frame.commands.draw_view(i);
+                if(d.definition.name=="race-glow/tail"&&
+                   frame.commands.resource_table().resources.at(d.definition.texture_resource).name=="race-glow/original-tail")
+                    colors.push_back(d.material.alpha[0]);
+            }
+            return colors;
+        };
+        bool lit=false;
+        for(unsigned i=0;i<=60&&!lit;++i) {
+            const auto off=lamps(i*.25,0);
+            for(float alpha:off)lit|=alpha>0;
+            require(off==lamps(i*.25,1),"ending glow depends on the last human brake input");
+        }
+        require(lit,"no visible lights in ending pose");
+        std::cout<<"PASS split sprint backing, final budget and ending brake lights\n";
+    }
+}
 int main(int argc,char** argv){
     try {
-        require(argc==2,"usage: nfsu_lan_camera_retail_tests RETAIL_ROOT");
+        const bool world_only=argc==3&&std::string(argv[2])=="--world";
+        const bool finish_only=argc==3&&std::string(argv[2])=="--finish-order";
+        require(argc==2||finish_only||world_only,"usage: nfsu_lan_camera_retail_tests RETAIL_ROOT [--finish-order|--world]");
         const auto root=std::filesystem::u8path(argv[1]);std::string error;
+        if(!finish_only)verify_world_presentation(root);
+        if(world_only)return 0;
+        verify_two_human_finish(root);
+        if(finish_only)return 0;
         for(const auto& row:kNativeFinishNis) {
             unsigned selected=0;
             require(select_race_finish_scene(posix_file_system(),root,row.racers,row.place,row.track,row.variant,selected,error,row.humans),error);
             require(selected==row.scene,"original PC finish NIS branch/playlist must match native execution");
         }
+        for(unsigned turbo_slot=0;turbo_slot<2;++turbo_slot) {
+            LanRaceOptions stock;stock.rides[turbo_slot].car=bin_hash("RX7");
+            stock.rides[1-turbo_slot].car=bin_hash("CIVIC");
+            auto authority=std::make_unique<LanRaceWorld>();
+            require(authority->load(root,error,stock),error);
+            for(unsigned local=0;local<2;++local) {
+                LanRaceView view;
+                require(view.open(authority->session(),authority->cameras(local),local,error,&authority->host_hull()),error);
+                auto scene=std::make_unique<LanScene>();
+                require(scene->load(root,stock,authority->models(),local,error),error);
+                require(scene->atlas().boost_ready==(local==turbo_slot),"factory turbo art must follow the local stock car");
+                auto snap=authority->snapshot();
+                RaceHudFrame before,after;RaceGpuFrame gpu;
+                require(view.apply(snap,1./60,error)&&scene->frame(view,gpu,before,error),error);
+                snap.cars[local].turbo=.5F;
+                require(view.apply(snap,1./60,error)&&scene->frame(view,gpu,after,error),error);
+                require(before.quads==after.quads&&
+                        bool(std::memcmp(before.vertices.data(),after.vertices.data(),before.quads*4*sizeof(TrackVertex)))==
+                        (local==turbo_slot),"pressure moves only a factory turbo needle");
+            }
+        }
+        std::cout<<"PASS stock RX7 boost and Civic control in both LAN slots\n";
         LanRaceOptions options;options.rides[0].car=bin_hash("TIBURON");options.rides[1].car=bin_hash("GOLF");
         LanLink host,guest;auto clock=now_us();
         require(host.host(0,0x25ca001U,clock,error)&&host.configure_race(options,false,error),error);
@@ -219,6 +478,7 @@ int main(int argc,char** argv){
             scenes[local]=std::make_unique<LanScene>();
             require(scenes[local]->load(root,host.race_options(),world.models(),local,error),error);
         }
+        std::array<RaceMinimapState,2> map_history{};
         unsigned failures=0,snapshots=0;
         for(unsigned pov=0;pov<3;++pov){
             GamepadState remote;remote.connected=true;
@@ -240,7 +500,14 @@ int main(int argc,char** argv){
             for(unsigned local=0;local<2;++local){
                 require(views[local].apply(local?received:sent,1./60,error,false,pov!=0),error);
                 RaceGpuFrame gpu;RaceHudFrame hud;
-                require(scenes[local]->frame(views[local],gpu,hud,error)&&validate_recorded_commands(gpu.commands,error),error);
+                require(scenes[local]->frame(views[local],gpu,hud,error,local!=0)&&validate_recorded_commands(gpu.commands,error),error);
+                RaceHudFrame base;
+                build_race_hud_frame(views[local].session(),scenes[local]->atlas(),1280,720,base,local!=0);
+                const auto count=base.quads;
+                require(append_race_minimap(views[local].session(),scenes[local]->atlas(),1280,720,map_history[local],base)&&
+                        base.quads>count&&hud.quads==base.quads&&hud.metric_speed==bool(local)&&
+                        !std::memcmp(hud.vertices.data(),base.vertices.data(),base.quads*4*sizeof(TrackVertex)),
+                        "LAN local units and route geometry");
                 const auto& camera=views[local].session().camera();
                 const auto& projection=gpu.commands.frame.projection;
                 const float expected=native_vertical(camera.fov);
@@ -284,7 +551,11 @@ int main(int argc,char** argv){
                 require(scenes[local]->frame(views[local],gpu,actual,error),error);
                 if(terminal.cars[local].finished||terminal.cars[local].status!=0)
                     build_race_over_frame(scenes[local]->atlas(),local?second_seconds:first_seconds,1280,720,expected,"Race Over");
-                else build_race_hud_frame(views[local].session(),scenes[local]->atlas(),1280,720,expected);
+                else {
+                    build_race_hud_frame(views[local].session(),scenes[local]->atlas(),1280,720,expected);
+                    require(append_race_minimap(views[local].session(),scenes[local]->atlas(),1280,720,map_history[local],expected),
+                            "LAN nonterminal reference map");
+                }
                 const bool phase=actual.quads==expected.quads&&
                     !std::memcmp(actual.vertices.data(),expected.vertices.data(),actual.quads*4*sizeof(TrackVertex));
                 std::cout<<(phase?"PASS":"FAIL")<<" network finish phase local="<<local<<" seconds="<<(local?second_seconds:first_seconds)<<'\n';
@@ -354,8 +625,25 @@ int main(int argc,char** argv){
             std::array<GamepadFrame,2> input;for(auto& pad:input)pad.pads[0].connected=true;
             for(unsigned i=0;i<500&&!local_world->session().timing().go_valid;++i)require(local_world->advance(input,error),error);
             require(local_world->session().timing().go_valid,"local finish diagnostic did not reach real GO");
+            for(unsigned player:{0U,1U}) {
+                RaceHudFrame hidden;
+                hidden.vertices[12].px=-7654;
+                build_race_hud_frame(local_world->session(),local_scene->atlas(),640,720,hidden,false,player,true);
+                require(hidden.quads==3&&!hidden.shown_drift_notice&&hidden.vertices[12].px==-7654,
+                        "hidden split HUD must generate only GO!");
+                if(mode==QuickRaceMode::drift)
+                    require(hidden.drift_clock.initialized,"hidden drift must still advance transitions");
+                if(mode==QuickRaceMode::drag) {
+                    RaceResultStatistics stats;
+                    std::array<RaceStatisticsSample,4> measured{};measured[player].top=20;
+                    stats.replace_samples(measured,1);
+                    require(stats.values(local_world->session(),"car",player,true).at("Data_3")=="72.00 KM/H",
+                            "metric Drag top speed in both slots");
+                }
+            }
             for(auto& pad:input)pad.pads[0].buttons=gamepad_button_bit(GamepadButton::trigger_right);
             for(unsigned i=0;i<60;++i)require(local_world->advance(input,error),error);
+            check_split_ranks(local_world->session(),local_scene->atlas());
             const auto check_local=[&](double first,double second) {
                 for(const auto layout:{SplitLayout::stacked,SplitLayout::side_by_side})for(unsigned player:{1U,0U}) {
                     RaceGpuFrame gpu;RaceHudFrame actual,expected;

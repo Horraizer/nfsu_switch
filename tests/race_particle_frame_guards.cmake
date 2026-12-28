@@ -34,10 +34,12 @@ endforeach()
 # The native DRIVER_MALE cutout binding changes the car behind the particles.
 # Restoring only DRIVER reproduces both prior frames; signed RGB(on-off),
 # controller state and the actual live-particle coverage remain identical.
-if(NOT frame_on STREQUAL "86efa9c14af6bed7af612366621a1f8f72d065900df3a4f53fe15241f3d93e52")
+# Replayed after the scene and vehicle lighting updates. Verify both
+# complete images in addition to the independent physics and smoke checks.
+if(NOT frame_on STREQUAL "4d66bd96f7fa7d6a3c7662040bd13d7a6dc60efc293624d7498041754d439e66")
     message(FATAL_ERROR "Retail smoke frame changed: ${frame_on}")
 endif()
-if(NOT frame_off STREQUAL "2ed0ac14d13d7de0e8b419ffab6f21f4b5c47e76aa762659b08deeeb494c7135")
+if(NOT frame_off STREQUAL "22ef805933367206d3a7f917c73e19cc673fa589a942bc7527c39948971b37b5")
     message(FATAL_ERROR "Retail no-particle scene changed: ${frame_off}")
 endif()
 if(frame_on STREQUAL frame_off)

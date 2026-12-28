@@ -4,6 +4,7 @@
 #include "nfsu/player_powertrain.h"
 #include <iostream>
 #include <limits>
+#include <memory>
 #include <cmath>
 #include <cstring>
 
@@ -306,6 +307,10 @@ struct RaceWorldContactProbe {
             world->real_frame_seconds_=dt;
             const auto before=world->timing().now_ticks;
             if(world->next_world_frame_seconds()!=float(dt)||!world->advance({},error))return false;
+            // A world without a crash camera (including Drift) still advances
+            // 60 Hz visual phases in world time, not one frame per pad sample.
+            const auto frames=(i+1)+(i+1)/2;
+            if(world->world_visual_frame()!=frames||world->rival(0).world_visual_frame()!=frames)return false;
             if(world->world_frame_seconds()!=dt || world->rival(0).world_frame_seconds()!=dt ||
                world->timing().now_ticks-before!=std::lround(dt*4000) ||
                world->rival(0).timing().now_ticks!=world->timing().now_ticks)return false;
@@ -1170,6 +1175,46 @@ int main() {
         const auto current=world.timing().step;
         check(!world.advance_planned({},batch,error)&&world.timing().step==current,
               "stale planner packet cannot advance a second time");
+    }
+    // The original starts the world before the loading screen releases
+    // the intro. Count simulation time once, even when the last asset
+    // arrives later than the minimum hold.
+    {
+        auto early=std::make_unique<RaceSession>(course);
+        auto late=std::make_unique<RaceSession>(course);
+        check(early->start(error,nullptr,.9F,.5F,0,4.F)&&late->start(error,nullptr,.9F,.5F,0,4.F),
+              "load gate fixtures start");
+        check(!early->set_loading_elapsed_us(~std::uint64_t{0}),"invalid elapsed sample ignored");
+        check(early->set_loading_elapsed_us(700000)&&late->set_loading_elapsed_us(3250000),
+              "record readiness before first world step");
+        const auto run_gate=[&](RaceSession& race,unsigned minimum){
+            unsigned frames=0;
+            while(race.timing().stage==RaceStage::none&&frames<250){
+                check(race.advance({},error),"pre-scene world step");
+                ++frames;
+            }
+            check(frames==minimum/67+2&&race.start_cinematic()&&!race.timing().go_valid,
+                  "world starts the camera only after both readiness and minimum hold");
+            check(!race.set_loading_elapsed_us(4500000),"cannot retime a running scene");
+            check(race.skip_start_cinematic()&&race.start_scene_ticks()==2000,
+                  "skipping the camera preserves its release point");
+            const auto release=race.timing().now_ticks;
+            for(unsigned i=0;i<180&&!race.timing().go_valid;++i)
+                check(race.advance({},error),"countdown after load gate");
+            check(race.timing().go_valid,"countdown completed");
+            return race.timing().go_ticks-release;
+        };
+        const auto normal=run_gate(*early,8000);
+        check(run_gate(*late,13000)==normal,"loading must not lengthen the countdown");
+        auto multi=std::make_unique<RaceSession>(course);
+        RaceRivalSetup rival;
+        rival.pose=course.start;rival.pose.ground.y+=5;
+        rival.spec=stock_240sx_vehicle_spec();rival.hull=stock_240sx_hull();rival.name="load gate";
+        bool aligned=multi->set_rivals({rival},error)&&multi->start(error,nullptr,.9F,.5F,0,4.F)&&
+            multi->set_loading_elapsed_us(3100000);
+        for(int i=0;i<202&&aligned;++i)
+            aligned=multi->advance({},error)&&multi->rival(0).timing().stage==multi->timing().stage;
+        check(aligned&&multi->start_cinematic(),"all racers leave the loading screen together");
     }
     RaceSession a(course),b(course);
     check(race_session_hud(a)==std::vector<std::string>{"RACE HUD UNAVAILABLE"},"invalid HUD handled");

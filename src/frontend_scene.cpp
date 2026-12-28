@@ -1,4 +1,7 @@
 #include "nfsu/frontend_scene.h"
+#include "grid_car_bank.h"
+#include "nfsu/m3_gtr.h"
+#include "nfsu/m3_handling.h"
 #include "nfsu/career_ride.h"
 #include "nfsu/car_shadow.h"
 #include "nfsu/car_neon.h"
@@ -215,23 +218,29 @@ bool load_scene_car(const std::filesystem::path& root,unsigned width,unsigned he
     StockFramePaintCache* paint_cache=nullptr) {
     const auto name=stock_car.empty()?std::string("SKYLINE"):stock_car;
     std::shared_ptr<const FrontendSceneCarSource> source=cache?*cache:nullptr;
+    if(source&&source->inputs.archive_root!=root)source.reset();
     if(!source||source->car!=name||(customized&&!source->exhaust)) {
         auto prepared=std::make_shared<FrontendSceneCarSource>();prepared->car=name;
         CarAssets assets;
-        if(!load_car_assets(root/"Global/GLOBALB.BUN",name,assets,error))return false;
-        if(!read_car_frame_inputs(root,assets,prepared->inputs,true,error)) {
+        if(source&&!root.empty()) {
+            if(!resolve_car_assets(source->geometry.types,name,assets,error))return false;
+        }else if(!load_car_assets(root/"Global/GLOBALB.BUN",name,assets,error))return false;
+        if(!read_browser_inputs(root,assets,prepared->inputs,source?&source->inputs:nullptr,error)) {
             error=car_frame_inputs_error(prepared->inputs,error,root);return false;
         }
         if(customized) {
-            if(!read_exhaust_family_inputs(root,prepared->inputs)){error="garage exhaust family unavailable";return false;}
+            if(source&&source->exhaust) {
+                prepared->inputs.exhaust_geometry=source->inputs.exhaust_geometry;
+                prepared->inputs.exhaust_textures=source->inputs.exhaust_textures;
+            }else if(!read_exhaust_family_inputs(root,prepared->inputs)){error="garage exhaust family unavailable";return false;}
             prepared->exhaust=true;
         }
-        if(!build_stock_frame_geometry_cache(prepared->inputs,prepared->geometry,error))return false;
+        if(!build_stock_frame_geometry_cache(prepared->inputs,prepared->geometry,error,true))return false;
+        if(source&&source->geometry.archives)prepared->geometry.archives=source->geometry.archives;
         source=std::move(prepared);if(cache)*cache=source;
     }
     const auto& inputs=source->inputs;
     const auto& globals=inputs.files[2].bytes;
-    const auto parts=parse_car_part_database(globals.data(),globals.size());
     InstalledPartSelection installed;
     auto request=stock_car_request(name);request.pass=CarDrawPass::front_end;
     auto skin=stock_car_skin(name);
@@ -241,6 +250,8 @@ bool load_scene_car(const std::filesystem::path& root,unsigned width,unsigned he
         installed=request.installed_parts;skin=customized->skin;
     }else if(stock_car.empty()) {
         if(!front){error="special menu car needs original frontend data";return false;}
+        const auto fallback=inputs.archive_root.empty()?parse_car_part_database(globals.data(),globals.size()):CarPartDatabase{};
+        const auto& parts=inputs.archive_root.empty()?fallback:source->geometry.parts;
         if(!resolve_frontend_skyline_parts(*front,parts,installed,error))return false;
         request.installed_parts=installed;
         if(!resolve_frontend_skyline_skin(globals,parts,installed,skin.selection,error))return false;
@@ -250,6 +261,10 @@ bool load_scene_car(const std::filesystem::path& root,unsigned width,unsigned he
     if((stock_car.empty()||customized) && !bind_frontend_sponsors(inputs,installed,car,error))return false;
     if(shadow && !prepare_frontend_shadow(inputs,car,*shadow,error))return false;
     if(customized&&shadow&&neon&&!prepare_car_neon(inputs,car,*shadow,*neon,error))return false;
+    if(customized&&customized->m3_gtr) {
+        if(!prepare_m3_visuals(root,car,error,customized->m3_body))return false;
+        if(shadow&&!prepare_car_shadow_bounds(inputs,car,*shadow,error))return false;
+    }
     options.width=width;options.height=height;
     // Main entry 0x487BA0 mode0 -> 0x4870C0 selects saved table0 at
     // 0x7788E0, not constructor camera fields. These pose values invert the
@@ -566,7 +581,7 @@ bool FrontendGpuScene::load_cached(const std::filesystem::path& root,unsigned wi
         if(!combine_race_commands(std::move(road),car,p.commands,error))return false;
     }
     const auto& type=p.car.car_types.records.at(p.car.report.car_type);
-    p.wheel_radius=type.wheels[0].rolling_radius;
+    p.wheel_radius=customized&&customized->m3_gtr?kM3Radius:type.wheels[0].rolling_radius;
     float front_wheel_rise=0.F;
     if(customized&&customized->performance.suspension>0) {
         const auto& globals=p.car_source->inputs.file(StockFrameFile::global_bun).bytes;
@@ -764,6 +779,7 @@ bool FrontendGpuScene::load_choices(const std::filesystem::path& root,unsigned w
         v.car.cached_geometry=nullptr;
         v.car.car_geometry={};std::vector<GeometryReport>().swap(v.car.stock_geometry);
         v.car.parts={};v.car.car_types={};v.car.car_pack={};v.car.vinyl_pack={};
+        std::vector<unsigned char>().swap(v.car.selected_vinyls);
         std::vector<TexturePackSet>().swap(v.car.shared_sets);std::vector<std::uint32_t>().swap(v.car.wanted);
         v.car.textures={};v.car.skin={};v.car.skin_plan={};v.car.skin_binding={};v.car.report={};
     };
@@ -972,8 +988,11 @@ bool FrontendGpuScene::frame(float seconds,std::uint32_t ticks,std::string& erro
     auto& p=*impl_;if(!p.ready){error="frontend GPU scene not loaded";return false;}
     p.effect_ticks=ticks;
     const float old_travel=p.travel;
+    // Run the original departure, arrival and camera curves on a short
+    // preview clock. Road speed, music, idle rotation and race time are real time.
+    const float preview_dt=(p.transition||p.car_preparing)?seconds*7.5F:seconds;
     if(p.transition) {
-        p.transition_time+=seconds;
+        p.transition_time+=preview_dt;
         if(p.transition==3) {
             // Native 4B0436 requires elapsed to exceed the prepared camera duration.
             if(p.browser_camera.elapsed>p.browser_camera.duration) {
@@ -999,7 +1018,7 @@ bool FrontendGpuScene::frame(float seconds,std::uint32_t ticks,std::string& erro
         }
     }
     if(!p.car_templates.empty()||p.focus_slot!=~0U||p.car_preparing) {
-        if(p.browser_camera.tracking||p.browser_camera.manual)p.browser_camera.update(seconds);
+        if(p.browser_camera.tracking||p.browser_camera.manual)p.browser_camera.update(preview_dt);
         p.browser_frame=p.browser_camera.frame(p.travel,640,480);
         // 40DD00 uses independent focal operands. The displayed FE view
         // keeps the original4:3 height and derives X for square pixels. The

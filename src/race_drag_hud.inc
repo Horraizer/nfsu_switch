@@ -13,6 +13,7 @@ std::string drag_string(const unsigned char* p,std::size_t n) {
 bool drag_visible_object(const std::string& n) {
     for(const char* name:{"321_Go","ShiftMessage","konopaoverheat(119)","PositionBacking","speed_backing","RaceTime","NumberRacers",
         "RacePositionNth","RacePositionNumber","3rdPersonSpeed","3rdPersonSpeedUnits",
+        "Style_Point_Backing","Style_Point_Backing_1","Style_Points_Title","SP_DATA","SP_Trick_Type","SP_Trick_Point",
         "3rdPersonGear","3rdPersonNeedle","Shift_light","Shift_light_back","Redline","rpm_fill","3rdPersonTach",
         "heat_fill","heat_lines","nos_fill","nos_lines","gear_fill",
         "3rdperson_Turbolines","3rdperson_TurboRed_1","3rdperson_TurboRed_2",
@@ -83,7 +84,7 @@ bool load_race_drag_hud(const std::filesystem::path& root,const std::string& car
                     else if(tag("OP")&&len==16){raw.id=drag_u32(v);raw.resource=drag_u32(v+12);}
                     else if(tag("PA")&&len==4)raw.parent=drag_u32(v);
                     else if(tag("Sj")&&len==4)raw.object.justification=drag_u32(v);
-                    else if(tag("SH")&&len==4&&raw.object.name=="konopaoverheat(119)")
+                    else if(tag("SH")&&len==4&&(raw.object.name=="konopaoverheat(119)"||raw.object.name=="Style_Points_Title"))
                         raw.object.text=localized(drag_u32(v));
                     else if(tag("SA")&&len>=68) {
                         for(unsigned k=0;k<4;++k)raw.object.color[k]=static_cast<unsigned char>(std::clamp<int>(int(drag_u32(v+(k<3?2-k:3)*4)),0,255));
@@ -189,7 +190,8 @@ bool load_race_drag_hud(const std::filesystem::path& root,const std::string& car
                     name="3RDPERSONDRAG_"+std::string(suffix);
                 }
                 if(object.name=="rpm_fill")name="3RDPERSONDRAG_RPMFILL";
-                hash=bin_hash(name);texture(hash);
+                if(name=="WHITE16X16")object.texture={kLapWhite.x,kLapWhite.y,kLapWhite.w,kLapWhite.h};
+                else {hash=bin_hash(name);texture(hash);}
             }else object.font=name=="LCD_LET48"?2:name=="FONT_CONDUITMDITCTT38BI"?1:0;
             hashes[dial].push_back(hash);dials[dial]->push_back(std::move(object));
         }
@@ -244,11 +246,13 @@ bool load_race_drag_hud(const std::filesystem::path& root,const std::string& car
     }catch(const std::exception& e){error=e.what();return false;}
 }
 void append_race_drag_hud(const RaceSession& world,const RaceHudAtlas& atlas,unsigned width,unsigned height,
-                          RaceHudFrame& frame,unsigned player) noexcept {
+                          RaceHudFrame& frame,unsigned player,bool countdown_only) noexcept {
     const auto& session=player?world.rival(player-1):world;
     const auto& objects=player?atlas.second_drag_objects:atlas.drag_objects;
     const auto& rpm_angles=player?atlas.second_drag_rpm_angles:atlas.drag_rpm_angles;
-    const unsigned place=player?world.standings().position(player):world.player_position();
+    // Give terminal racers their assigned slots immediately, even when a
+    // failed car is still ahead of the survivor on the road.
+    const unsigned place=world.result_positions()[player];
     const float scale=std::min(width/1280.F,height/720.F)*5.F/3.F;
     const float ox=float(width)*.5F,oy=float(height)*.5F;
     const bool turbo=has_turbo(session.spec());
@@ -297,8 +301,19 @@ void append_race_drag_hud(const RaceSession& world,const RaceHudAtlas& atlas,uns
     // Original argument+23 is the HUD view mode, not lap-record status.
     // This adapter renders the authored chase-camera HUD, including countdown.
     const bool lamp_visible=rpm>up-.95F*window;
+    const auto& style=session.style();
+    const auto* notice=style.notice();
     for(const auto& authored:objects) {
+        if(countdown_only&&authored.name!="321_Go")continue;
         auto o=authored;const auto& name=o.name;
+        if(name.compare(0,6,"Style_")==0||name.compare(0,3,"SP_")==0) {
+            if(!style.ready())continue;
+            if(name=="SP_Trick_Type"||name=="SP_Trick_Point") {
+                if(!notice)continue;
+                o.color=notice->failed||notice->points<0?std::array<unsigned char,4>{128,0,0,255}:
+                    std::array<unsigned char,4>{194,146,0,200};
+            }
+        }
         if(name=="ShiftMessage"||name=="konopaoverheat(119)") {
             const bool shift=name=="ShiftMessage";
             const auto elapsed=std::int64_t(now)-(shift?frame.drag_shift_at:frame.drag_heat_at);
@@ -388,6 +403,15 @@ void append_race_drag_hud(const RaceSession& world,const RaceHudAtlas& atlas,uns
                 else std::snprintf(text,sizeof text,"%d",count);
             } else if(name=="ShiftMessage")std::snprintf(text,sizeof text,"%s",atlas.drag_shift_labels[frame.drag_quality<0?3:frame.drag_quality==0?2:frame.drag_quality<=.5F?0:1].c_str());
             else if(name=="konopaoverheat(119)")std::snprintf(text,sizeof text,"%s",o.text.c_str());
+            else if(name=="Style_Points_Title")std::snprintf(text,sizeof text,"%s",o.text.c_str());
+            else if(name=="SP_DATA")std::snprintf(text,sizeof text,"%d",style.total());
+            else if(name=="SP_Trick_Type")std::snprintf(text,sizeof text,"%s",style.rule(notice->kind).label.c_str());
+            else if(name=="SP_Trick_Point") {
+                const int base=int(notice->points/notice->multiplier);
+                const bool loss=notice->failed||notice->points<0;
+                if(notice->multiplier>1)std::snprintf(text,sizeof text,loss?"%dx%d":"%+dx%d",base,notice->multiplier);
+                else std::snprintf(text,sizeof text,loss?"%d":"%+d",base);
+            }
             else if(name=="RaceTime") {
                 const auto& timing=world.timing();const auto& racer=timing.racers[player];
                 const int ticks=racer.finish_valid?racer.finish_ticks:timing.go_valid?std::max(0,timing.now_ticks-timing.go_ticks):0;

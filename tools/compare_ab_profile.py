@@ -13,20 +13,45 @@ def read(path):
     results=re.findall(r"^AB_RESULT (.*)$",text,re.M)
     routes=re.findall(r"^AB_ROUTE (.*)$",text,re.M)
     if len(results)!=1 or len(routes)!=1: raise ValueError("Need one complete AB run per log")
-    result=dict(re.findall(r"(\w+)=(\S*)",results[0]))
-    route=dict(re.findall(r"(\w+)=(\S*)",routes[0]))
-    if result.get("valid")!="1" or result.get("cancelled")!="0": raise ValueError("Invalid or cancelled run")
+    # Match complete records, including the empty trailing error. A dict
+    # built from arbitrary key/value matches loses duplicate fields.
+    result_match=re.fullmatch(
+        r"mode=(?P<mode>record|replay) frames=(?P<frames>[1-9][0-9]*) expected=(?P<expected>[1-9][0-9]*) "
+        r"valid=(?P<valid>1) saved=(?P<saved>[01]) cancelled=(?P<cancelled>0) error=",results[0])
+    route_match=re.fullmatch(
+        r"identity=(?P<identity>[0-9a-f]{16}) frames=(?P<frames>[1-9][0-9]*) context=(?P<context>[!-~]+)",routes[0])
+    if not result_match or not route_match:raise ValueError("Invalid or incomplete AB route or result")
+    result=result_match.groupdict()
+    route=route_match.groupdict()
+    if not (route['frames']==result['frames']==result['expected']) or int(route['frames'])>6000:
+        raise ValueError("Inconsistent AB frame counts")
+    if (result['mode']=='record')!=(result['saved']=='1'):
+        raise ValueError("Only a completed AB recording can have saved=1")
     tables={}
-    for kind in ("CPU","GPU"):
-        header=re.search(r"^AB_"+kind+r"_COLUMNS (.*)$",text,re.M)
-        if not header: raise ValueError("Missing columns")
+    required={"CPU":{"frame","tick","ticks","active","work_ms"},
+              "GPU":{"frame","tick","valid","total_ms"}}
+    for kind,columns in required.items():
+        headers=re.findall(r"^AB_"+kind+r"_COLUMNS (.*)$",text,re.M)
+        if len(headers)!=1:raise ValueError("Need one "+kind+" header")
         lines=re.findall(r"^AB_"+kind+r" (.*)$",text,re.M)
-        rows=list(csv.DictReader(io.StringIO(header[1]+"\n"+"\n".join(lines))))
+        rows=csv.DictReader(io.StringIO(headers[0]+"\n"+"\n".join(lines)))
+        # Check before DictReader collapses repeated keys. Minimal and
+        # detailed traces share these fields but differ in stage timings.
+        names=rows.fieldnames
+        if not names or len(set(names))!=len(names) or not columns.issubset(names):
+            raise ValueError("Missing or duplicate "+kind+" columns")
         table={}
         for row in rows:
             if None in row or any(v is None for v in row.values()):raise ValueError("Truncated row")
+            # Both traces report the unsigned simulation step. CPU ticks
+            # count the inputs in one AbFrame, including zero-step frames.
+            if not re.fullmatch(r"[0-9]+",row["tick"]):raise ValueError("Invalid simulation step")
+            if kind=="CPU" and not re.fullmatch(r"[0-8]",row["ticks"]):raise ValueError("Invalid frame ticks")
             row={k:float(v) for k,v in row.items()}
             if not all(math.isfinite(v) for v in row.values()):raise ValueError("Nonfinite row")
+            if any(v<0 for k,v in row.items() if k.endswith("_ms")):raise ValueError("Negative duration")
+            if kind=="CPU" and row["active"] not in (0,1):raise ValueError("Invalid active flag")
+            if not row["frame"].is_integer():raise ValueError("Invalid frame number")
             n=int(row["frame"])
             if n in table:raise ValueError("Duplicate frame")
             table[n]=row

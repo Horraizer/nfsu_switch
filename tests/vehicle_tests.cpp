@@ -747,6 +747,27 @@ void test_strut_force() {
           "deep compression distinguishes the former spring's complete force future");
 }
 
+void test_launch_release() {
+    // tools/launch_grip_sources.py, 477A17..477B04, on the reset tilt.
+    // The rear gain is cumulative even at zero speed. In 47AC00, leaving
+    // rest re-enables gravity without rewriting the current force.
+    const auto model=stock_model();
+    nfsu::VehicleState car;
+    nfsu::VehicleScript script;
+    check(model.reset(car,{})&&nfsu::builtin_vehicle_script("accelerate",script),"launch setup");
+    nfsu::VehicleTelemetry t;
+    for(unsigned k=0;k<60;++k)
+        check(model.step(car,script.input_at(k),nfsu::VehicleFlatGround{},t),"settle before release");
+    check(car.body_rest_state==2&&!car.rigid_body.gravity,"frozen before release");
+    check(model.step(car,script.input_at(60),nfsu::VehicleFlatGround{},t),"first throttle input");
+    check(car.body_rest_state==0&&car.rigid_body.gravity&&car.rigid_body.force[2]>0,
+          "release arms gravity for the following body refresh");
+    const float grip[]={.85F,.85F,.8588876724243164F,.8678683042526245F};
+    for(unsigned i=0;i<4;++i)check(car.wheels[i].owner_grip==grip[i],"native launch wheel grip");
+    check(model.step(car,script.input_at(61),nfsu::VehicleFlatGround{},t)&&car.rigid_body.force[2]<0,
+          "following free step includes gravity");
+}
+
 void test_acceleration() {
     const nfsu::VehicleModel model = stock_model();
     const std::vector<nfsu::VehicleTelemetry> run = run_builtin(model, "accelerate");
@@ -771,7 +792,11 @@ void test_acceleration() {
                   "physical upshift copies its retained request through clutch phase");
             ++shifts;
         }
-        straight = straight && std::fabs(t.position.y) < model.spec().handling.width*.5 && t.requested_steer_angle==0;
+        // Bound the standing launch through 100 km/h and the subsequent
+        // free run by distance. A fixed lateral band alone penalizes a
+        // constant heading error more on a longer straight.
+        const double band=reached==0?model.spec().handling.width*.5:0.1+t.position.x*.0015;
+        straight = straight && std::fabs(t.position.y)<band && t.requested_steer_angle==0;
         previous_gear = t.gear;
     }
     double max_y=0,max_yaw=0;
@@ -783,7 +808,27 @@ void test_acceleration() {
              <<" final_gear="<<run.back().gear<<'\n';
     check(in_range, "physical engine stays in original angular-speed clamp");
     check(monotonic, "full throttle never shifts down");
-    check(straight, "unguided launch remains within half a car width with no requested steering");
+    check(straight, "unguided launch and straight-line drift envelope");
+    // Pin the signed excursion as well as all samples. A longer run must
+    // not silently gain more drift by staying inside the distance envelope.
+    check(run.size()==3660 && max_y==1.1397639513015747 &&
+          max_yaw==0.019173277541995049 && run.back().position.y==-max_y,
+          "standing launch signed excursion and peak yaw rate");
+    // Exact port regression, not a claimed whole-trajectory retail oracle.
+    check(telemetry_digest(run)=="8B7D7213E7A22E37580CDC4BE2FB802577DD8E922C5FE89F35A081B9C588894A",
+          "stock standing launch telemetry");
+    // Keep the half-width guard over a full 30 seconds without the initial
+    // frozen-to-moving transition. Use the same automatic gearbox.
+    nfsu::VehicleScript rolling;
+    rolling.speed=10;
+    nfsu::VehicleInput full;
+    full.throttle=1;
+    rolling.segments.push_back({3600,full});
+    const auto moving=run_script(model,rolling,rolling.total_steps());
+    bool within=moving.size()==3600 && moving.back().position.x>1000;
+    for(const auto& t:moving)
+        within=within && t.requested_steer_angle==0 && std::fabs(t.position.y)<model.spec().handling.width*.5;
+    check(within,"rolling acceleration stays within half a car width for 30 seconds");
     // 60 steps at rest before the throttle opens.
     const double seconds = static_cast<double>(reached - 60) / 120.0;
     nfsu::VehicleScript half;check(nfsu::builtin_vehicle_script("accelerate",half),"matched acceleration script");
@@ -1915,6 +1960,7 @@ int main(int argc, char** argv) {
     test_drive_layouts();
     test_idle_threshold();
     test_forced_first_gear();
+    test_launch_release();
     test_acceleration();
     test_selector3_brake_pin();
     test_braking();

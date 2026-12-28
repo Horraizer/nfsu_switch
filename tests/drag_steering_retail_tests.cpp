@@ -16,6 +16,11 @@ using namespace nfsu;
 struct NativeRaceOverMode {unsigned mode,text,tick,alpha;const char* message;float left,right,top,bottom;};
 #include "race_finish_modes_native.inc"
 namespace nfsu {struct RaceWorldContactProbe {
+    static bool finish_event(const RaceSession& session) {
+        for(const auto& e:session.timing_events_)
+            if(e.kind==RaceTimingEventKind::finished&&e.racer==0)return true;
+        return false;
+    }
     static void travelled(RaceSession& session,float value){session.travelled_distance_=value;}
     static void nitrous(RaceSession& session,std::uint32_t capacity,std::uint32_t charge) {
         session.nitrous_resource_={capacity,0,charge,0};
@@ -170,6 +175,26 @@ int main(int argc,char** argv){try{
     }
     TrackSlice track;need(load_track_slice(posix_file_system(),root,track,error,nullptr,nullptr,event,false,round),error);
     need(run.start(root,track,error),error);
+    if(event==9&&round==0) {
+        // Use the same event, grid and physical packages in each run. The
+        // Hard NG+ rule is a pedal limit, independent of the driver's car.
+        for(bool plus:{false,true})for(unsigned difficulty=0;difficulty<3;++difficulty) {
+            RaceRun sample;
+            need(sample.set_event(event,error,round)&&sample.set_car("CIVIC",error)&&
+                 sample.set_difficulty(difficulty,error,plus)&&
+                 sample.set_intro_grid(human->pose,human->hull,rivals,contexts,error,human->config.final_grid)&&
+                 sample.start(root,track,error),error);
+            GamepadFrame pad;pad.pads[0].connected=true;
+            for(unsigned frame=0;frame<600&&!sample.session().timing().go_valid;++frame)
+                need(sample.simulate(pad,error)&&sample.commit(error),error);
+            need(sample.session().timing().go_valid,"NG+ drag countdown");
+            // GO itself publishes a separate release pulse. Read the driver
+            // after the launch hold expires and before the first obstacle.
+            for(unsigned frame=0;frame<60;++frame)need(sample.simulate(pad,error)&&sample.commit(error),error);
+            for(unsigned i=0;i<3;++i)need(sample.session().rival_driver(i).pedals.throttle==
+                (plus&&difficulty==2?1.F:.93F),"only Hard NG+ removes the early drag throttle cap");
+        }
+    }
     if(event==79) {
         main_street_release(run,root);
         std::cout<<"PASS Main Street drag lane release"<<std::endl;return 0;
@@ -186,6 +211,29 @@ int main(int argc,char** argv){try{
         "rival chose an action path during the held countdown");
     need(plans.human.driver_category>=0&&plans.human.driver_category<=4,"human drag driver category invalid");
     IntroDragSnapshot grid_snapshot;
+    need(!planner.drag_human_snapshot(grid_snapshot)&&plans.human_drag_lane==-1,
+         "42FD57 must retain the ordinary controller on the held grid");
+    // The archived drag driver has no path before GO and publishes one
+    // once it enters the first active controller decision.
+    GamepadFrame launch;launch.pads[0].connected=true;
+    for(unsigned frame=0;race_car_held(run.session().timing())&&frame<600;++frame) {
+        // Connect in neutral before pressing the trigger.
+        if(frame)launch.pads[0].buttons=gamepad_button_bit(GamepadButton::trigger_right);
+        need(run.simulate(launch,error)&&run.commit(error),error);
+    }
+    need(run.session().timing().go_valid,"drag countdown did not release");
+    for(unsigned i=0;i<3;++i) {
+        const auto& driver=run.session().rival_driver(i);
+        need(driver.pedals.throttle==1.F&&driver.pedals.brake==0.F,"drag GO pedal release");
+    }
+    need(planner.plan(run.session(),plans,0),"first active rival plan refused");
+    for(unsigned i=0;i<3;++i)need(plans.cars[i].path.count>=2,"active rival drag path empty");
+    for(unsigned frame=0;frame<180 && run.session().car().owner_speeds.forward<=1.F;++frame) {
+        need(!run.drag_human_snapshot(grid_snapshot),"drag controller entered before forward motion");
+        need(run.simulate(launch,error)&&run.commit(error),error);
+    }
+    need(run.session().car().owner_speeds.forward>1.F,"drag launch never crossed controller threshold");
+    need(planner.plan(run.session(),plans,0),"first moving human drag plan refused");
     need(planner.drag_human_snapshot(grid_snapshot)&&plans.human_drag_lane>=11&&
          plans.human_drag_lane<=16&&plans.human_drag_lane==grid_snapshot.lane.category,
          "train lead requires the current drag lane from 44AC60");
@@ -254,17 +302,44 @@ int main(int argc,char** argv){try{
         std::cout<<"DRAG_RETAINED_STAGE changed="<<changed<<" order_witnesses="<<sensitive<<std::endl;
         state=saved;RaceWorldContactProbe::travelled(session,0);
     }
-    // The archived drag driver has no path before GO and publishes one
-    // once it enters the first active controller decision.
-    for(unsigned frame=0;race_car_held(run.session().timing())&&frame<600;++frame)
-        need(run.simulate({},error)&&run.commit(error),error);
-    need(run.session().timing().go_valid,"drag countdown did not release");
-    for(unsigned i=0;i<3;++i) {
-        const auto& driver=run.session().rival_driver(i);
-        need(driver.pedals.throttle==1.F&&driver.pedals.brake==0.F,"drag GO pedal release");
+    if(event==4) {
+        // Zero opponents leave place 1 to retirements too. Replay the
+        // authored final crossings on the exact heat/impact step.
+        struct Case {bool crossing,blown,totalled;RacerStatus expected;};
+        const Case cases[]={
+            {true,false,false,RacerStatus::normal_completion},
+            {false,true,false,RacerStatus::blown_engine},
+            {false,false,true,RacerStatus::totalled},
+            {true,true,false,RacerStatus::blown_engine},
+            {true,false,true,RacerStatus::totalled},
+            {true,true,true,RacerStatus::totalled},
+        };
+        for(const auto& c:cases) {
+            RaceSession solo(run.session().course(),run.session().spec(),live_race_steering(false),human->hull);
+            need(solo.set_drag(true,error)&&solo.prepare_style(root,error,event)&&solo.start(error,&human->pose),error);
+            RaceRivalPlans batch;batch.drag_steering=true;
+            const auto tick=[&](){
+                batch.step=solo.timing().step;
+                need(solo.advance_planned({},batch,error),error);
+            };
+            for(unsigned k=0;k<1000&&race_car_held(solo.timing());++k)tick();
+            need(solo.timing().go_valid,"solo drag release");
+            for(unsigned k=0;k<5;++k)tick();
+            const auto step=solo.timing().step;
+            if(c.crossing)need(solo.arm_finish_probe(error),error);
+            auto& car=const_cast<VehicleState&>(solo.car());
+            car.engine.blown=c.blown;
+            car.drag_totalled=c.totalled;
+            tick();
+            const auto& row=solo.timing().racers[0];
+            const bool won=c.expected==RacerStatus::normal_completion;
+            need(solo.timing().outcome==RaceOutcome::finished&&row.position==1&&row.status==c.expected&&
+                 row.finish_valid==won&&row.finish_step==step&&row.new_lap==c.crossing,
+                 "solo drag classification or crossing step");
+            need(RaceWorldContactProbe::finish_event(solo)==won&&solo.player_won()==won&&
+                 solo.style().item(13).total==(won?500:0),"only normal drag finishes earn victory");
+        }
     }
-    need(planner.plan(run.session(),plans,0),"first active rival plan refused");
-    for(unsigned i=0;i<3;++i)need(plans.cars[i].path.count>=2,"active rival drag path empty");
     // Supplied moving state isolates lane input from launch/shift timing.
     // Each side gets a fresh real grid and production pad -> planner -> driver.
     std::array<double,2> angles{};
@@ -315,6 +390,26 @@ int main(int argc,char** argv){try{
         }
         need(estimated>0,"drag end fixture must leave at least one rival running");
         need(moving.commit(error),error);
+    }
+    if(event==4)for(bool impact:{false,true}) {
+        RaceRun last;
+        need(last.set_event(event,error,round)&&last.set_car("CIVIC",error)&&last.set_difficulty(2,error),error);
+        if(human->config.performance)need(last.set_performance_levels(*human->config.performance,error),error);
+        need(last.set_intro_grid(human->pose,human->hull,rivals,contexts,error)&&last.start(root,track,error),error);
+        const auto& session=last.session();
+        auto& t=const_cast<RaceTimingState&>(session.timing());
+        t.stage=RaceStage::racing;t.go_valid=t.race_start_valid=true;t.go_ticks=t.race_start_ticks=t.now_ticks;
+        for(unsigned i=0;i<3;++i)const_cast<VehicleState&>(session.rival(i).car()).engine.blown=true;
+        need(last.simulate({},error)&&last.commit(error),error);
+        for(unsigned i=1;i<4;++i)
+            need(t.racers[i].status==RacerStatus::blown_engine&&t.racers[i].position>1,"rival did not retire");
+        auto& car=const_cast<VehicleState&>(session.car());
+        car.engine.blown=!impact;car.drag_totalled=impact;
+        need(last.simulate({},error)&&last.commit(error),error);
+        const auto& row=t.racers[0];
+        need(row.position==1&&row.status==(impact?RacerStatus::totalled:RacerStatus::blown_engine)&&
+             !row.finish_valid&&!session.player_won()&&!session.style().item(13).total,
+             "last surviving drag racer earned a victory after retiring");
     }
     need(angles[0]!=angles[1],"left and right drag pad inputs produce identical road steering");
     if(event==9&&round==0) {

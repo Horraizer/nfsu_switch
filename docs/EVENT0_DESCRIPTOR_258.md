@@ -74,8 +74,8 @@ Generate fresh source evidence and compare the descriptor against it:
 
 ```powershell
 python -B tools/event0_trace_test.py
-python -B tools/event0_trace.py --root 'E:/Games/nfs/Need For Speed - Underground/Need For Speed Underground' --out build/258-s4-fresh-trace
-python -B tools/event0_descriptor_check.py --driver build/nfsu_event0_setup_tests.exe --root 'E:/Games/nfs/Need For Speed - Underground/Need For Speed Underground' --trace build/258-s4-fresh-trace/data.json
+python -B tools/event0_trace.py --root 'X:/Games/nfs/Need For Speed - Underground/Need For Speed Underground' --out build/258-s4-fresh-trace
+python -B tools/event0_descriptor_check.py --driver build/nfsu_event0_setup_tests.exe --root 'X:/Games/nfs/Need For Speed - Underground/Need For Speed Underground' --trace build/258-s4-fresh-trace/data.json
 ```
 
 The trace needs Capstone 5.0.7. Use a fresh output directory on every run;

@@ -44,4 +44,3 @@ __pycache__/
 *.pyc
 /UG-*/
 !/builder/
-!/builder/**

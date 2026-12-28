@@ -1,4 +1,5 @@
 #include "nfsu/frontend_glow_fast.h"
+#include "nfsu/frontend_room_fast.h"
 #include <algorithm>
 #include <cmath>
 #include <iostream>
@@ -36,6 +37,72 @@ int main() {
         d.pipeline.blend_dst=sm::BlendFactor::one;d.pipeline.blend_op=sm::BlendOp::add;
         DrawFrameUniform frame;
         auto view=[&]() {return RecordedDrawView{d,0,d.placement,d.material,false};};
+        {
+            RecordedDraw room;
+            room.program=d.program;
+            room.texture_resource=0;
+            room.pipeline.alpha_test=sm::CompareOp::always;
+            room.material.fallback[3]=1;
+            DrawFrameUniform fe;
+            fe.options[1]=1;fe.options[2]=8;
+            const auto eligible=[&](const RecordedDraw& draw,const DrawMaterialUniform& material) {
+                return frontend_room_fast({draw,0,draw.placement,material,false},fe);
+            };
+            check(eligible(room,room.material),"FE tunnel uses its dedicated fragment stage");
+            auto sprite=d;
+            sprite.material.environment_range[3]=1;
+            const auto fast=[&](const RecordedDraw& a) {
+                return frontend_sprite_fast({a,0,a.placement,a.material,false},fe);
+            };
+            check(fast(sprite) && !fast(d),"FE glow takes vertex color only");
+            sprite.material.uv_animation[3]=1;
+            check(!fast(sprite),"animated glow retains its UV transform");
+            sprite.material.uv_animation[3]=0;
+            sprite.material.fallback[3]=7;
+            check(!fast(sprite),"reflection wins over glow");
+            sprite=room;
+            sprite.material.alpha[3]=8;
+            check(fast(sprite),"FE controller light");
+            sprite.material.fallback[3]=0;
+            sprite.material.alpha[3]=4;
+            check(fast(sprite),"unprojected FE shadow");
+            sprite.material.alpha[1]=1;
+            check(!fast(sprite),"projection samples are not flat shadow");
+            sprite.material.alpha[1]=0;
+            for(unsigned i=0;i<4;++i) {
+                fe.options[i]^=1;
+                check(!fast(sprite),"sprite cannot bypass frame modifiers");
+                fe.options[i]^=1;
+            }
+            for(unsigned a=0;a<256;++a)for(unsigned b=0;b<256;++b)
+                check(std::floor(float(a*b)*(1.F/255.F)+.5F)==float((a*b+127)/255),
+                      "float byte product agrees with integer modulation");
+            room.material.environment_min[3]=1;
+            check(eligible(room,room.material),"FE floor keeps its projected reflection");
+            for (unsigned i=0;i<4;++i) {
+                fe.options[i]^=1;
+                check(!eligible(room,room.material),"non-room frame flags require the generic shader");
+                fe.options[i]^=1;
+                auto m=room.material;m.alpha[i]+=1;
+                check(!eligible(room,m),"respect live material alpha and lamps");
+                m=room.material;m.environment_range[i]=1;
+                check(!eligible(room,m),"environment or sprite modulation");
+                if(i<3) {
+                    m=room.material;m.environment_min[i]=1;
+                    check(!eligible(room,m),"constant environment term");
+                }
+            }
+            auto m=room.material;m.uv_animation[3]=3;
+            check(!eligible(room,m),"animated material");
+            m=room.material;m.fallback[3]=7;
+            check(!eligible(room,m),"race water receiver");
+            room.frontend_sprite_view=1;
+            check(!eligible(room,room.material),"FE sprite");
+            room.frontend_sprite_view=0;room.texture_resource=kNoHandle;
+            check(!eligible(room,room.material),"missing texture");
+            room.texture_resource=0;room.pipeline.alpha_test=sm::CompareOp::less_equal;
+            check(!eligible(room,room.material),"cutout");
+        }
         check(frontend_glow_fast(view(),frame),"validated main car glow selects fast path");
         d.material.alpha[0]=0;check(frontend_glow_no_output(view(),frame),"zero-alpha additive RGB without depth is no-op");
         const auto saved=d;

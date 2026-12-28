@@ -60,10 +60,10 @@ or independent review is authorized. Keep sealed r86 archives/evidence intact.
 - Host commands, from the actual worktree with Strawberry tools on PATH:
 
 ```text
-cmake -S . -B build -G Ninja "-DNFSU_RETAIL_ROOT=E:/Games/nfs/Need For Speed - Underground/Need For Speed Underground"
+cmake -S . -B build -G Ninja "-DNFSU_RETAIL_ROOT=X:/Games/nfs/Need For Speed - Underground/Need For Speed Underground"
 cmake --build build -j 5
 ctest --test-dir build --output-on-failure -j 5
-cmake -S . -B build-release -G Ninja "-DNFSU_RETAIL_ROOT=E:/Games/nfs/Need For Speed - Underground/Need For Speed Underground" -DCMAKE_BUILD_TYPE=Release
+cmake -S . -B build-release -G Ninja "-DNFSU_RETAIL_ROOT=X:/Games/nfs/Need For Speed - Underground/Need For Speed Underground" -DCMAKE_BUILD_TYPE=Release
 cmake --build build-release -j 5
 ctest --test-dir build-release --output-on-failure -j 5
 ```
@@ -85,7 +85,7 @@ ctest --test-dir build-release --output-on-failure -j 5
 - After confirming readiness, the owner explicitly requested sending r87.
   This lifts only the NRO transfer HOLD for this artifact. Git/index/ref,
   board, review and delegation restrictions remain unchanged.
-- Sender: build/fidelity-r87/root-send-r87-run1.py; target192.168.52.56.
+- Sender: build/fidelity-r87/root-send-r87-run1.py; target192.0.2.1.
   It verifies the sealed NRO SHA256, tag, original source freeze and validation
   result before starting nxlink with network logging in a hidden process.
 - Progress/receipt: root-upload-r87-run1.json. Logs:

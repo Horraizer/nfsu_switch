@@ -74,7 +74,6 @@ bool DriftCompetition::load(const std::filesystem::path& root,unsigned number,un
 void DriftCompetition::update(const RaceRouteTrack& track,bool reverse,const float point[2],
                               int highest_lap,float player_score) {
     if(!ready_)return;
-    for(auto& row:standings_)if(row.actor==0)row.score=player_score;
     if(zone_visits_.size()!=track.zones.size())zone_visits_.assign(track.zones.size(),0);
     for(std::size_t i=0;i<track.zones.size();++i) {
         const auto& zone=track.zones[i];
@@ -92,6 +91,11 @@ void DriftCompetition::update(const RaceRouteTrack& track,bool reverse,const flo
         }
         break;
     }
+    publish_player(player_score);
+}
+void DriftCompetition::publish_player(float player_score) noexcept {
+    if(!ready_)return;
+    for(auto& row:standings_)if(row.actor==0)row.score=player_score;
     for(unsigned i=1;i<4;++i)for(unsigned j=i;j && standings_[j].score>standings_[j-1].score;--j)
         std::swap(standings_[j],standings_[j-1]);
 }

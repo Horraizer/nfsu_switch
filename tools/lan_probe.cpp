@@ -1,4 +1,5 @@
 #include "nfsu/lan_link.h"
+#include "nfsu/deko_speed_blur.h"
 #include "nfsu/lan_race.h"
 #include "nfsu/arg_path.h"
 #include "nfsu/sha256.h"
@@ -10,6 +11,7 @@
 #include "../tests/race_particle_owner_checks.h"
 #include <algorithm>
 #include <chrono>
+#include <cstring>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
@@ -20,6 +22,32 @@
 namespace nfsu {
 // FX-only witnesses after a real world step; no vehicle state is modified.
 struct RaceWorldContactProbe {
+    static void separate_scores(const RaceSession& session,const RaceHudAtlas& atlas) {
+        auto& guest=const_cast<RaceSession&>(session.rival(0));
+        if(session.player_name()!="PLAYER 1"||guest.player_name()!="PLAYER 2"||
+           !session.style().ready()||!guest.style().ready())throw std::runtime_error("missing local player HUD data");
+        auto snapshot=[&](unsigned player) {
+            RaceHudFrame frame{};
+            build_race_hud_frame(session,atlas,640,720,frame,false,player);
+            return frame;
+        };
+        const auto identical=[](const RaceHudFrame& a,const RaceHudFrame& b) {
+            return a.quads==b.quads&&!std::memcmp(a.vertices.data(),b.vertices.data(),4*a.quads*sizeof(TrackVertex));
+        };
+        const auto before=snapshot(0),other=snapshot(1);
+        auto saved=guest.style_;
+        // The launch may have already scored its one allowed bonus. Vary
+        // the banked amount directly without re-triggering that limited rule.
+        const_cast<RaceStyleItem&>(guest.style_.item(14)).total+=123;
+        guest.style_.update(session.timing().now_ticks,0);
+        if(guest.style_.total()!=saved.total()+123)throw std::runtime_error("P2 score witness was not banked");
+        const bool independent=identical(before,snapshot(0))&&!identical(other,snapshot(1));
+        guest.style_=std::move(saved);
+        if(!independent)throw std::runtime_error("changing P2 style must update only P2 HUD");
+    }
+    static void crash_windows(RaceSession& driver,bool active) {
+        driver.crash_windows_damaged_=active;
+    }
     static void quiet_fx(RaceSession& driver) {
         for(auto& t:driver.track_telemetry_) {
             t.reset=VehicleTrackReset::none;t.model.owner_speeds.magnitude=0;t.audio_contact_count=0;
@@ -53,6 +81,57 @@ using namespace nfsu;
 namespace {
 std::uint64_t now_us(){return std::uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());}
 void require(bool okay,const std::string& error){if(!okay)throw std::runtime_error(error);}
+void check_split_effects(LanScene& scene,LanRaceWorld& world,RaceGpuFrame& frame,RaceHudFrame& hud,
+                         std::string& error) {
+    scene.begin_split_presentation(world);
+    const auto& session=world.session();
+    require(session.spec().damage_layout.ready() && session.rival(0).spec().damage_layout.ready(),
+            "both local car damage layouts must be bound");
+    auto windows=[](const RecordedCommands& commands) {
+        std::array<std::vector<std::size_t>,2> textures;
+        for(auto i=commands.static_track_draw_count();i<commands.draw_count();++i) {
+            const auto& d=commands.draw_view(i).definition;
+            if(d.window_slot<0)continue;
+            if(d.name.find("race-car/")==0)textures[0].push_back(d.texture_resource);
+            if(d.name.find("rival1/")==0)textures[1].push_back(d.texture_resource);
+        }
+        return textures;
+    };
+    const auto intact=windows(frame.commands);
+    require(!intact[0].empty() && !intact[1].empty(),"both players need glass draws");
+    for(unsigned pass=0;pass<8;++pass) {
+        for(unsigned player=0;player<2;++player) {
+            auto& actor=const_cast<RaceSession&>(player?session.rival(0):session);
+            RaceWorldContactProbe::crash_windows(actor,pass==player+1);
+        }
+        for(unsigned player=0;player<2;++player) {
+            const auto layout=pass<4?SplitLayout::stacked:SplitLayout::side_by_side;
+            require(scene.split_frame(session,player,frame,hud,error,false,layout),error);
+            const auto& c=frame.commands;
+            require(validate_recorded_commands(c,error),error);
+            const auto mask=pass?1U<<((pass-1)%6):63U;
+            require(c.race_environment && (c.frame.options[2]&32U) && c.cube_face_mask==mask &&
+                    !c.frontend_cube_draws.empty(),"split camera did not initialize or rotate its own environment");
+            for(const auto& draw:c.frontend_cube_draws)
+                require(draw.frontend_sprite_view>=10 && draw.frontend_sprite_view<16 &&
+                        (mask&(1U<<(draw.frontend_sprite_view-10))),"split capture touched an inactive face");
+            require((c.frame.options[2]&2U) && c.reflection_draw_count(),"wet road default missing");
+            require(!deko_speed_blur_enabled(true,c.race_environment,false,true,c.borrowed()),"split speed blur enabled");
+            const auto current=windows(c);
+            for(unsigned i=0;i<2;++i)
+                require((current[i]!=intact[i])==(pass==i+1),"window damage crossed local cars or did not reset");
+            bool first=false,second=false,streak=false;
+            for(auto i=c.static_track_draw_count();i<c.draw_count();++i) {
+                const auto draw=c.draw_view(i);
+                first|=draw.definition.name=="race-shadow/shadow silhouette";
+                second|=draw.definition.name=="rival1/shadow silhouette";
+                streak|=draw.submit && draw.material.alpha[3]==5.F;
+            }
+            require(first && second && streak,"split shadow or light-history commands missing");
+        }
+    }
+    std::cout<<"PASS split independent environment cycles, glass, shadows, lights, wet road and no speed blur"<<std::endl;
+}
 void check_split_modes(const std::filesystem::path& root,const CareerCatalog& catalog,
                        const LanRaceOptions& selection,std::string& error) {
     for(const auto mode:{QuickRaceMode::drag,QuickRaceMode::drift}) {
@@ -101,11 +180,15 @@ void check_split_modes(const std::filesystem::path& root,const CareerCatalog& ca
             require(world.snapshot().cars[0].throttle>.9F&&world.snapshot().cars[1].throttle==0,
                 "split drag/drift did not keep the two inputs separate");
             if(drag) {
-                input[0].pads[0].buttons|=switch_race_buttons(kNpadButtonR);
+                // Folded X is the single Joy-Con's upshift. The other
+                // player requests a new song on a full pad at the same time.
+                input[0].pads[0].buttons|=switch_race_buttons(kNpadButtonX,true);
+                input[1].pads[0].buttons=switch_race_buttons(kNpadButtonR);
                 const int other=guest.car().gear;
                 const int first=session.car().gear;
                 require(world.advance(input,error),error);
                 input[0].pads[0].buttons=gas;
+                input[1].pads[0].buttons=0;
                 for(unsigned i=0;i<20;++i)require(world.advance(input,error),error);
                 require(session.car().gear==first+1&&guest.car().gear==other,
                     "a drag shift must advance only the selected controller's gearbox");
@@ -114,6 +197,7 @@ void check_split_modes(const std::filesystem::path& root,const CareerCatalog& ca
             auto scene=std::make_unique<LanScene>();
             require(scene->load_local(root,route.event,route.round,mode,options,world.models(),error,std::move(traffic.visuals)),error);
             require(scene->check_local_budget(session,0,error),error);
+            scene->begin_split_presentation(world);
             require(drag?!scene->atlas().drag_objects.empty()&&!scene->atlas().second_drag_objects.empty():
                 scene->atlas().drift_ready,"split drag/drift is missing its HUD assets");
             RaceGpuFrame frame;
@@ -170,7 +254,33 @@ void check_split(const std::filesystem::path& root, std::string& error) {
         require(traffic.load(root,route.event,route.round,density,error),error);
         LanRaceWorld world;
         require(world.load_local(root,route.event,route.round,mode,options,error,density,traffic.physics),error);
+        if(density) {
+            auto retry=std::make_unique<LanRaceWorld>();
+            require(retry->load_local(root,route.event,route.round,mode,options,error,density,traffic.physics,true),error);
+            std::array<GamepadFrame,2> pads{};
+            for(auto& pad:pads)pad.pads[0].connected=true;
+            const auto* road=retry->session().traffic();
+            require(road&&!road->actors().empty(),"split retry needs traffic");
+            std::vector<VehicleVec3> grid;
+            for(const auto& actor:road->actors())grid.push_back(actor.car.position);
+            unsigned held=0,live=0;
+            bool moved=false;
+            for(unsigned step=0;step<600&&live<30;++step) {
+                require(retry->advance(pads,error),error);
+                const bool parked=race_car_held(retry->session().timing());
+                if(parked)++held;else ++live;
+                for(unsigned i=0;i<grid.size();++i)if(road->actors()[i].active) {
+                    const auto& p=road->actors()[i].car.position;
+                    if(std::hypot(p.x-grid[i].x,p.y-grid[i].y)>.001) {
+                        require(!parked,"split retry traffic advanced before GO");
+                        moved=true;
+                    }
+                }
+            }
+            require(held&&live&&moved,"split retry must release traffic after GO");
+        }
         require(world.models()[0]=="CIVIC"&&world.models()[1]=="MIATA","split-screen model mapping");
+        require(world.session().leaderboard_ready(),"local road race needs a checkpoint time map");
         require(world.session().steering_mode()==RaceSteering::recovered_predicate0&&
             world.session().rival(0).steering_mode()==RaceSteering::recovered_predicate0,
             "both local road racers use ordinary countersteering");
@@ -197,6 +307,7 @@ void check_split(const std::filesystem::path& root, std::string& error) {
         RaceGpuFrame grid_frame;
         RaceHudFrame grid_hud;
         require(scene->split_frame(world.session(),0,grid_frame,grid_hud,error),error);
+        check_split_effects(*scene,world,grid_frame,grid_hud,error);
         const auto first_signal=signal_frame(grid_frame.commands);
         require(first_signal!=0,"authored traffic light texture animation is absent");
         std::array<GamepadFrame,2> input{};
@@ -243,6 +354,7 @@ void check_split(const std::filesystem::path& root, std::string& error) {
             scene->advance_local_effects(world.session());
         }
         const auto state=world.snapshot();
+        RaceWorldContactProbe::separate_scores(world.session(),scene->atlas());
         require(state.cars[0].nitrous_active&&state.cars[1].nitrous_active&&
                 state.cars[0].nitrous_remaining<state.cars[0].nitrous_capacity&&
                 state.cars[1].nitrous_remaining<state.cars[1].nitrous_capacity,
@@ -367,12 +479,16 @@ void check_split(const std::filesystem::path& root, std::string& error) {
             RaceWorldContactProbe::wall_fx(driver,std::uint32_t(wall-polygons.begin()),0);
             RaceWorldContactProbe::wall_fx(const_cast<RaceSession&>(driver.rival(0)),std::uint32_t(wall-polygons.begin()),1);
             scene->advance_local_effects(driver);
-            std::array<unsigned,2> sparks{};
+            std::array<unsigned,2> sparks{},glows{};
             for(std::size_t j=0;j<scene->particles().spark_count();++j) {
                 const auto& p=scene->particles().spark(j);
-                if(p.born_step==driver.telemetry().step && p.water_owner<2)++sparks[p.water_owner];
+                if(p.born_step!=driver.telemetry().step || p.water_owner>=2)continue;
+                if(p.effect==RaceParticleEffect::wall_glow)++glows[p.water_owner];
+                else if(p.effect==RaceParticleEffect::wall)++sparks[p.water_owner];
+                else require(false,"split unexpected spark during isolated wall event");
             }
             require(sparks[0]==20 && sparks[1]==20,"split lost distinct wall events or duplicated held event aliases");
+            require(glows==sparks,"split wall impact lost or duplicated its matching glow burst");
             const auto count=scene->particles().spark_count();
             for(unsigned player=0;player<2;++player) {
                 require(scene->split_frame(driver,player,grid_frame,hud,error),error);

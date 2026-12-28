@@ -1,6 +1,8 @@
 #include "nfsu/track_visibility.h"
 
+#include <algorithm>
 #include <cmath>
+#include <utility>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -537,6 +539,16 @@ bool section_is_resident(
     return track_section_is_resident(section.number, residency);
 }
 
+// 446473..4464D6 places the resident band first, then the zone list.
+// Equal numbers keep all their backing variants in their original order.
+std::size_t zone_rank(std::uint32_t number,const TrackResidency& zone) {
+    if(track_section_always_resident(number))return number-kTrackAlwaysResidentFirst;
+    const auto& sections=zone.zone_sections;
+    const auto found=std::find(sections.begin(),sections.end(),number);
+    if(found==sections.end())return kNoParent;
+    return kTrackAlwaysResidentLast-kTrackAlwaysResidentFirst+1+std::size_t(found-sections.begin());
+}
+
 // One instance, past the node, through the gates 0x00445EC0 applies in its
 // own order: the flags mask, then the box test the node may have made
 // unnecessary, then the screen-size level.
@@ -824,6 +836,15 @@ TrackCullReport cull_track_region(
         report.sections.push_back(summary);
     }
 
+    if(options.residency.rule==TrackResidencyRule::zone_list) {
+        std::vector<std::size_t> rank;
+        rank.reserve(objects.sections.size());
+        for(const auto& s:objects.sections)rank.push_back(zone_rank(s.number,options.residency));
+        std::stable_sort(report.visible.begin(),report.visible.end(),[&](const auto& a,const auto& b){
+            return rank[a.section_index]<rank[b.section_index];
+        });
+    }
+
     // An empty zone list leaves only the 2600..2699 band resident, which is
     // not what any zone this project has read stands for: every one of the
     // 2110 retail zone records names at least four sections. The issue
@@ -844,6 +865,9 @@ struct PreparedTrackCull::Impl {
     const TrackObjectReport* objects = nullptr;
     const TrackSection* section_data = nullptr;
     std::vector<TreePrep> trees;
+    // (draw rank, summary index), reused across cameras in the same zone.
+    std::vector<std::pair<std::size_t,std::size_t>> order;
+    bool ordered=false;
     std::vector<Pending> stack;
     TrackCullOptions options;
     TrackCullReport report;
@@ -878,6 +902,8 @@ bool PreparedTrackCull::prepare(const TrackObjectReport& objects, std::string& e
     }
     next->report.visible.reserve(visible_capacity);
     next->report.sections.reserve(objects.sections.size());
+    next->order.reserve(objects.sections.size());
+    next->options.residency.zone_sections.reserve(64);
     next->stack.reserve(limits.max_pending_nodes + 1);
     next->objects = &objects;
     next->section_data = objects.sections.data();
@@ -890,26 +916,43 @@ bool PreparedTrackCull::cull(const TrackFrustum& frustum, std::string& error,
     if (!impl_) { error = "culler is not prepared"; return false; }
     auto& c = *impl_;
     c.options.instance_mask = instance_mask;
-    c.report.visible.clear(); c.report.sections.clear(); c.report.stats = {};
+    c.report.visible.clear(); c.report.stats = {};
     if (c.objects->sections.data() != c.section_data || c.objects->sections.size() != c.trees.size()) {
         error = "prepared culler source changed"; return false;
     }
-    for (std::size_t i = 0; i < c.trees.size(); ++i) {
-        if (!c.trees[i].usable) continue;
-        const auto& section = c.objects->sections[i];
-        TrackSectionCull summary;
-        summary.section_index = i; summary.number = section.number;
-        summary.letter = section.letter; summary.has_letter = section.has_letter;
-        summary.instances = section.instances.size();
-        if (residency && !section_is_resident(section, *residency)) {
-            ++c.report.stats.sections_considered;
+    const auto rule=residency?residency->rule:TrackResidencyRule::every_section;
+    const bool zone=rule==TrackResidencyRule::zone_list;
+    auto& last=c.options.residency;
+    if(!c.ordered||last.rule!=rule||(zone&&last.zone_sections!=residency->zone_sections)) {
+        c.order.clear();
+        c.report.sections.clear();
+        for(std::size_t i=0;i<c.trees.size();++i) {
+            if(!c.trees[i].usable)continue;
+            const auto& section=c.objects->sections[i];
+            TrackSectionCull summary;
+            summary.section_index=i;summary.number=section.number;
+            summary.letter=section.letter;summary.has_letter=section.has_letter;
+            summary.instances=section.instances.size();
+            const auto rank=zone?zone_rank(section.number,*residency):i;
+            if(zone?rank!=kNoParent:(!residency||section_is_resident(section,*residency))) {
+                summary.resident=summary.containment_checked=true;
+                c.order.emplace_back(rank,c.report.sections.size());
+            }
             c.report.sections.push_back(summary);
-            continue;
         }
-        summary.resident = summary.containment_checked = true;
-        ++c.report.stats.sections_considered; ++c.report.stats.sections_resident;
-        cull_section_tree(section, i, c.trees[i], frustum, c.options, c.report, summary, c.stack);
-        c.report.sections.push_back(summary);
+        if(zone)std::sort(c.order.begin(),c.order.end());
+        last.rule=rule;
+        // Preserve allocation-free culling even for synthetic oversized lists.
+        c.ordered=!zone||residency->zone_sections.size()<=last.zone_sections.capacity();
+        if(zone&&c.ordered)last.zone_sections=residency->zone_sections;
+    }
+    c.report.stats.sections_considered=c.report.sections.size();
+    c.report.stats.sections_resident=c.order.size();
+    for(const auto& entry:c.order) {
+        auto& summary=c.report.sections[entry.second];
+        summary.visible=0;
+        const auto i=summary.section_index;
+        cull_section_tree(c.objects->sections[i],i,c.trees[i],frustum,c.options,c.report,summary,c.stack);
     }
     return true;
 }
@@ -919,7 +962,8 @@ std::uint64_t PreparedTrackCull::memory_bytes() const {
     const auto& c = *impl_;
     std::uint64_t bytes = sizeof(Impl) + c.trees.capacity()*sizeof(TreePrep) +
         c.stack.capacity()*sizeof(Pending) + c.report.visible.capacity()*sizeof(TrackVisibleInstance) +
-        c.report.sections.capacity()*sizeof(TrackSectionCull);
+        c.report.sections.capacity()*sizeof(TrackSectionCull) +
+        c.order.capacity()*sizeof(c.order[0]) + c.options.residency.zone_sections.capacity()*sizeof(std::uint32_t);
     for (const auto& tree : c.trees) bytes += tree.subtree_instances.capacity()*sizeof(std::uint64_t);
     return bytes;
 }

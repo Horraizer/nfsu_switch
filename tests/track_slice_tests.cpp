@@ -8,6 +8,7 @@
 #include <cmath>
 #include <iostream>
 #include <limits>
+#include <set>
 
 namespace {
 int fail(int code, const char* message) {
@@ -96,6 +97,80 @@ int main(int argc, char** argv) {
     } polled;
     TrackSlice slice;
     if (!check_arguments(argc, argv, 1, error)) return fail(18, error.c_str());
+    // The current car point can commit Stadium zone 703 even though the
+    // look-ahead whitelist excludes it. Cover both race directions.
+    for (unsigned event : {14U, 59U}) {
+        const auto root = argument_path(argv[1]);
+        TrackSlice stadium;
+        const unsigned round = event == 14 ? 2 : 0;
+        if (!load_track_slice(posix_file_system(), root, stadium, error, nullptr, nullptr, event, false, round))
+            return fail(40, error.c_str());
+        const auto& files = stadium.assets.files;
+        const auto source = std::find_if(files.begin(), files.end(), [](const auto& file) {
+            return asset_names_match(file.expected.path, "Tracks/TRACKB1002.LZC");
+        });
+        if (source == files.end() || stadium.track_number != 1002 || stadium.backing_set != TrackStreamSet::permanent)
+            return fail(41, "expected permanent Stadium backing");
+        std::vector<unsigned char> bytes;
+        const auto zones = load_track_zones(root / source->found_as, bytes);
+        const auto table = parse_track_stream_table(bytes.data(), bytes.size());
+        TrackStreamSelection startup;
+        if (!select_track_stream_sections(table, zones, stadium.track_number, TrackStreamSet::permanent,
+                                          startup, error)) return fail(42, error.c_str());
+        const std::set<std::size_t> permanent(startup.records.begin(), startup.records.end());
+        auto prepared = permanent;
+        std::set<std::uint32_t> extra;
+        for (auto index : stadium.route_records) {
+            if (index >= table.records.size() || !prepared.insert(index).second)
+                return fail(43, "invalid or repeated route backing");
+            const auto number = static_cast<std::uint32_t>(table.records[index].number);
+            if (std::none_of(stadium.scene.instances.begin(), stadium.scene.instances.end(),
+                             [number](const auto& instance) { return instance.section_number == number; }))
+                return fail(53, "Stadium route section has no prepared geometry");
+            extra.insert(number);
+        }
+        std::uint64_t input = 0;
+        for (auto index : prepared) input += table.records[index].size;
+        if (extra != std::set<std::uint32_t>{704,714,723,738,744} || prepared.size() != stadium.sections ||
+            input != stadium.input_bytes) return fail(44, "Stadium section or byte coverage");
+
+        TrackResidencyOptions options;
+        options.budget_bytes = track_stream_pool_bytes(table);
+        TrackResidencySession live;
+        std::vector<TrackResidencyStep> initial;
+        if (!live.start(table, zones, stadium.track_number, track_residency_table_costs(table),
+                        options, initial, error)) return fail(45, error.c_str());
+        std::set<std::size_t> resident;
+        const auto apply = [&](const TrackResidencyStep& step) {
+            for (auto index : step.releases) resident.erase(index);
+            for (auto index : step.loads) if (!prepared.count(index) || !resident.insert(index).second) return false;
+            return step.held_bytes <= options.budget_bytes && step.requested <= kTrackStreamRequestLimit &&
+                   resident.size() == step.resident;
+        };
+        // Startup can defer a large read on the first pass. Its final set
+        // must still be exactly the permanent records, in both directions.
+        for (const auto& step : initial) if (!apply(step)) return fail(46, "Stadium startup request");
+        if (resident != permanent) return fail(47, "extra backing changed startup residency");
+        TrackResidencySample sample;
+        sample.position[0] = 1365.44F;
+        sample.position[1] = -663.536F;
+        const auto at = find_track_zone(zones, sample.position);
+        if (at == kTrackZoneNone || zones.zones[at].key != 703) return fail(48, "Stadium witness left zone 703");
+        TrackResidencyStep step;
+        for (int k = 0; k < 160; ++k) {
+            if (!live.advance(sample, step, error)) return fail(49, error.c_str());
+            if (step.over_budget || !apply(step)) return fail(50, "Stadium transition exceeded budget or requested missing backing");
+            if (step.committed_key == 703 && step.set_loaded) break;
+        }
+        if (step.committed_key != 703 || !step.set_loaded) return fail(51, "Stadium zone 703 did not settle");
+        const auto& zone = zones.zones[at];
+        for (int j = 0; j < zone.section_count; ++j) {
+            const auto index = find_track_stream_record(table, zone.sections[j]);
+            if (index != kTrackStreamNoRecord && !resident.count(index))
+                return fail(52, "Stadium section missing after commit");
+        }
+        std::cout << "PASS Stadium zone 703 event " << event << " route sections " << extra.size() << '\n';
+    }
     if (!load_track_slice(posix_file_system(), argument_path(argv[1]), slice, error, nullptr, &polled)) {
         std::cerr << error << '\n'; return 5;
     }

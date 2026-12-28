@@ -48,8 +48,8 @@ bool CareerMagazineMenu::move_vertical(int direction) {
 }
 bool CareerMagazineMenu::accept(const CareerCatalog& catalog,CareerProfile& p,std::string& error) {
     if(!active_||!career_magazine_page(p.page)||!catalog.valid(p,error)||!catalog.pending_movie(p).empty()){if(error.empty())error="magazine presentation inactive";return false;}
+    if(viewing())return back(catalog,p,error);
     if(stage_==CareerMagazineStage::notice)stage_=CareerMagazineStage::list;
-    else if(stage_==CareerMagazineStage::photo)stage_=CareerMagazineStage::list;
     else {
         if(!earned(selected_)){error.clear();return true;}
         p.magazine_covers.at(cover_index()).seen=true;stage_=CareerMagazineStage::photo;
@@ -58,10 +58,11 @@ bool CareerMagazineMenu::accept(const CareerCatalog& catalog,CareerProfile& p,st
 }
 bool CareerMagazineMenu::back(const CareerCatalog& catalog,CareerProfile& p,std::string& error) {
     if(!active_||!career_magazine_page(p.page)||!catalog.valid(p,error)||!catalog.pending_movie(p).empty()){if(error.empty())error="magazine presentation inactive";return false;}
-    if(stage_==CareerMagazineStage::photo){stage_=CareerMagazineStage::list;++revision_;error.clear();return true;}
+    // PC 513C90: a single delivery closes on either photo button.
+    if(viewing()&&(album_||entries_.size()>1)){stage_=CareerMagazineStage::list;++revision_;error.clear();return true;}
     if(album_)p.page=CareerPage::menu;
     else if(!catalog.dismiss_magazines(p,error))return false;
-    active_=false;++revision_;error.clear();return true;
+    stage_=CareerMagazineStage::list;active_=false;++revision_;error.clear();return true;
 }
 bool CareerMagazineMenu::prepare_photo(const std::vector<unsigned char>& globals,const CareerCatalog& catalog,
     const CareerProfile& p,CareerMagazineRecipe& recipe,CareerRideSetup& ride,std::string& error)const {
@@ -72,7 +73,7 @@ bool CareerMagazineMenu::prepare_photo(const std::vector<unsigned char>& globals
     const auto& cover=p.magazine_covers.at(cover_index());
     auto seed=cover.seed;CareerMagazineRecipe next;
     if(!catalog.magazines().make(CareerMagazineCatalog::key(cover.index),seed,next,error))return false;
-    auto photo=p;photo.car=cover.car;photo.ride.installed=cover.installed;
+    auto photo=p;photo.ng_m3=cover.ng_m3;photo.m3_body=cover.m3_body;photo.car=cover.car;photo.ride.installed=cover.installed;
     photo.ride.performance=cover.performance;photo.ride.unique=cover.unique;
     CareerRideSetup prepared;if(!resolve_career_ride(globals,catalog,photo,prepared,error))return false;
     recipe=std::move(next);ride=std::move(prepared);error.clear();return true;

@@ -10,7 +10,8 @@ target_link_libraries(nfsu_light_glows PUBLIC nfsu_stock_frame nfsu_render)
 nfsu_enable_warnings(nfsu_light_glows)
 add_library(nfsu_race_run src/race_run.cpp src/race_gpu_scene.cpp src/car_shadow.cpp src/car_neon.cpp src/start_crowd.cpp src/race_skid.cpp)
 target_link_libraries(nfsu_race_run PUBLIC nfsu_race_session nfsu_race_events
-    nfsu_track_slice nfsu_stock_frame nfsu_light_glows)
+    nfsu_track_slice nfsu_stock_frame nfsu_light_glows
+    PRIVATE nfsu_posix_file_system)
 nfsu_enable_warnings(nfsu_race_run)
 add_library(nfsu_race_hud src/race_hud.cpp src/drift_hud_animation.cpp src/race_lap_hud.cpp
     src/race_lap_hud_presentation.cpp src/race_minimap_hud.cpp)

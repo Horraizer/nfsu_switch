@@ -29,8 +29,8 @@ int main() {
     using namespace nfsu;
     const VehicleModel model(stock_240sx_vehicle_spec());VehicleState reset;
     check(model.reset(reset,VehiclePose{}),"request reset");
-    // This is the current builtin before its first request. Its geometry,
-    // forces and history are retained for the declared raw-slip cofactors.
+    // Keep the historical 576-step context for all prior held operations.
+    // The current launch reaches the request boundary one tick later.
     VehicleState actual=reset;VehicleScript script;
     check(builtin_vehicle_script("accelerate",script),"actual request prefix script");
     for(unsigned k=0;k<576;++k) {
@@ -38,19 +38,8 @@ int main() {
         check(model.step(actual,script.input_at(k),VehicleFlatGround{},t),"actual request prefix step");
     }
     unsigned changes=0,holds=0,actual_cases=0;
-    unsigned witness_index=0;
-    for(const auto& p:witnesses) {
-        const bool current_prefix=witness_index++>=34;
-        auto state=p.actual_prefix?actual:reset;
-        if(p.actual_prefix) {
-            ++actual_cases;
-            // The original34 held records remain unchanged. Only the new
-            // records name the current prefix after native grip recovery.
-            if(current_prefix)check(state.engine.angular_speed==p.engine_rad&&state.gear==p.gear&&
-                  state.transmission.mode==p.mode&&state.transmission.up_offset==p.up_offset&&
-                  state.transmission.down_offset==p.down_offset,
-                  "actual prefix retains captured physical selection operands");
-        }
+    auto check_request=[&](const Witness& p,VehicleState state) {
+        if(p.actual_prefix)++actual_cases;
         state.gear=p.gear;state.transmission.mode=p.mode;
         state.transmission.requested_gear=p.request;state.transmission.clutch=1;
         state.transmission.up_offset=p.up_offset;state.transmission.down_offset=p.down_offset;
@@ -66,8 +55,32 @@ int main() {
                            <<" actual "<<state.transmission.requested_gear<<'\n';
         check(match,"original current-slip/contact/request-priority witness");
         changes+=p.original_request!=p.request?1U:0U;holds+=p.original_request==p.request?1U:0U;
+    };
+    for(const auto& p:witnesses)check_request(p,p.actual_prefix?actual:reset);
+    check(changes==17&&holds==20&&actual_cases==6,"historical held request coverage");
+
+    // Original 477698 on the unmodified prefix, then with just wheel zero
+    // at and immediately below the raw-slip threshold. Reproduce each group
+    // with tools/request_contact_native.py, using pre-step operands.
+    const Witness launch[2][3]={
+#include "request_launch_native.inc"
+    };
+    for(unsigned tick=0;tick<2;++tick) {
+        const auto& p=launch[tick][0];
+        check(actual.engine.angular_speed==p.engine_rad&&actual.gear==p.gear&&
+              actual.transmission.mode==p.mode&&actual.transmission.requested_gear==p.request&&
+              actual.transmission.up_offset==p.up_offset&&actual.transmission.down_offset==p.down_offset&&
+              actual.engine_rpm==p.actor_rpm&&actual.wheel_rpm==p.wheel_rpm,
+              "actual launch retains captured physical selection operands");
+        for(unsigned k=0;k<4;++k)
+            check(actual.wheels[k].contact==p.contact[k]&&actual.wheels[k].spin==p.spin[k]&&
+                  actual.wheels[k].prepared_slip==p.current_slip[k],"actual launch wheel operands");
+        for(const auto& held:launch[tick])check_request(held,actual);
+        VehicleTelemetry t;
+        check(model.step(actual,script.input_at(576+tick),VehicleFlatGround{},t)&&
+              actual.transmission.requested_gear==p.original_request,"unmodified launch request");
     }
-    check(changes>0&&holds>0&&actual_cases==6,"request gate coverage exercises changed and held actual requests");
+    check(changes==19&&holds==24&&actual_cases==12,"request boundary coverage");
     // These finite witnesses intentionally do not accept the legacy double
     // shift-table/offset/safety arithmetic. The four saved precision records
     // are checked separately by vehicle_request_precision_tests; they remain

@@ -1,4 +1,6 @@
 #include "nfsu/race_audio.h"
+#include "../switch/lan_sound.h"
+#include "nfsu/m3_gtr.h"
 #include "nfsu/backfire_audio.h"
 #include "backfire_audio_native.inc"
 #include "bank_audio_random_native.inc"
@@ -49,6 +51,22 @@
 
 namespace nfsu {
 struct RaceWorldContactProbe {
+    static void set_collision_tick(RaceSession& race,std::uint64_t tick,const RacePairFrame& pairs) {
+        race.timing_.step=tick;
+        race.track_telemetry_.back().step=2*tick;
+        race.rival(0).track_telemetry_.back().step=2*tick;
+        race.pair_frame_=pairs;
+    }
+    static void finish_drag(RaceSession& race,bool split,RacerStatus first,RacerStatus second) {
+        race.human_rival_=race.shared_local_camera_=split;
+        race.timing_.outcome=RaceOutcome::finished;
+        auto& p1=race.timing_.racers.at(0);auto& p2=race.timing_.racers.at(1);
+        p1.status=first;p1.finish_step=race.timing_.step-1;
+        p2.status=second;p2.finish_step=race.timing_.step;
+    }
+    static void reset_driver(RaceSession& race) {
+        race.track_telemetry_.back().reset=VehicleTrackReset::manual;
+    }
     static void set_frame_interval(RaceSession& race, double seconds) {
         race.external_frame_seconds_ = seconds;
     }
@@ -59,6 +77,137 @@ namespace {
 
 void check(bool condition, const char* message) {
     if (!condition) throw std::runtime_error(message);
+}
+
+void test_guest_feedback() {
+    using namespace nfsu;
+    using namespace nfsu::audio;
+    auto rows=std::make_unique<std::array<VehicleTrackTelemetry,kDriveStepsPerFrame>>();
+    auto pairs=std::make_unique<RacePairFrame>();
+    auto snapshot=std::make_unique<RaceAudioSnapshot>();
+    auto& r=rows->back();r.step=200;
+    auto& hit=r.audio_contacts[0];hit.polygon=12;hit.impulse={0,5,0};hit.forward={1,0,0};hit.up={0,0,1};
+    hit.point={500,0,0};r.audio_contact_count=1;
+    r.model.wheels[0].contact=true;r.model.wheels[0].slip_ratio=-.75;
+    pairs->step=99;pairs->count=1;
+    auto& pair=pairs->pairs[0];pair.first=0;pair.second=1;pair.contact.applied=true;pair.contact.impulse[0]=5;
+    GuestSoundHistory send;
+    const auto first=send.capture(*rows,*pairs,100);
+    check(first.count==2&&first.hits[1].impulse[0]==-5,"host car impulse reversed for guest");
+    CollisionContact contacts[2]{};unsigned copied=0;
+    second_driver_hits(*rows,*pairs,100,true,[&](CollisionContact c){contacts[1]=c;++copied;});
+    check(copied==1&&contacts[1].pair==12,"split adds P2 wall without duplicating shared car contact");
+    {
+        auto reverse=std::make_unique<RacePairFrame>(*pairs);
+        auto& shared=reverse->pairs[0];shared.first=1;shared.second=0;shared.audio_order=1;
+        hit.audio_order=2;
+        GuestSoundHistory host;
+        const auto feedback=host.capture(*rows,*reverse,100);
+        reverse->count=3;
+        reverse->pairs[1]=shared;reverse->pairs[1].first=50;reverse->pairs[1].second=1;
+        reverse->pairs[1].audio_order=3;
+        reverse->pairs[2]=shared;reverse->pairs[2].first=51;reverse->pairs[2].second=0;
+        reverse->pairs[2].audio_order=2;
+        unsigned traffic=0,duplicates=0;
+        second_driver_hits(*rows,*reverse,100,true,[&](const CollisionContact& c){
+            if(c.pair==0x80000032U&&c.impulse.x==-5)++traffic;
+            if(c.other_kind==0&&c.pair==0x80000000U)++duplicates;
+        });
+        VehicleTrackCourse course;std::string error;
+        check(build_vehicle_proving_ground(course,error),"pair order course");
+        auto race=std::make_unique<RaceSession>(course);
+        RaceRivalSetup setup;setup.spec=stock_240sx_vehicle_spec();setup.hull=stock_240sx_hull();
+        setup.pose=course.start;setup.pose.ground.y+=8;setup.name="audio-rival";
+        check(race->set_rivals({setup},error)&&race->start(error),"pair order session");
+        RaceWorldContactProbe::set_collision_tick(*race,100,*reverse);
+        auto split=std::unique_ptr<RaceAudioSnapshot>(new RaceAudioSnapshot(race_audio_snapshot(*race)));
+        append_split_hits(*split,*race);
+        check(feedback.count==2&&feedback.hits[0].pair==0x80000000U&&feedback.hits[0].impulse[0]==5&&
+              feedback.hits[1].pair==12,"LAN preserves pair-before-wall solver order and P2 impulse");
+        check(traffic==1&&!duplicates,"split P2 receives reverse traffic impulse without shared duplicate");
+        check(split->contact_count==3&&split->contacts[0].pair==0x80000001U&&split->contacts[0].impulse.x==-5&&
+              split->contacts[1].pair==0x80000033U&&split->contacts[1].impulse.x==-5&&
+              split->contacts[2].pair==(kSecondListenerBit|0x80000032U)&&split->contacts[2].impulse.x==-5,
+              "split listeners normalize reversed car pairs and share one mutual impact");
+        RaceWorldContactProbe::finish_drag(*race,false,RacerStatus::normal_completion,RacerStatus::totalled);
+        check(!race_audio_snapshot(*race).totalled,"an AI crash cannot open the human finish gate");
+        RaceWorldContactProbe::finish_drag(*race,true,RacerStatus::normal_completion,RacerStatus::totalled);
+        split.reset(new RaceAudioSnapshot(race_audio_snapshot(*race)));
+        append_split_hits(*split,*race);
+        check(split->finished&&split->totalled&&split->contact_count==3&&
+              split->contacts[2].pair==(kSecondListenerBit|0x80000032U),
+              "P2 Drag crash after a P1 finish must reach the final impact gate");
+        RaceWorldContactProbe::finish_drag(*race,true,RacerStatus::totalled,RacerStatus::normal_completion);
+        check(!race_audio_snapshot(*race).totalled,"earlier P1 crash cannot reopen the gate at P2 finish");
+        RaceWorldContactProbe::reset_driver(race->rival(0));
+        split.reset(new RaceAudioSnapshot(race_audio_snapshot(*race)));
+        append_split_hits(*split,*race);
+        check(!split->collision_reset&&split->second_collision_reset&&split->contact_count==2,
+              "P2 recovery is published without resetting P1 or appending stale P2 traffic");
+        hit.audio_order=0;
+    }
+    r.step+=2;r.audio_contact_count=0;
+    const auto next=send.capture(*rows,*pairs,101);
+    GuestSoundPlayback receive;receive.apply(next,*snapshot);
+    check(snapshot->contact_count==2&&snapshot->physics_step==202&&snapshot->wheel_slip==.75&&
+          snapshot->contacts[0].point.x==500,"skipped host frame still supplies wall, pair and slip");
+    snapshot->contact_count=0;receive.apply(next,*snapshot);
+    check(snapshot->contact_count==0,"repeated host frame cannot trigger a second onset");
+    r.step+=2;r.reset=VehicleTrackReset::manual;
+    const auto reset=send.capture(*rows,*pairs,102);receive.apply(reset,*snapshot);
+    check(reset.count==0&&snapshot->collision_reset,"guest recovery clears contact history");
+
+    r.step+=2;r.reset=VehicleTrackReset::none;r.audio_contact_count=1;
+    GuestSoundPlayback delayed;
+    delayed.apply(send.capture(*rows,*pairs,103),*snapshot);
+    check(snapshot->collision_reset&&snapshot->contacts_after_reset&&snapshot->contact_count==1&&
+          snapshot->contacts[0].step==206,"skipped recovery admits only subsequent contacts");
+    r.step+=36;hit.polygon=0xffffffffU;
+    check(send.capture(*rows,*pairs,121).count==0,"expired or invalid sound cannot block LAN world updates");
+
+    contacts[0]=contacts[1];contacts[0].point.x=0;contacts[1].pair|=kSecondListenerBit;
+    CollisionGraph graph;graph.impact_gain.fill(32767);
+    CollisionSpatialFrame primary,secondary;primary.eye={-6,0,0};secondary.eye={494,0,0};secondary.actor={500,0,0};
+    CollisionScheduler scheduler;
+    auto out=scheduler.update(100,200,contacts,2,graph,false,32768,&primary,true,&secondary);
+    check(out.impacts.size()==2&&out.impacts[0].gain_q15&&out.impacts[0].gain_q15==out.impacts[1].gain_q15&&
+          out.impacts[0].pan==out.impacts[1].pan,"same polygon on separate split views uses each local listener");
+    check(scheduler.start_impact(out.impacts[0])&&scheduler.start_impact(out.impacts[1])&&
+          !scheduler.update(101,200,contacts,2,graph,false,32768,&primary,true,&secondary).processed,
+          "both split impacts start once across a held solver step");
+    contacts[0].step=contacts[1].step=202;
+    out=scheduler.update(102,202,contacts,2,graph,true,32768,&primary,true,&secondary);
+    check(out.impacts.size()==1&&out.impacts[0].pair==contacts[1].pair&&!out.impacts[0].start,
+          "P1 reset preserves the P2 episode and suppresses only stale P1 hits");
+    contacts[0].step=contacts[1].step=204;
+    out=scheduler.update(103,204,contacts,2,graph,false,32768,&primary,true,&secondary);
+    check(out.impacts.size()==2&&out.impacts[0].start&&!out.impacts[1].start&&
+          scheduler.start_impact(out.impacts[0]),"P1 reacquires its contact independently");
+    contacts[0].step=contacts[1].step=206;
+    out=scheduler.update(104,206,contacts,2,graph,false,32768,&primary,true,&secondary,true);
+    check(out.impacts.size()==1&&out.impacts[0].pair==12&&!out.impacts[0].start,
+          "P2 reset leaves P1 playing");
+    contacts[0].step=contacts[1].step=208;
+    out=scheduler.update(105,208,contacts,2,graph,false,32768,&primary,true,&secondary);
+    check(out.impacts.size()==2&&!out.impacts[0].start&&out.impacts[1].start&&
+          scheduler.start_impact(out.impacts[1]),"P2 reset forgets previous direction and episode");
+
+    for(const bool second:{false,true}) {
+        Mixer mixer;RaceCollisionVoices voices;PcmClip clip{{1,1,1,1},48000,1,0,4};
+        for(unsigned i=0;i<3;++i) {
+            voices.impact_bindings[i].pair=i==2?0x80000001U:contacts[i].pair;
+            check(mixer.play(voices.impact_slots[i],&clip,false),"start test impact");
+            if(i<2) {
+                voices.scrape_pairs[i]=contacts[i].pair;
+                check(mixer.play(9+i,&clip,true),"start test scrape");
+            }
+        }
+        voices.stop_reset(mixer,{!second,second});
+        check(!mixer.active(voices.impact_slots[second])&&!mixer.active(9+second)&&
+              !mixer.active(voices.impact_slots[2])&&mixer.active(voices.impact_slots[!second])&&mixer.active(9+!second)&&
+              voices.impact_bindings[second].pair==UINT32_MAX&&voices.scrape_pairs[second]==UINT32_MAX,
+              "reset retires owned and shared voices only");
+    }
 }
 
 void test_bank_audio_random() {
@@ -151,6 +300,7 @@ void test_original_race_mix() {
     nfsu::audio::RaceAudioMix race;
     for(unsigned i=0;i<180;++i)race.race(false,false);
     check(race.music_output()==32766 && race.engine()==16358,"original ordinary race/music target");
+    check(race.music_device_gain()==27865,"ordinary race music output includes the five percent trim");
     race.race(true,false);race.race(true,true);race.race(true,true);
     check(race.engine()==0 && race.music_output()==32766,"crash category mutes engine, preserves music");
     race.race(false,true);race.race(false,false);race.race(false,false);
@@ -448,6 +598,23 @@ void test_traffic_sound(const std::filesystem::path* root) {
     if(!root)return;
     using namespace nfsu::audio;
     using nfsu::kRaceTrafficCapacity;
+    {
+        RaceTrafficSound horns;Mixer mixer;std::string error;
+        check(horns.load(*root,error,0),"load car horns without traffic");
+        const auto bytes=horns.resident_bytes();
+        std::array<std::int16_t,2048> samples{};
+        for(unsigned mask:{1U,3U,2U,0U}) {
+            for(unsigned block=0;block<60;++block) {
+                horns.player_horns(mixer,mask,0);
+                mixer.render(samples.data(),1024);
+            }
+            check(std::any_of(samples.begin(),samples.end(),[](auto v){return v!=0;})==bool(mask),
+                  "horn sustains beyond its sample and goes silent on release");
+            check(mixer.active(129)==bool(mask&1)&&mixer.active(130)==bool(mask&2),
+                  "local horns are independent");
+        }
+        check(bytes==horns.resident_bytes(),"horn presses reuse decoded samples");
+    }
     for(unsigned mode=0;mode<2;++mode) {
         RaceTrafficSound sound;Mixer mixer;std::string error;check(sound.load(*root,error),error.c_str());
         const auto resident=sound.resident_bytes();
@@ -469,12 +636,14 @@ void test_traffic_sound(const std::filesystem::path* root) {
         snapshot.finished=true;++snapshot.tick;sound.update(snapshot,mixer,32500);
         for(unsigned slot=29;slot<kMixVoices;++slot)check(!mixer.active(slot),"finish retires traffic sound without tail voices");
     }
-    // Last actor in tournament20 must not steal remote-engine61 or turbo85.
+    // Density-three drag uses all 22 actors. Check the reserved effect slots too.
     RaceTrafficSound expanded;Mixer mixer;std::string error;
     check(expanded.load(*root,error,kRaceTrafficCapacity),error.c_str());
     PcmClip sentinel;sentinel.rate=48000;sentinel.channels=1;sentinel.pcm.assign(480,100);
     mixer.play(61,&sentinel,true,1000,65536);mixer.play(67,&sentinel,true,1000,65536);mixer.play(85,&sentinel,true,1000,65536);
     RaceAudioSnapshot snapshot;snapshot.listener_eye={{-6,0,0}};
+    for(unsigned slot=95;slot<=98;++slot)mixer.play(slot,&sentinel,true,1000,65536);
+    snapshot.traffic[20].active=true;
     auto& last=snapshot.traffic.back();last.active=true;last.generation=1;
     last.input.car_type=22;last.input.position={{0,0,0}};last.input.velocity={{10,0,0}};
     last.input.human_position={{10,0,0}};last.input.human_forward={{-1,0,0}};
@@ -482,13 +651,17 @@ void test_traffic_sound(const std::filesystem::path* root) {
     bool heard=false;std::array<std::int16_t,1600> pcm{};
     const auto resident=expanded.resident_bytes();
     for(unsigned tick=0;tick<720;++tick) {
+        if(tick==300)++snapshot.traffic[20].generation;
+        if(tick==500)snapshot.traffic[20].active=false;
         snapshot.tick=tick;expanded.update(snapshot,mixer,32500);
         heard|=mixer.active(race_traffic_voice_slot(kRaceTrafficCapacity-1,0))||mixer.active(race_traffic_voice_slot(kRaceTrafficCapacity-1,1));
+        for(unsigned slot=95;slot<=98;++slot)check(mixer.active(slot),"traffic must preserve player and rival slots");
         check(mixer.active(61)&&mixer.active(67)&&mixer.active(85),"expanded traffic cannot stop or replace rival/turbo voices");
         mixer.render(pcm.data(),800);
     }
     check(heard&&expanded.resident_bytes()==resident,"last traffic actor is audible with resident-only graph storage");
     expanded.stop(mixer);check(mixer.active(61)&&mixer.active(67)&&mixer.active(85),"traffic retirement preserves independent remote and turbo voices");
+    for(unsigned slot=95;slot<=98;++slot)check(mixer.active(slot),"traffic stop must preserve player and rival slots");
     check(!expanded.load(*root,error,kRaceTrafficCapacity+1),"oversized traffic sound pool refused");
 }
 
@@ -867,6 +1040,12 @@ void test_remote_turbo_playback(const std::filesystem::path* root) {
     bool stock_heard=false;
     for(unsigned tick=0;tick<100;++tick){++s.tick;stock.update_remote(s,s.rivals[0],{7000,100,32768,512,true},mixer,10000,random);mixer.render(pcm.data(),800);stock_heard|=std::any_of(pcm.begin(),pcm.end(),[](auto v){return v!=0;});}
     check(stock_heard&&mixer.active(104),"factory Turbo at upgrade0 uses the original level0 bank");
+    s.second_listener.emplace();s.collision_reset=true;++s.tick;
+    stock.update_remote(s,s.rivals[0],{7000,100,32768,512,true},mixer,10000,random);
+    check(mixer.active(104),"P1 recovery preserves P2 Turbo");
+    s.collision_reset=false;s.second_collision_reset=true;++s.tick;
+    stock.update_remote(s,s.rivals[0],{7000,100,32768,512,true},mixer,10000,random);
+    check(!mixer.active(104)&&!mixer.active(105),"P2 recovery cannot retrigger Turbo from stale input");
     stock.stop(mixer);
 }
 void test_turbo_playback(const std::filesystem::path* root) {
@@ -1053,6 +1232,11 @@ void test_playlist_order() {
 void test_missing_audio() {
     nfsu::audio::RaceAudioService service;
     std::string diagnostic;
+    for(unsigned attempt=0;attempt<2;++attempt) {
+        check(!service.set_suspended(false),"playing frames leave suspension unchanged");
+        check(service.set_suspended(true)&&!service.set_suspended(true),"pause publishes one transition");
+        check(service.set_suspended(false),"resume publishes a transition after each pause");
+    }
     check(!service.start("nfsu-audio-missing-fixture-835148", diagnostic),
           "missing audio must not start");
     check(diagnostic.find("music: missing AST") != std::string::npos &&
@@ -1148,6 +1332,26 @@ void test_remote_ratio_snapshot() {
     check(boosted.set_rivals({setup},error)&&boosted.start(error),error.c_str());
     check(nfsu::audio::race_audio_snapshot(boosted).rivals[0].turbo_installed,
         "remote Turbo admission uses positive selected RideInfo curve at upgrade0");
+}
+
+void test_split_nitrous_reset(const std::filesystem::path* root) {
+    if(!root)return;
+    using namespace nfsu::audio;
+    RaceEffectsSound effects;Mixer mixer;std::string error;
+    check(effects.load(*root,"CIVIC",0,1,0,error,1),error.c_str());
+    RaceAudioSnapshot frame;frame.second_listener.emplace();
+    frame.rivals[0].nitrous=true;frame.rivals[0].active=true;
+    const auto active=[&] {
+        for(unsigned i=117;i<121;++i)if(mixer.active(i))return true;
+        return false;
+    };
+    const auto advance=[&] {++frame.tick;effects.update_rival_nitrous(0,frame,mixer,16384,0);};
+    for(unsigned i=0;i<8&&!active();++i)advance();
+    check(active(),"P2 nitrous starts before recovery");
+    frame.collision_reset=true;advance();
+    check(active(),"P1 recovery must not stop held P2 nitrous");
+    frame.collision_reset=false;frame.second_collision_reset=true;advance();
+    check(!active(),"P2 recovery stops its nitrous voice");
 }
 
 void test_scenery_sound(const std::filesystem::path* root) {
@@ -1429,6 +1633,17 @@ void test_collision_clock_contract() {
     c.step=2;
     check(equal(fresh.update(1,2,&c,1,graph),offset.update(240,2,&c,1,graph)),
           "physical clock rewind clears episodes even when race tick moves forward");
+    // Reuse the same contact immediately after an explicit restart, with the
+    // same random stream. All prior impact and scrape state must be gone.
+    offset.clear();
+    CollisionScheduler restarted_control;
+    fresh_random.restore(offset_random.state());
+    restarted_control.set_random_context(&fresh_random);
+    c.slide_mps=20;
+    const auto restarted=offset.update(1,2,&c,1,graph);
+    check(!restarted.impacts.empty() && !restarted.scrapes.empty() &&
+          equal(restarted_control.update(1,2,&c,1,graph),restarted),
+          "restart retains the random stream and resets impact and scrape controls");
 }
 
 // Source-derived collision selectors and port episode policy are tested
@@ -1615,15 +1830,79 @@ void test_collision_graph(const std::filesystem::path* root) {
     check(rejected,"unsupported bank must fail, not guess a collision mapping");
     std::cout << "race audio: collision graph checked\n";
 }
+
+void test_optional_m3_audio(const std::filesystem::path& root,bool expect_mw) {
+    using namespace nfsu::audio;
+    Mixer mix;
+    RaceEngineSound engine;
+    auto render=[&](const char* car,bool mw) {
+        std::string error;
+        if(!engine.load(root,car,3,error))throw std::runtime_error(error);
+        check(engine.uses_mw_audio()==mw,"unexpected engine selection");
+        if(mw)check(engine.selection().exhaust.find("CAR_Sputter")!=std::string::npos,"missing MW exhaust");
+        RaceEffectsSound effects;
+        TrafficAudioRandom random;
+        if(mw&&!effects.load(root,car,3,3,3,error))throw std::runtime_error(error);
+        RaceAudioSnapshot s;
+        s.listener_eye={{-4,0,1}};s.maximum_rpm=9500;s.torque_maximum=633;
+        s.first_gear_ratio=4.1F;
+        std::vector<std::int16_t> pcm(120*1600);
+        for(unsigned i=0;i<120;++i) {
+            s.tick=i;s.race_ticks=i;s.gear=i<60?2:3;
+            s.gear_ratio=i<60?4.1F:2.7F;
+            s.rpm=i<60?900+110*i:6500-50*(i-60);
+            s.speed_mps=i*.4;s.throttle=i<80?1:0;
+            s.engine_drive_load=633*s.throttle;
+            s.engine_cutoff=i>=30&&i<35;
+            if(s.engine_cutoff)s.rpm=9450;
+            const auto cue=engine.update(s,mix);
+            if(mw) {
+                const auto human=engine.turbo_feedback();
+                effects.update(s,mix,cue,&human,16358,&random);
+                if(i==29||i==40)check(!mix.active(95),"stale MW limiter");
+                if(i==32)check(mix.active(95)&&!mix.active(96)&&!mix.active(97),"fuel cut triggered overrun");
+                if(i==60)check(mix.active(15)&&!mix.active(26),"missing or doubled V8 upshift");
+                if(i==80)check(mix.active(96)&&mix.active(97),"missing MW throttle lift");
+            }
+            mix.render(pcm.data()+1600*i,800);
+        }
+        check(std::any_of(pcm.begin(),pcm.end(),[](auto v){return v!=0;}),"silent motor");
+        check(!mix.clipped_samples(),"engine mix clipping");
+        s.tick=0;s.gear=2;
+        engine.update(s,mix);
+        if(mw) {
+            check(!mix.active(15)&&!mix.active(96)&&!mix.active(97),"stale shift or exhaust on rewind");
+            s.tick++;s.throttle=1;s.engine_cutoff=true;engine.update(s,mix);
+            check(mix.active(95),"missing limiter after rewind");
+            s.tick++;s.throttle=0;s.engine_cutoff=false;s.collision_reset=true;
+            const auto cue=engine.update(s,mix);
+            effects.update(s,mix,cue);
+            check(!mix.active(95)&&!mix.active(96)&&!mix.active(97),"MW voices survived reset");
+        }
+        s.finished=true;engine.update(s,mix);
+        // The mixer borrows the effects' skid clips even when gain is zero.
+        // Deliver finish to both owners before reusing it for another car.
+        if(mw)effects.update(s,mix);
+        for(unsigned i=0;i<kMixVoices;++i)check(!mix.active(i),"stale voice at finish");
+        return pcm;
+    };
+    const auto stock=render(nfsu::kM3Carrier,false);
+    const auto bonus=render(nfsu::kM3Preset,expect_mw);
+    check((stock!=bonus)==expect_mw,"fallback audio mismatch");
+    check(render(nfsu::kM3Carrier,false)==stock,"bonus audio leaked into Supra");
+    std::cout<<"PASS M3 engine "<<(expect_mw?"MW":"UG fallback")<<" and Supra restart\n";
+}
 } // namespace
 
 int main(int argc, char** argv) {
-    if (argc > 2) {
-        std::cerr << "usage: nfsu_race_audio_tests [RETAIL_ROOT]\n";
-        return 1;
-    }
     try {
+        if(argc==3&&(std::string(argv[2])=="--m3-audio"||std::string(argv[2])=="--m3-fallback")) {
+            test_optional_m3_audio(nfsu::argument_path(argv[1]),std::string(argv[2])=="--m3-audio");
+            return 0;
+        }
+        if(argc>2)throw std::runtime_error("usage: nfsu_race_audio_tests [RETAIL_ROOT [--m3-audio|--m3-fallback]]");
         test_original_engine_rpm();
+        test_guest_feedback();
         test_bank_audio_random();
     test_collision_bank_random();
     test_collision_spatial_profile();
@@ -1657,6 +1936,7 @@ int main(int argc, char** argv) {
             argc == 2 ? nfsu::argument_path(argv[1]) : std::filesystem::path();
         test_engine_envelope_playback(argc == 2 ? &root : nullptr);
         test_traffic_sound(argc == 2 ? &root : nullptr);
+        test_split_nitrous_reset(argc == 2 ? &root : nullptr);
         test_scenery_sound(argc == 2 ? &root : nullptr);
         test_engine_pan_playback(argc == 2 ? &root : nullptr);
         test_remote_engine_playback(argc == 2 ? &root : nullptr);

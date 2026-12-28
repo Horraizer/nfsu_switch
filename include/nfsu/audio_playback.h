@@ -18,7 +18,7 @@
 namespace nfsu::audio {
 
 constexpr std::uint32_t kOutputRate = 48000;
-constexpr std::size_t kMixVoices = 129;
+constexpr std::size_t kMixVoices = 135;
 
 // PCM is interleaved signed 16-bit at its original rate. Loop end is exclusive.
 struct PcmClip {
@@ -61,7 +61,8 @@ public:
     // Optional streamed voice is summed before the final clamp.
     void render(std::int16_t* stereo, std::size_t frames,
                 const std::int16_t* stream = nullptr,
-                std::uint32_t stream_gain_q15 = 0) noexcept;
+                std::uint32_t stream_gain_q15 = 0,
+                std::uint32_t effects_gain_q15 = 32768) noexcept;
 private:
     struct Voice {
         const PcmClip* clip = nullptr;
@@ -88,6 +89,10 @@ private:
 class OutputFade {
 public:
     bool silent() const noexcept { return level_ == 0; }
+    std::size_t audible_prefix(std::size_t count,bool muting) const noexcept {
+        // A fade down decrements before mixing the current frame.
+        return !muting||count<level_?count:(level_?level_-1:0);
+    }
     void apply(std::int16_t* stereo, std::size_t frames, bool muted) noexcept;
 private:
     std::uint32_t level_ = 0;
@@ -107,6 +112,45 @@ private:
     std::uint32_t origin_=26500,level_=26500,elapsed_=0,duration_=0;
 };
 
+// Relate real (non-padding) music frames to output submissions. A seek
+// starts a new span only when its first decoded frame reaches the mixer.
+// Hardware holds at most three 1024-frame blocks. Keep extra history for
+// partial blocks, with no heap work on the output thread.
+class MusicTimeline {
+    struct Span {std::uint64_t output=0,source=0,length=0;};
+    std::array<Span,64> spans_{};
+    std::size_t next_=0;
+    mutable std::mutex mutex_;
+public:
+    void reset() noexcept {
+        std::lock_guard<std::mutex> lock(mutex_);
+        spans_={};next_=0;
+    }
+    void submit(std::uint64_t output,std::uint64_t source,std::size_t count) noexcept {
+        if(!count)return;
+        std::lock_guard<std::mutex> lock(mutex_);
+        auto& prev=spans_[(next_+spans_.size()-1)%spans_.size()];
+        if(prev.length && prev.output+prev.length==output && prev.source+prev.length==source){
+            prev.length+=count;return;
+        }
+        spans_[next_]={output,source,count};
+        next_=(next_+1)%spans_.size();
+    }
+    // Exclusive source end for the last frame acknowledged by the device.
+    std::uint64_t heard(std::uint64_t played) const noexcept {
+        std::lock_guard<std::mutex> lock(mutex_);
+        for(std::size_t i=1;i<=spans_.size();++i){
+            const auto& s=spans_[(next_+spans_.size()-i)%spans_.size()];
+            if(!s.length)break;
+            if(played>s.output){
+                const auto n=played-s.output;
+                return s.source+(n<s.length?n:s.length);
+            }
+        }
+        return 0;
+    }
+};
+
 // A fixed-capacity stereo frame queue. push/pop are nonblocking; short pop
 // produces silence. push_wait applies backpressure to a decoder thread.
 class StereoRing {
@@ -121,6 +165,12 @@ public:
     std::uint64_t underruns() const;
     std::uint64_t overruns() const;
 private:
+    friend class AstStreamer;
+    // A seek cancels even a partial write blocked on a full ring. The same
+    // lock protects the pending target and the buffered PCM it invalidates.
+    bool redirect(std::size_t track);
+    bool write_stream(const std::int16_t*,std::size_t,std::size_t& target);
+    std::size_t target_ = SIZE_MAX;
     void write_frames(const std::int16_t* stereo, std::size_t frames);
     mutable std::mutex mutex_;
     std::condition_variable space_;
@@ -147,6 +197,8 @@ public:
                         std::vector<Segment> segments, bool loop,
                         std::string& error,
                         const std::function<bool()>& thread_setup = {});
+    // Looping playlists only. Never joins a thread or seeks on the caller.
+    bool select_track(std::size_t track);
     void stop();
     std::size_t pop(std::int16_t* stereo, std::size_t frames) {
         return ring_.pop(stereo, frames);
@@ -155,6 +207,7 @@ public:
     bool finished() const noexcept { return finished_.load(); }
     std::string error() const;
 private:
+    std::size_t looping_tracks_ = 0;
     StereoRing ring_;
     std::thread worker_;
     std::atomic<bool> stopping_{false};

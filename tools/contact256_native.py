@@ -69,6 +69,14 @@ class ContactMachine(Machine):
         super().instruction(uc, address, size, data)
 
 
+def use_packed_math(m):
+    """Match the recorded PC dispatch used in flat_roll_native.py."""
+    from unicorn.x86_const import UC_X86_REG_CR4
+    m.uc.reg_write(UC_X86_REG_CR4, m.uc.reg_read(UC_X86_REG_CR4) | 0x200)
+    m.put(0x6D4AC4, 0x5EBCE3)
+    m.put(0x6D4ACC, 0x5ECE7A)
+
+
 def fixture(image, offset, velocity_a, velocity_b, mass=2.0, state=0):
     m = ContactMachine(image)
     # Only authenticated executable sections can execute. Imported calls,

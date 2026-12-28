@@ -62,31 +62,55 @@ bool RaceSkidMarks::load(const std::filesystem::path& root,const CarAssets& car,
             for(auto& texture:decoded.textures)if(texture.claims_hash(bin_hash(names[i]))&&texture.usable())textures_[i]=std::move(texture);
     }
     for(const auto& t:textures_)if(!t.usable()){error="original skid texture unavailable";return false;}
-    for(unsigned i=0;i<kSegments;++i){const unsigned short b=static_cast<unsigned short>(i*4);
+    for(std::size_t i=0;i<indices_.size()/6;++i){const unsigned short b=static_cast<unsigned short>(i*4);
         const unsigned short six[]={b,static_cast<unsigned short>(b+1),static_cast<unsigned short>(b+2),b,static_cast<unsigned short>(b+2),static_cast<unsigned short>(b+3)};
         std::copy_n(six,6,indices_.begin()+i*6);}
     error.clear();return true;
 }
-void RaceSkidMarks::reset() noexcept {links_={};segments_={};visible_={};next_=count_=0;tick_=0;have_tick_=false;dirty_=true;}
+RaceSkidMarks::RaceSkidMarks(bool drift)
+    :sets_(drift?kDriftSets:kRoadSets),vertices_((sets_.size()*(kPoints-1)+1)*4),
+     indices_(vertices_.size()/4*6) {}
+void RaceSkidMarks::reset() noexcept {
+    links_={};visible_={};allocated_=count_=streamed_=0;access_=tick_=0;have_tick_=false;dirty_=true;
+}
 void RaceSkidMarks::observe(unsigned wheel,const WheelSkidSample* sample) noexcept {
     if(wheel>=links_.size())return;
     auto& link=links_[wheel];
-    if(!sample){link={};return;}
+    if(!sample||sample->texture>=textures_.size()){link={};return;}
     if(!link.active||link.last.texture!=sample->texture||norm(sub(sample->point,link.last.point))>4) {
         link={};link.active=true;link.last=*sample;return;
     }
     const auto delta=sub(sample->point,link.last.point);const double length=norm(delta);
     if(length<.002)return;
+    const VehicleVec3 direction{delta.x/length,delta.y/length,delta.z/length};
     if(link.has_slot) {
-        auto& old=segments_[link.slot];const auto old_delta=sub(old.b.point,old.a.point);
-        const auto total=sub(sample->point,old.a.point);const double old_length=norm(old_delta),total_length=norm(total);
-        const double angle=old_length>0?1-dot(old_delta,delta)/(old_length*length):0;
-        //5894E0 coalesces short/straight input, bounded to3m per segment.
-        if(total_length<=3 && (total_length<.25||angle<.002)){old.b=*sample;link.last=*sample;dirty_=true;return;}
+        auto& old=sets_[link.slot];
+        const double angle=1-dot(link.direction,direction),distance=link.distance+length;
+        // 5894E0 compares to the last unmerged direction and sums step lengths.
+        if(angle>.2){link={};return;}
+        if(distance<=3 && (distance<.25||angle<.002)) {
+            old.points[old.size-1]=*sample;old.used=++access_;
+            link.last=*sample;link.distance=distance;dirty_=true;return;
+        }
+        if(old.size==kPoints)link.has_slot=false;
     }
-    for(auto& other:links_)if(other.has_slot&&other.slot==next_)other.has_slot=false;
-    segments_[next_]={link.last,*sample};dirty_=true;link.slot=next_;link.has_slot=true;
-    next_=(next_+1)%kSegments;count_=std::min<std::size_t>(count_+1,kSegments);link.last=*sample;
+    if(!link.has_slot) {
+        // 589930 recycles the least recently used set. 589A30 carries
+        // the previous endpoint into the new set so there is no seam.
+        if(allocated_<sets_.size())link.slot=allocated_++;
+        else {
+            const auto oldest=std::min_element(sets_.begin(),sets_.end(),
+                [](const Set& a,const Set& b){
+                    return a.used!=b.used?a.used<b.used:a.created<b.created;
+                });
+            link.slot=std::size_t(oldest-sets_.begin());
+            for(auto& other:links_)if(other.has_slot&&other.slot==link.slot)other.has_slot=false;
+            count_-=oldest->size-1;
+        }
+        auto& fresh=sets_[link.slot];fresh.created=access_+1;fresh.size=1;fresh.points[0]=link.last;link.has_slot=true;
+    }
+    auto& set=sets_[link.slot];set.points[set.size++]=*sample;set.used=++access_;
+    ++count_;dirty_=true;link.last=*sample;link.direction=direction;link.distance=length;
 }
 void RaceSkidMarks::advance(const RaceSession& session) noexcept {
     const auto tick=session.timing().step;
@@ -112,44 +136,59 @@ void RaceSkidMarks::rebuild() noexcept {
     if(!dirty_)return;
     dirty_=false;
     visible_={};
-    for(std::size_t i=0;i<count_;++i) {
-        const auto& s=segments_[(next_+kSegments-count_+i)%kSegments];if(s.b.texture>2)continue;
-        const unsigned t=s.b.texture;const auto offset=t*kSegments*4+visible_[t]++*4;
-        for(unsigned c=0;c<4;++c) {
-            auto& v=vertices_[offset+c];v={};const auto& p=c<2?s.a:s.b;const double sign=(c==0||c==3)?-1:1;
+    std::size_t offset=0;
+    for(unsigned t=0;t<3;++t)for(std::size_t i=0;i<allocated_;++i) {
+        auto& set=sets_[i];if(set.points[0].texture!=t)continue;
+        Vec3 lo{},hi{};
+        visible_[t]+=set.size-1;
+        for(unsigned j=1;j<set.size;++j)for(unsigned c=0;c<4;++c) {
+            auto& v=vertices_[offset++];v={};
+            const auto& p=set.points[c<2?j-1:j];const double sign=(c==0||c==3)?-1:1;
             v.px=float(p.point.x+sign*p.cross_section.x);v.pz=float(p.point.y+sign*p.cross_section.y);
             v.py=float(p.point.z+sign*p.cross_section.z+.05);
+            if(j==1&&!c)lo=hi={v.px,v.py,v.pz};
+            else {
+                lo.x=std::min(lo.x,double(v.px));hi.x=std::max(hi.x,double(v.px));
+                lo.y=std::min(lo.y,double(v.py));hi.y=std::max(hi.y,double(v.py));
+                lo.z=std::min(lo.z,double(v.pz));hi.z=std::max(hi.z,double(v.pz));
+            }
             v.u=(c==0||c==3)?0:1;v.v=c<2?0:1;
             //40BE70 default RGB128;589810 halves opacity before world.efx RGBA*2.
             v.color[0]=v.color[1]=v.color[2]=128;
             v.color[3]=static_cast<unsigned char>(std::clamp(int(p.opacity*255.F),0,255)>>1);
         }
+        set.center={(lo.x+hi.x)*.5,(lo.y+hi.y)*.5,(lo.z+hi.z)*.5};
+        set.extent={(hi.x-lo.x)*.5,(hi.y-lo.y)*.5,(hi.z-lo.z)*.5};
     }
-    for(unsigned t=0;t<3;++t)for(std::size_t i=visible_[t]*4;i<kSegments*4;++i)vertices_[t*kSegments*4+i]={};
+    std::fill_n(vertices_.begin()+offset,4,MeshVertex{});streamed_=offset+4;
 }
 bool RaceSkidMarks::append(RecordedCommands& commands,std::string& error,bool second_player) {
     rebuild();
     auto& table=commands.owning_uploads();const auto first=table.resources.size();
     const std::string prefix=second_player?"second/skid/":"skid/";
+    UploadResource v;v.kind=UploadResourceKind::vertex_buffer;v.name=prefix+"vertices";
+    v.data=reinterpret_cast<const unsigned char*>(vertices_.data());v.streamed_vertices=true;
+    v.streamed_elements=&streamed_;v.bytes=vertices_.size()*sizeof(MeshVertex);
+    v.element_bytes=sizeof(MeshVertex);v.elements=vertices_.size();v.alignment=kCarVertexAlignment;
+    table.resources.push_back(v);
+    UploadResource index;index.kind=UploadResourceKind::index_buffer;index.name=prefix+"indices";
+    index.data=reinterpret_cast<const unsigned char*>(indices_.data());index.bytes=indices_.size()*sizeof(indices_[0]);
+    index.element_bytes=2;index.elements=indices_.size();index.alignment=kIndexAlignment;
+    table.resources.push_back(index);
+    auto& totals=table.totals;totals.resources+=2;++totals.vertex_buffers;++totals.index_buffers;
+    totals.vertex_bytes+=v.bytes;totals.index_bytes+=index.bytes;
+    const auto start=commands.owning_draws().size();
     for(unsigned t=0;t<3;++t) {
-        UploadResource v;v.kind=UploadResourceKind::vertex_buffer;v.name=prefix+"vertices/"+std::to_string(t);
-        v.data=reinterpret_cast<const unsigned char*>(vertices_.data()+t*kSegments*4);v.streamed_vertices=true;
-        v.bytes=kSegments*4*sizeof(MeshVertex);v.element_bytes=sizeof(MeshVertex);v.elements=kSegments*4;v.alignment=kCarVertexAlignment;
-        table.resources.push_back(v);
-        UploadResource index;index.kind=UploadResourceKind::index_buffer;index.name=prefix+"indices/"+std::to_string(t);
-        index.data=reinterpret_cast<const unsigned char*>(indices_.data());index.bytes=sizeof(indices_);index.element_bytes=2;index.elements=indices_.size();index.alignment=kIndexAlignment;
-        table.resources.push_back(index);
         const auto& texture=textures_[t];UploadResource image;image.kind=UploadResourceKind::texture;image.memory=UploadMemory::image;
         image.name=prefix+"texture/"+std::to_string(t);image.data=texture.rgba.data();image.bytes=texture.rgba.size();image.alignment=kTextureStagingAlignment;
         image.element_bytes=4;image.elements=image.bytes/4;image.texture_hash=texture.hash;
         if(!check_texture_upload_format(TextureUploadFormat::rgba8,texture.width,texture.height,image.bytes,image.texture,error,texture.mip_count))return false;
         table.resources.push_back(image);
-        auto& totals=table.totals;totals.resources+=3;++totals.vertex_buffers;++totals.index_buffers;++totals.textures;
-        totals.vertex_bytes+=v.bytes;totals.index_bytes+=index.bytes;totals.texture_bytes+=image.bytes;
+        ++totals.resources;++totals.textures;totals.texture_bytes+=image.bytes;
         totals.largest_texture_bytes=std::max(totals.largest_texture_bytes,image.bytes);
         RecordedDraw d;d.name=prefix+"material/"+std::to_string(t);d.group=(second_player?0x189000:0x187000)+t;
-        d.vertex_resource=first+t*3;d.index_resource=d.vertex_resource+1;d.texture_resource=d.vertex_resource+2;
-        d.vertex_count=kSegments*4;d.index_count=kSegments*6;
+        d.vertex_resource=first;d.index_resource=first+1;d.texture_resource=first+2+t;
+        d.vertex_count=static_cast<std::uint32_t>(vertices_.size());
         for(const auto& p:shader_manifest::kPrograms)if(std::strcmp(p.name,"car_textured")==0)d.program=&p;
         if(!d.program){error="skid program absent";return false;}
         bool found=false;for(std::size_t i=0;i<d.program->variant_count;++i)
@@ -159,13 +198,46 @@ bool RaceSkidMarks::append(RecordedCommands& commands,std::string& error,bool se
         d.material.fallback[3]=9;d.material.alpha[0]=0;
         commands.owning_draws().push_back(d);
     }
+    place(commands,start);
     return true;
 }
-void RaceSkidMarks::place(RecordedCommands& commands,std::size_t first) {
+void RaceSkidMarks::place(RecordedCommands& commands,std::size_t first,const CameraFrame* view) {
     rebuild();
-    for(unsigned t=0;t<3;++t)commands.owning_draws().at(first+t).material.alpha[0]=visible_[t]?1.F:0.F;
+    if(view) {
+        // 589DA0 promotes visible sets. Test in render coordinates, including
+        // either camera in split screen. Never rewrite shared geometry per view.
+        // Give every set seen in this view one timestamp. At equal age
+        // recycle by creation order, independent of reused storage slots.
+        const auto seen=++access_;
+        const auto& f=view->forward;
+        const auto side=[&](const Vec3& a,double k){
+            return Vec3{f.x+k*a.x,f.y+k*a.y,f.z+k*a.z};
+        };
+        const Vec3 planes[]={side(view->right,view->focal_x),side(view->right,-view->focal_x),
+            side(view->up,view->focal_y),side(view->up,-view->focal_y)};
+        for(std::size_t i=0;i<allocated_;++i) {
+            auto& set=sets_[i];const auto& e=set.extent;
+            const double x=set.center.x-view->eye.x,y=set.center.y-view->eye.y,z=set.center.z-view->eye.z;
+            const auto project=[&](const Vec3& a){return x*a.x+y*a.y+z*a.z;};
+            const auto radius=[&](const Vec3& a){return e.x*std::abs(a.x)+e.y*std::abs(a.y)+e.z*std::abs(a.z);};
+            if(project(f)+radius(f)<view->near_plane||project(f)-radius(f)>view->far_plane)continue;
+            bool visible=true;
+            for(const auto& plane:planes)if(project(plane)+radius(plane)<0){visible=false;break;}
+            if(visible)set.used=seen;
+        }
+    }
+    std::size_t offset=0;
+    for(unsigned t=0;t<3;++t) {
+        auto& draw=commands.owning_draws().at(first+t);
+        draw.first_index=static_cast<std::uint32_t>((visible_[t]?offset:count_)*6);
+        draw.index_count=static_cast<std::uint32_t>((visible_[t]?visible_[t]:1)*6);
+        draw.material.alpha[0]=visible_[t]?1.F:0.F;offset+=visible_[t];
+    }
 }
 std::size_t RaceSkidMarks::resident_bytes() const noexcept {
-    std::size_t n=sizeof(*this);for(const auto& t:textures_)n+=t.rgba.capacity();return n;
+    std::size_t n=sizeof(*this)+sets_.capacity()*sizeof(Set)+vertices_.capacity()*sizeof(MeshVertex)+
+        indices_.capacity()*sizeof(indices_[0]);
+    for(const auto& t:textures_)n+=t.rgba.capacity();
+    return n;
 }
 }

@@ -8,6 +8,47 @@
 #include <vector>
 
 int main() {
+    {
+        nfsu::DekoLightHistory history;
+        for(bool paused:{false,true,true,false}) {
+            history.frozen=paused;
+            history.draws.clear();
+            if(history.select(1,5,0) || history.select(2,5,1)==paused ||
+               !history.select(3,6,1) || history.select(4,5,-1) ||
+               history.select(nfsu::kDekoPreparedDrawCapacity-1,5,.5F)==paused ||
+               !history.select(5,0,1))return 1;
+            if(paused ? !history.draws.empty() :
+               history.draws!=std::vector<std::uint16_t>{2,nfsu::kDekoPreparedDrawCapacity-1})return 1;
+        }
+    }
+    {
+        using Selection=nfsu::DekoTrackSelection;
+        std::array<Selection,2> slots;
+        const std::vector<std::size_t> movable{~std::size_t{0},1,0,2};
+        std::vector<unsigned char> uploaded(3);
+        std::vector<Selection::Draw> draws{{1,0},{9,1},{4,2},{8,1}};
+        std::array<unsigned,4> poses{{10,20,30,40}};
+        std::array<std::array<unsigned,3>,2> buffers{};
+        const auto refresh=[&](unsigned slot,bool expected,unsigned cutoff,unsigned copies) {
+            unsigned reads=0,writes=0;
+            const bool changed=slots[slot].refresh(draws.size(),cutoff,movable,uploaded,
+                [&](std::size_t i){++reads;return draws.at(i);},
+                [&](std::size_t offset,std::size_t instance) {
+                    ++writes;buffers[slot].at(offset)=poses.at(instance);
+                });
+            return changed==expected && reads==draws.size() && writes==copies && slots[slot].draws==draws;
+        };
+        if(!refresh(0,true,0,2)||!refresh(1,true,0,2))return 1;
+        poses[1]=99;
+        if(!refresh(0,false,0,2)||buffers[0][1]!=99||buffers[1][1]!=20||buffers[0][2]!=0)return 1;
+        if(!refresh(1,false,0,2)||buffers[1][1]!=99)return 1;
+        std::swap(draws[0],draws[2]);
+        if(!refresh(0,true,0,2)||!refresh(0,true,1,2)||!refresh(0,false,1,2))return 1;
+        draws={{5,3}};
+        if(!refresh(1,true,0,1)||buffers[1][2]!=40||buffers[0][2]!=0)return 1;
+        draws.clear();
+        if(!refresh(1,true,0,0)||!refresh(1,false,0,0))return 1;
+    }
     // Whole-track template count is independent of selected per-frame draws.
     if (!nfsu::deko_static_package_fits(65536,65536,8192,8192) ||
         !nfsu::deko_static_package_fits(1,4097,1,1) ||

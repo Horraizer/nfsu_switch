@@ -173,7 +173,7 @@ workspace derive the reference root before entering the assigned worktree:
 ```powershell
 $reference = Join-Path (Split-Path (Get-Location).ProviderPath -Parent) 'reference'
 Set-Location build/night20261003-b5-s4-hud-producers254
-python -B tools/hud254_producers.py --root 'E:/Games/nfs/Need For Speed - Underground/Need For Speed Underground' --reference $reference --source <full-head> --out out/254-producers-fresh
+python -B tools/hud254_producers.py --root 'X:/Games/nfs/Need For Speed - Underground/Need For Speed Underground' --reference $reference --source <full-head> --out out/254-producers-fresh
 python -B tools/hud254_producers_test.py --report out/254-producers-fresh --source <full-head>
 ```
 

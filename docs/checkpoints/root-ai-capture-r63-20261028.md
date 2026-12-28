@@ -141,10 +141,10 @@ saved: local-only; no commit, push, fetch, board post, console send or live orig
 
 Required validation on the final cadence+publication source freeze:
 
-- cmake -S . -B build -G Ninja -DNFSU_RETAIL_ROOT=E:/Games/nfs/Need For Speed - Underground/Need For Speed Underground: exit0
+- cmake -S . -B build -G Ninja -DNFSU_RETAIL_ROOT=X:/Games/nfs/Need For Speed - Underground/Need For Speed Underground: exit0
 - cmake --build build -j 5: exit0
 - ctest --test-dir build --output-on-failure -j 5: 284/284 passed, retail included, no skipped test
-- cmake -S . -B build-release -G Ninja -DNFSU_RETAIL_ROOT=E:/Games/nfs/Need For Speed - Underground/Need For Speed Underground -DCMAKE_BUILD_TYPE=Release: exit0
+- cmake -S . -B build-release -G Ninja -DNFSU_RETAIL_ROOT=X:/Games/nfs/Need For Speed - Underground/Need For Speed Underground -DCMAKE_BUILD_TYPE=Release: exit0
 - cmake --build build-release -j 5: exit0
 - ctest --test-dir build-release --output-on-failure -j 5: 289/289 passed, retail-full included, no skipped test
 

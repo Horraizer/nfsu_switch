@@ -21,9 +21,9 @@ each run. The code derives the checkout through `Path.cwd()` and uses ASCII
 relative paths, including when the checkout's absolute path is not ASCII.
 
 ```powershell
-& 'C:/Users/horra/AppData/Local/Programs/Python/Python312/python.exe' -m pip install --disable-pip-version-check --target build/audio312-deps capstone==5.0.7 unicorn==2.1.4
+& 'C:/Users/Developer/AppData/Local/Programs/Python/Python312/python.exe' -m pip install --disable-pip-version-check --target build/audio312-deps capstone==5.0.7 unicorn==2.1.4
 $env:PYTHONPATH=(Join-Path (Get-Location) 'build/audio312-deps')
-& 'C:/Users/horra/AppData/Local/Programs/Python/Python312/python.exe' -B tools/audio312_trace.py --root 'E:/Games/nfs/Need For Speed - Underground/Need For Speed Underground' --out build/audio312-trace
+& 'C:/Users/Developer/AppData/Local/Programs/Python/Python312/python.exe' -B tools/audio312_trace.py --root 'X:/Games/nfs/Need For Speed - Underground/Need For Speed Underground' --out build/audio312-trace
 ```
 
 [audio312_trace.py](../tools/audio312_trace.py) checks every input SHA-256

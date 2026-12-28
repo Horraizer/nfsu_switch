@@ -197,7 +197,7 @@ Required Default and Release checks passed with no skipped retail tests;
 Switch packaging/shaders and actual traffic intersection native verifier passed. The new native traffic intersection verifier and extended audio assertions are included in both matrices, with before/after
 retail manifests. Source identity is root-code-freeze-r1.json, not HEAD.
 
-Command: `cmake -S . -B build -G Ninja -DNFSU_RETAIL_ROOT=E:/Games/nfs/Need For Speed - Underground/Need For Speed Underground`
+Command: `cmake -S . -B build -G Ninja -DNFSU_RETAIL_ROOT=X:/Games/nfs/Need For Speed - Underground/Need For Speed Underground`
 
 Result: exit 0.
 
@@ -209,7 +209,7 @@ Command: `ctest --test-dir build --output-on-failure -j 5`
 
 Result: exit 0.
 
-Command: `cmake -S . -B build-release -G Ninja -DNFSU_RETAIL_ROOT=E:/Games/nfs/Need For Speed - Underground/Need For Speed Underground -DCMAKE_BUILD_TYPE=Release`
+Command: `cmake -S . -B build-release -G Ninja -DNFSU_RETAIL_ROOT=X:/Games/nfs/Need For Speed - Underground/Need For Speed Underground -DCMAKE_BUILD_TYPE=Release`
 
 Result: exit 0.
 
@@ -221,7 +221,7 @@ Command: `ctest --test-dir build-release --output-on-failure -j 5`
 
 Result: exit 0.
 
-Command: `/usr/bin/cmake -S . -B build-switch-fidelity-r75 -G Ninja -DCMAKE_TOOLCHAIN_FILE=cmake/switch-toolchain.cmake -DCMAKE_BUILD_TYPE=Release -DPython3_EXECUTABLE=/c/Users/horra/AppData/Local/Programs/Python/Python312/python.exe -DNFSU_RACE_BUILD_TAG=fidelity-r75 -DNFSU_RACE_FXAA=ON -DNFSU_RACE_MSAA2=OFF -DNFSU_RACE_MSAA8=OFF -DNFSU_RACE_FPS_OVERLAY=OFF -DNFSU_SWITCH_SPEED_BLUR_PROBE=OFF -DNFSU_SWITCH_DEKO_DEBUG=OFF -DNFSU_SWITCH_FRONTEND_PREFLIGHT=OFF`
+Command: `/usr/bin/cmake -S . -B build-switch-fidelity-r75 -G Ninja -DCMAKE_TOOLCHAIN_FILE=cmake/switch-toolchain.cmake -DCMAKE_BUILD_TYPE=Release -DPython3_EXECUTABLE=/c/Users/Developer/AppData/Local/Programs/Python/Python312/python.exe -DNFSU_RACE_BUILD_TAG=fidelity-r75 -DNFSU_RACE_FXAA=ON -DNFSU_RACE_MSAA2=OFF -DNFSU_RACE_MSAA8=OFF -DNFSU_RACE_FPS_OVERLAY=OFF -DNFSU_SWITCH_SPEED_BLUR_PROBE=OFF -DNFSU_SWITCH_DEKO_DEBUG=OFF -DNFSU_SWITCH_FRONTEND_PREFLIGHT=OFF`
 
 Result: exit 0.
 
@@ -233,7 +233,7 @@ Command: `/usr/bin/ctest --test-dir build-switch-fidelity-r75 --output-on-failur
 
 Result: exit 0.
 
-Command: `C:/Users/horra/AppData/Local/Programs/Python/Python312/python.exe -B tools/traffic_intersection_native.py E:/Games/nfs/Need For Speed - Underground/Need For Speed Underground`
+Command: `C:/Users/Developer/AppData/Local/Programs/Python/Python312/python.exe -B tools/traffic_intersection_native.py X:/Games/nfs/Need For Speed - Underground/Need For Speed Underground`
 
 Result: exit 0.
 

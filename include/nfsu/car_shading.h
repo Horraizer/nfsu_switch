@@ -36,6 +36,9 @@ struct FrontendPointLight {
 // come from the moving road producer, never invented lights.
 FrontendLighting frontend_point_lighting(const FrontendPointLight* lights,std::size_t count,
     const float (&raw_car_position)[3],const CameraFrame* primary=nullptr) noexcept;
+// Race scene rig and local type-2 lights from the active track.
+FrontendLighting race_point_lighting(const FrontendPointLight* lights,std::size_t count,
+    const float (&raw_car_position)[3],const CameraFrame& primary) noexcept;
 FrontendLighting frontend_startup_lighting() noexcept;
 // Native face projection, with samples clamped to each logical128-square
 // face's texel centers before atlas packing; unrelated tiles cannot bleed.

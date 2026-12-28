@@ -16,7 +16,14 @@ constexpr u32 HidNpadStyleSet_NpadStandard=31;
 enum {HidNpadAttribute_IsConnected=1,HidNpadAttribute_IsRightConnected=16,
       HidSixAxisSensorAttribute_IsConnected=1};
 enum : u64 {HidNpadButton_L=1ULL<<6,HidNpadButton_R=1ULL<<7,HidNpadButton_StickL=1ULL<<4,
-    HidNpadButton_ZL=1ULL<<8,HidNpadButton_ZR=1ULL<<9};
+    HidNpadButton_ZL=1ULL<<8,HidNpadButton_ZR=1ULL<<9,
+    HidNpadButton_A=1,HidNpadButton_B=2,HidNpadButton_X=4,HidNpadButton_Y=8,HidNpadButton_StickR=32,
+    HidNpadButton_Plus=1ULL<<10,HidNpadButton_Minus=1ULL<<11,
+    HidNpadButton_Left=1ULL<<12,HidNpadButton_Up=1ULL<<13,HidNpadButton_Right=1ULL<<14,HidNpadButton_Down=1ULL<<15,
+    HidNpadButton_StickLLeft=1ULL<<16,HidNpadButton_StickLUp=1ULL<<17,HidNpadButton_StickLRight=1ULL<<18,HidNpadButton_StickLDown=1ULL<<19,
+    HidNpadButton_StickRLeft=1ULL<<20,HidNpadButton_StickRUp=1ULL<<21,HidNpadButton_StickRRight=1ULL<<22,HidNpadButton_StickRDown=1ULL<<23,
+    HidNpadButton_AnySL=(1ULL<<24)|(1ULL<<26),HidNpadButton_AnySR=(1ULL<<25)|(1ULL<<27)
+};
 struct HidSixAxisSensorHandle {unsigned index=0;};
 struct HidSixAxisSensorState {
     u64 sampling_number=0;
@@ -85,6 +92,15 @@ struct PadState {
     HidAnalogStickState sticks[2]{};
     u32 gc_triggers[2]{};
 };
+struct HidLaControllerSupportArg {
+    struct { int player_count_min=0,player_count_max=0; } hdr;
+};
+struct HidLaControllerSupportResultInfo {};
+inline void hidLaCreateControllerSupportArg(HidLaControllerSupportArg*) {}
+Result hidLaShowControllerSupport(HidLaControllerSupportResultInfo*,HidLaControllerSupportArg*);
+Result hidSetSupportedNpadStyleSet(u32);
+void padConfigureInput(unsigned,u32);
+void padUpdate(PadState*);
 inline bool padIsHandheld(const PadState* p){return p->active_handheld;}
 inline u32 padGetGcTriggerPos(const PadState* p,unsigned i){return p->gc_triggers[i];}
 inline bool padIsConnected(const PadState* p){return (p->attributes&HidNpadAttribute_IsConnected)!=0;}

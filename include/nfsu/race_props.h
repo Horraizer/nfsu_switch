@@ -12,6 +12,9 @@ struct RaceProp {
     VehicleSpec spec;
     VehicleState state;
     RaceContactBox box;
+    // Mesh-local to rigid-body axes for reflected scenery placements.
+    std::array<ContactVector,3> mesh_to_body{{{1,0,0},{0,1,0},{0,0,1}}};
+    bool mirrored=false;
     RaceTrackBodyBounds bounds;
     RaceContactPose history;
     RaceContactPose placement_pose;
@@ -38,6 +41,7 @@ struct RaceProp {
 };
 // 5974FA..5975FF: visual origin is COM minus its rotated offset and lift.
 std::array<float,3> race_prop_visual_position(const RaceProp&) noexcept;
+std::array<ContactVector,3> race_prop_visual_axes(const RaceProp&) noexcept;
 struct RacePropPlacement { unsigned section=0,instance=0; };
 // Authored placements and prop integration. The world owns the live contact
 // queue. Standalone diagnostic callers retain the vertex support adapter.

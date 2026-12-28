@@ -82,7 +82,7 @@ def compare(image, probe):
             add(command, state, result if op != 'stop' else None)
         sequence_count += 1
     torque_rows, _ = torque_witnesses(image,
-        (0, 500, 999, 1000.01, 1333, 1999.999, 4555, 8999, 10000), (41999, 42000, 42001))
+        (0, 500, 999, 1000.01, 1095, 1333, 1999.999, 4555, 8999, 10000), (41999, 42000, 42001))
     conversion = struct.unpack('<f', image.read(0x6CCB78, 4))[0]
     for row in torque_rows:
         angular = f32(row['rpm'] / conversion)
@@ -117,7 +117,7 @@ def compare(image, probe):
                     int(words[4]), f32(float(words[5]))) != want['engine']:
                 raise AssertionError('portable engine bridge differs: ' + line)
         elif want['torque'] is not None:
-            if abs(float(line) - want['torque']) > 2e-6:
+            if f32(float(line)) != want['torque']:
                 raise AssertionError('portable torque %s: %s versus %s' % (want['command'], line, want['torque']))
         else:
             actual = list(map(int, line.split()))

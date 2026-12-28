@@ -56,9 +56,10 @@ int main(int argc,char** argv) {try {
     unsigned departure_frames=0;
     for(unsigned frame=0;frame<frames;++frame) {
         auto pad=driver.sample(run.session());
-        // On event 5, let the traffic pass for a second after GO. The
-        // following chase view then sees the rear of a lightly braking taxi.
-        if(event==5&&run.session().timing().go_valid&&departure_frames<60) {
+        // Let traffic pass for a second after GO on both routes. With the
+        // staged drivers waiting for their first target, an immediate launch
+        // on event 6 no longer encounters a weakly braking kinematic body.
+        if(run.session().timing().go_valid&&departure_frames<60) {
             ++departure_frames;
             pad.pads[0].buttons=gamepad_button_bit(GamepadButton::trigger_left);
         }

@@ -9,6 +9,8 @@ import sys
 import tempfile
 
 sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+from texture_filter_evidence import reference_work_dir
 
 
 def require(ok, message):
@@ -56,6 +58,20 @@ def main():
         root_alias = alias("root-alias", protected)
         nested_alias = alias("nested-alias", nested)
         chained_alias = alias("chained-alias", nested_alias)
+
+        # Exercise the restricted Python CTest destination separately from
+        # the native comparer below. No candidate directory is created.
+        compare = args.compare.resolve(strict=True)
+        name = "texture-filter-0123456789abcdef"
+        base = compare.parent / "nfsu_retail"
+        for bad in [base / "texture-filter-stale", base / name / name,
+                    compare.parent / name, (chained_alias / name).resolve()]:
+            require(not reference_work_dir(bad, compare),
+                    "unexpected managed reference destination")
+        require(not reference_work_dir(base / name, protected / "sentinel.bin"),
+                "unexpected managed reference executable")
+        require(snapshot(protected) == before, "reference checks changed protected fixture")
+        print("PASS: only allow the managed host reference directory")
 
         def run(label, root, output, refused):
             result = subprocess.run([str(args.compare.resolve(strict=True)), "--root", str(root),

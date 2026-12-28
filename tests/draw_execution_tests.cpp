@@ -331,6 +331,12 @@ int main() {
     lamps.texture.hash = 0x3394FE62U;
     lamps.texture.width = lamps.texture.height = 1;
     lamps.texture.rgba = {255, 255, 255, 255};
+    lamps.vertices[0].color[0]=110;lamps.vertices[0].color[1]=100;lamps.vertices[0].color[2]=75;
+    // A reflected lamp 6 below and 8 ahead has facing 0.6. The type-9
+    // sprite moves 4 towards the eye and interpolates opacity 110..150.
+    CameraFrame lamp_camera;
+    lamp_camera.eye={0,4,8};lamp_camera.right={1,0,0};
+    lamp_camera.up={0,.8,-.6};lamp_camera.forward={0,-.6,-.8};
     WetRoadLamp lamp;
     lamp.position[2] = 2; lamp.reflected_height = -2; lamp.direction[2] = -1;
     lamps.lights.push_back(lamp);
@@ -340,7 +346,7 @@ int main() {
     lamp_options.wet_road_reflections = true;
     lamp_options.wet_lamps = &lamps;
     std::vector<RecordedDraw> lamp_draws;
-    check(record_lamp_reflections(lamp_options, lamp_uploads, lamp_draws, error),
+    check(record_lamp_reflections(lamp_options, lamp_uploads, lamp_draws, error,&lamp_camera),
           "Switch lamp commands record");
     check(lamp_draws.size() == 1, "Switch recorder emits the visible lamp");
     if (lamp_draws.size() == 1) {
@@ -348,14 +354,17 @@ int main() {
         check(draw.vertex_resource == 0 && draw.index_resource == 1 && draw.texture_resource == 2 &&
               draw.vertex_count == 4 && draw.index_count == 6,
               "Switch lamp binds its shared quad and flare texture");
-        check(draw.material.environment_range[3] == 1 && draw.material.alpha[0] == 150.0F/255,
+        check(draw.material.environment_range[3] == 1 && draw.material.alpha[0] == 134.F/255 &&
+              draw.material.alpha[3]==5 && draw.material.environment_color[0]==110 &&
+              draw.material.environment_color[1]==100 && draw.material.environment_color[2]==75,
               "Switch lamp is unlit with the effect alpha");
         check(draw.pipeline.blend && draw.pipeline.blend_src == sm::BlendFactor::src_alpha &&
               draw.pipeline.blend_dst == sm::BlendFactor::one &&
               !draw.pipeline.depth_write && draw.pipeline.depth_test == sm::CompareOp::less_equal &&
               draw.pipeline.cull == sm::Cull::none,
               "Switch lamp uses additive blending, depth test and no depth writes");
-        check(draw.placement.rows[14] == -2, "Switch lamp uses the reflected height");
+        check(draw.placement.rows[14] == .4F && draw.placement.rows[13] == -3.2F,
+              "Switch lamp uses the reflected height and type-9 eye offset");
     }
     // Resource lookup keeps the last matching upload, and shared lamp state
     // must not accidentally share the per-light placement or draw name.
@@ -363,7 +372,7 @@ int main() {
     lamp.position[0] += 0.25F;
     lamps.lights.push_back(lamp);
     lamp_draws.clear();
-    check(record_lamp_reflections(lamp_options, lamp_uploads, lamp_draws, error) &&
+    check(record_lamp_reflections(lamp_options, lamp_uploads, lamp_draws, error,&lamp_camera) &&
           lamp_draws.size() == 2, "two visible lamps record");
     if (lamp_draws.size() == 2) {
         const auto& a = lamp_draws[0]; const auto& b = lamp_draws[1];
@@ -373,12 +382,13 @@ int main() {
               "lamp lookup preserves last matching resource");
         check(a.name != b.name && a.placement.rows[12] != b.placement.rows[12],
               "lamp prototype preserves distinct placement and identity");
-        check(a.material.alpha[0] == b.material.alpha[0] &&
+        check(a.material.alpha[0]==134.F/255 && b.material.alpha[0]==133.F/255 &&
+              a.material.alpha[3]==5 && b.material.alpha[3]==5 &&
               a.material.environment_range[3] == b.material.environment_range[3],
-              "lamp prototype preserves shared material");
+              "lamp prototype shares the sprite but preserves each facing alpha");
     }
     lamps.lights.clear(); lamp_draws.clear();
-    check(record_lamp_reflections(lamp_options, lamp_uploads, lamp_draws, error) && lamp_draws.empty(),
+    check(record_lamp_reflections(lamp_options, lamp_uploads, lamp_draws, error,&lamp_camera) && lamp_draws.empty(),
           "removing lamps removes Switch lamp draws");
     std::printf("draw execution validation: %d failures\n", failures);
     return failures ? 1 : 0;

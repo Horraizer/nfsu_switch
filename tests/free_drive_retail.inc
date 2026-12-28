@@ -173,7 +173,7 @@ void verify_quick_race(const std::filesystem::path& root) {
             }
             check(player&&run.set_intro_grid(player->pose,player->hull,rivals,contexts,error,player->config.final_grid),name+" runtime grid");
             grid.course={};
-        }else check(load_quick_race_traffic(root,selection,options.traffic,grid.traffic,error),name+" traffic");
+        }else check(load_quick_race_traffic(root,selection,options.traffic,grid.traffic,error,options.seed),name+" traffic");
         const auto* info=find_track_info(tracks,test.track);
         const auto expected=unsigned(race_traffic_pool_size(*info,test.density,unsigned(test.direction)));
         check(grid.traffic.size()==expected,name+" authored pool size");
@@ -266,9 +266,11 @@ void verify_quick_race(const std::filesystem::path& root) {
         check(load_race_hud_atlas(root,hud,error,type!=RaceType::drift&&type!=RaceType::drag,
             false,type==RaceType::drift,test.track),name+" HUD");
         if(type==RaceType::drag)check(load_race_drag_hud(root,"CIVIC",run.session().spec().handling,hud,error),name+" drag HUD");
-        check(check_race_persistent_payload({scene.car_bytes(),run.persistent_bytes(),
-            scene.track().contacts.memory.resident_bytes,scene.cache_bytes(),0,hud.rgba.size()},error),name+" persistent budget before audio");
+        RacePersistentPayload payload{0,run.persistent_bytes(),0,0,0,hud.rgba.size()};
+        check(scene.prepare_payload(run.session(),payload,error)&&check_race_persistent_payload(payload,error),
+              name+" persistent budget before audio");
         RaceGpuFrame frame;check(scene.frame(run.session(),frame,error)&&validate_recorded_commands(frame.commands,error),name+" frame");
+        check(scene.cache_bytes()==payload.commands,name+" first-frame storage already admitted");
         const auto& commands=frame.commands;
         check(deko_static_package_fits(commands.static_track_instance_count(),commands.static_track_definition_count(),
               commands.draw_count()-commands.static_track_draw_count(),scene.draw_capacity()),name+" Switch command budget");

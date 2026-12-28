@@ -110,7 +110,7 @@ directory must be fresh. Run from the worker's ASCII worktree with the
 compiler runtime and installed Python on PATH:
 
 ```powershell
-$retail = 'E:/Games/nfs/Need For Speed - Underground/Need For Speed Underground'
+$retail = 'X:/Games/nfs/Need For Speed - Underground/Need For Speed Underground'
 python tools/frame_budget_evidence.py $retail out/sample-default run -- ./build/nfsu_race_run_tests.exe tests/recordings/event1.txt $retail --sample-draws
 python tools/frame_budget_evidence.py $retail out/sample-release run -- ./build-release/nfsu_race_run_tests.exe tests/recordings/event1.txt $retail --sample-draws
 python tools/frame_budget_evidence.py $retail out/full-release run -- ./build-release/nfsu_race_run_tests.exe tests/recordings/event1.txt $retail --full-draws

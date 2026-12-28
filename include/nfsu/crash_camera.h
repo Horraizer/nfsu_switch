@@ -47,7 +47,8 @@ public:
                  const CrashCameraWorld&);
     bool update(std::int32_t tick,std::uint64_t frame,bool allowed,const VehicleState&,
                 const VehicleHandling&,float wheel_phase,float progress,const CrashCameraRoadSource&,
-                const CrashCameraWorld&,const ChaseCameraView&,ChaseCameraView&,bool finishing=false);
+                const CrashCameraWorld&,const ChaseCameraView&,ChaseCameraView&,bool finishing=false,
+                bool wrong_way=false);
     bool consume_damage_reset() noexcept;
     std::uint64_t activations=0,returns=0;
 private:

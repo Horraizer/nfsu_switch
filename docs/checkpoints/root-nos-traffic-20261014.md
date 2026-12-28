@@ -589,7 +589,7 @@ parking/theater drive. No claim of stable60 or corrected traffic collisions.
 ## 2026-10-14: contact-cpu-r1 owner drive and collision video
 
 Owner opened Netloader and authorized send. Exact packaged NRO uploaded to
-192.168.1.56; nxlink exec35795/PID34420/start2026-10-14T11:29:43.6330310Z,
+192.0.2.1; nxlink exec35795/PID34420/start2026-10-14T11:29:43.6330310Z,
 now terminal exit0 after menu return. Receipt hardware-contact-cpu-r1-run1.json.
 Frozen log contact-cpu-r1-owner-drive.log SHA256
 cb68094346deb960abbcc898c6bb189829991e024b06e67111b9da6aece00d11;

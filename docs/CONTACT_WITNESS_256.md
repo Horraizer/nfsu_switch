@@ -26,8 +26,8 @@ Run from this worktree, including when its ancestors contain non-ASCII text:
 ```powershell
 python -m pip install --target build/256-witness-deps capstone==5.0.7 unicorn==2.1.4
 $env:PYTHONPATH = Join-Path (Get-Location).ProviderPath 'build/256-witness-deps'
-python -B tools/contact256_trace.py --root 'E:/Games/nfs/Need For Speed - Underground/Need For Speed Underground' --out build/256-witness-r1
-python -B tools/contact256_trace.py --root 'E:/Games/nfs/Need For Speed - Underground/Need For Speed Underground' --out build/256-witness-r2
+python -B tools/contact256_trace.py --root 'X:/Games/nfs/Need For Speed - Underground/Need For Speed Underground' --out build/256-witness-r1
+python -B tools/contact256_trace.py --root 'X:/Games/nfs/Need For Speed - Underground/Need For Speed Underground' --out build/256-witness-r2
 python -B tools/contact256_test.py --report build/256-witness-r1/report.json --compare build/256-witness-r2/report.json
 ```
 

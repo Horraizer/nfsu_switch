@@ -310,6 +310,9 @@ struct RaceTimingInput {
     const RaceProgressEvent* events = nullptr;
     std::size_t event_count = 0;
     float speed = 0.0F;
+    // Drag only, sampled after shared contacts, before finish dispatch.
+    bool drag_totalled = false;
+    bool drag_blown = false;
 };
 
 // 0x00434270 and 0x00434590: a race built, at stage none, with every
@@ -353,6 +356,7 @@ int race_countdown_value(const RaceTimingConfig& config, const RaceTimingState& 
 // way.
 bool race_car_held(const RaceTimingState& state) noexcept;
 
+struct RaceStandings;
 // One frame, in the order 0x00435570 runs it after the frame's car updates
 // (the step's progress events stand for their result; race_car_held says
 // what that assumes):
@@ -362,6 +366,8 @@ bool race_car_held(const RaceTimingState& state) noexcept;
 // world timer advances (0x00585E00). `inputs` holds config.racers entries.
 // With a knockout order, apply the completed-lap cut before normal finish;
 // the order contains config.racers actor indices sorted by current progress.
+// For ordinary multi-car fields, previous_standings supplies tie order when
+// two racers finish in one step. The two order inputs are mutually exclusive.
 // False, with a reason and nothing changed, for a race that has ended
 // (quit, clock limit), for inputs that do not describe this route - a
 // boundary index outside it, a lap outside -128..127, a percent that is not
@@ -371,7 +377,8 @@ bool race_car_held(const RaceTimingState& state) noexcept;
 bool step_race_timing(const RaceRoute& route, const RaceTimingConfig& config,
                       RaceTimingState& state, const RaceTimingInput* inputs,
                       std::vector<RaceTimingEvent>& events, std::string& error,
-                      const unsigned* knockout_order = nullptr);
+                      const unsigned* knockout_order = nullptr,
+                      const RaceStandings* previous_standings = nullptr);
 
 // RC_RESTART_RACE (0x004243C1 in the pause state, then 0x00422BD4): the
 // race torn down and built again - a fresh race status and lap records at

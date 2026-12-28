@@ -91,13 +91,14 @@ void FrontendArt::decode_profiles(const std::vector<unsigned char>& image,const 
 }
 void FrontendArt::Impl::draw_dialog(Canvas canvas,unsigned page,const PostRaceValues& values,unsigned selected,unsigned tick,unsigned fade_out)const {
     const auto& art=dialogs.at(page);auto objects=art.objects;
-    const bool extra_options=page==0&&values.count("OptionName_6");
+    const unsigned rows=page!=0?4:values.count("OptionName_7")?7:values.count("OptionName_6")?6:4;
+    const bool extra_options=rows>4;
     if(extra_options) {
         for(const std::string prefix:{"OptionName_","Button_"}) {
             const auto last=std::find_if(objects.begin(),objects.end(),[&](const auto& object){return object.name==prefix+"4";});
             if(last==objects.end())continue;
             const auto prototype=*last;
-            for(unsigned row=5;row<=6;++row) {
+            for(unsigned row=5;row<=rows;++row) {
                 auto option=prototype;
                 option.name=prefix+std::to_string(row);
                 objects.push_back(std::move(option));
@@ -110,7 +111,7 @@ void FrontendArt::Impl::draw_dialog(Canvas canvas,unsigned page,const PostRaceVa
         if(page==5&&o.name=="TYPE GROUP")post_state(o,script.data(),script.size(),"FadeIn",tick);
         if(fade_out!=~0U)post_state(o,script.data(),script.size(),"FadeOut",fade_out);
         bool button=false,high=false;
-        for(unsigned n=1;n<=(page==2?8:page==1||page==3?2:extra_options?6:4);++n) {
+        for(unsigned n=1;n<=(page==2?8:page==1||page==3?2:rows);++n) {
             const auto number=std::to_string(n),zero=std::string(n<10?"0":"")+number;
             if(o.name=="Button_"+number||o.name=="OptionName_"+number||o.name=="button"+number||o.name=="Savehilight_"+zero) {button=true;high=selected==n-1;}
         }
@@ -134,15 +135,16 @@ void FrontendArt::Impl::draw_dialog(Canvas canvas,unsigned page,const PostRaceVa
         if(o.name.rfind("Cursor",0)==0)o.color[3]=slot==selected-magazine_first+1?255:0;
     }
     if(extra_options) {
-        constexpr float scale=3.F/5.F;
+        const float scale=3.F/float(rows-1);
         for(const std::string prefix:{"OptionName_","Button_"}) {
             const auto first=std::find_if(objects.begin(),objects.end(),[&](const auto& object){return object.name==prefix+"1";});
             const auto last=std::find_if(objects.begin(),objects.end(),[&](const auto& object){return object.name==prefix+"4";});
             if(first==objects.end()||last==objects.end())continue;
             const float top=first->y,bottom=last->y;
             for(auto& object:objects)if(object.name.rfind(prefix,0)==0) {
-                if(object.name==prefix+"5")object.y=top+(bottom-top)*4.F/5.F;
-                else if(object.name==prefix+"6")object.y=bottom;
+                if(object.name==prefix+"5")object.y=top+(bottom-top)*4.F/float(rows-1);
+                else if(object.name==prefix+"6")object.y=top+(bottom-top)*5.F/float(rows-1);
+                else if(object.name==prefix+"7")object.y=bottom;
                 else object.y=top+(object.y-top)*scale;
                 if(prefix=="Button_")object.h*=scale;
             }
@@ -152,14 +154,7 @@ void FrontendArt::Impl::draw_dialog(Canvas canvas,unsigned page,const PostRaceVa
         if(depth>32)throw std::runtime_error("dialog parent cycle");
         Transform parent;
         if(o.parent){const auto it=std::find_if(objects.begin(),objects.end(),[&](const auto& v){return v.id==o.parent;});if(it==objects.end())throw std::runtime_error("dialog parent missing");parent=self(self,*it,depth+1);}
-        if(page!=4&&page!=5)return combine(parent,o,o.type==2||o.type==5);
-        const auto r=frontend_info_rotation(o.qx,o.qy,o.qz,o.qw);
-        const float sx=o.type==2||o.type==5?o.w:1,sy=o.type==2||o.type==5?o.h:1;
-        Transform t;
-        t.a=(parent.a*r[0]+parent.c*r[2])*sx;t.b=(parent.b*r[0]+parent.d*r[2])*sx;
-        t.c=(parent.a*r[1]+parent.c*r[3])*sy;t.d=(parent.b*r[1]+parent.d*r[3])*sy;
-        t.x=parent.x+parent.a*o.x+parent.c*o.y;t.y=parent.y+parent.b*o.x+parent.d*o.y;t.z=parent.z+o.z;
-        return t;
+        return combine(parent,o,o.type==2||o.type==5);
     };
     std::vector<std::size_t> order(objects.size());for(std::size_t i=0;i<order.size();++i)order[i]=i;
     std::stable_sort(order.begin(),order.end(),[&](auto a,auto b){
@@ -225,14 +220,20 @@ void FrontendArt::Impl::draw_dialog(Canvas canvas,unsigned page,const PostRaceVa
             const auto it=values.find(o.name);auto value=it==values.end()?o.text:it->second;
             auto label=o;
             if(value.find('^')!=std::string::npos){std::replace(value.begin(),value.end(),'^','\n');label.wrap_width=600;}
-            text(canvas,label,m,value,color,o.resource<art.resources.size()&&art.resources[o.resource]==small_hash?8:0);
+            const bool small_text=o.resource<art.resources.size()&&art.resources[o.resource]==small_hash;
+            auto pose=m;
+            if(page==0&&o.name.rfind("OptionName_",0)==0&&(values.count("Room")||values.count("Settings"))) {
+                const float pixels=ui_text_width(value,small_text?small:large)*std::abs(pose.a);
+                if(pixels>207.F)pose.a*=207.F/pixels;
+            }
+            text(canvas,label,pose,value,color,small_text?8:0);
         }else if(o.resource<art.resources.size()) {
             const auto tex=textures.find(art.resources[o.resource]);if(tex!=textures.end())quad(canvas,tex->second,m,-o.w/2,-o.h/2,o.w,o.h,o.uv,color,o.type==9?&o.corner_colors:nullptr);
         }
     }
     Object label;Transform footer;label.justification=0;footer.x=-280;footer.y=218;
     const auto hint=values.find("Controls");if(hint!=values.end())text(canvas,label,footer,hint->second,{{242,233,207,255}},8);
-    const auto notice=values.find("Notice");if(notice!=values.end()&&!notice->second.empty()){footer.y=190;text(canvas,label,footer,notice->second,{{255,210,120,255}},8);}
+    const auto notice=values.find("Notice");if(notice!=values.end()&&!notice->second.empty()){footer.y=values.count("Settings")?115:190;text(canvas,label,footer,notice->second,{{255,210,120,255}},8);}
 }
 namespace {
 PostRaceValues pause_values(const RacePauseMenu& menu,unsigned& page,unsigned& selected) {
@@ -262,17 +263,47 @@ PostRaceValues pause_values(const RacePauseMenu& menu,unsigned& page,unsigned& s
 void FrontendArt::record_options(unsigned width,unsigned height,const RacePresentationOptions& options,
     unsigned selected,const std::string& notice,FrontendUiFrame& frame)const {
     frame.vertices.clear();frame.additive.clear();frame.background_quads=0;
-    const PostRaceValues values{
-        {"OptionName_1",options.motion_blur?"Motion Blur   ON":"Motion Blur   OFF"},
-        {"OptionName_2",options.low_car_reflections?"Car Reflections   LOW":"Car Reflections   HIGH"},
-        {"OptionName_3",options.road_reflections?"Road Reflections   ON":"Road Reflections   OFF"},
-        {"OptionName_4",options.metric_speed?"Speed Units   KM/H":"Speed Units   MPH"},
-        {"OptionName_5",options.race_height==540?"Race Resolution   540p":
-                        options.race_height==720?"Race Resolution   720p":
-                        options.race_height==1080?"Race Resolution   1080p (Docked)":"Race Resolution   AUTO"},
-        {"OptionName_6",options.diagnostic_logs?"Diagnostic Logs   ON":"Diagnostic Logs   OFF"},
-        {"Controls","Left / Right: Adjust   X: Controller Test   B: Back"},{"Notice",notice}};
+    const char* transmission=options.manual_transmission?"Transmission   MANUAL":"Transmission   AUTO";
+    const char* units=options.metric_speed?"Speed Units   KM/H":"Speed Units   MPH";
+    const char* logs=options.diagnostic_logs?"Diagnostic Logs   ON":"Diagnostic Logs   OFF";
+    PostRaceValues values{{"Settings","1"},{"Controls","Left / Right: Adjust   X: Controller Test   B: Back"},{"Notice",notice}};
+    if(options.portable) {
+        values["OptionName_1"]=options.quality_mode?"Mode   QUALITY 30":"Mode   PERFORMANCE 60";
+        values["OptionName_2"]=transmission;
+        values["OptionName_3"]=units;
+        values["OptionName_4"]=logs;
+        if(notice.empty()&&selected==0)values["Notice"]="Quality 30 FPS is experimental";
+    } else {
+        values["OptionName_1"]=options.motion_blur?"Motion Blur   ON":"Motion Blur   OFF";
+        values["OptionName_2"]=options.low_car_reflections?"Car Reflections   LOW":"Car Reflections   HIGH";
+        values["OptionName_3"]=options.road_reflections?"Road Reflections   ON":"Road Reflections   OFF";
+        values["OptionName_4"]=units;
+        values["OptionName_5"]=options.race_height==540?"Race Resolution   540p":
+                               options.race_height==720?"Race Resolution   720p":
+                               options.race_height==1080?"Race Resolution   1080p (Docked)":"Race Resolution   AUTO";
+        values["OptionName_6"]=logs;
+        values["OptionName_7"]=transmission;
+    }
+    if(notice.empty()&&!options.portable&&selected==4)
+        values["Notice"]=deko_split_scene_height(options.race_height)==540?
+            "Split Screen: 540p":"Split Screen: 720p (maximum)";
+    if(notice.empty()&&selected==options.transmission_row())
+        values["Notice"]=options.manual_transmission?"Right stick up / down to shift":"Drag always uses manual";
     impl_->draw_dialog(Canvas{width,height,impl_->atlas,frame},0,values,selected,600);
+}
+void FrontendArt::record_multiplayer(unsigned width,unsigned height,const MultiplayerPanel& panel,
+                                     FrontendUiFrame& frame)const {
+    frame.vertices.clear();frame.additive.clear();frame.background_quads=0;
+    Canvas canvas{width,height,impl_->atlas,frame};
+    PostRaceValues values{{"Room","1"},{"Controls",panel.controls},{"Notice",panel.notice}};
+    const unsigned count=panel.rows.back().empty()?4:6;
+    for(unsigned i=0;i<count;++i)values["OptionName_"+std::to_string(i+1)]=panel.rows[i];
+    impl_->draw_dialog(canvas,0,values,panel.selected,600);
+    Object label;label.justification=0;
+    Transform pose;pose.x=-280;pose.y=-199;
+    impl_->text(canvas,label,pose,panel.title,{{172,223,255,255}},0);
+    pose.y+=31;
+    impl_->text(canvas,label,pose,panel.subtitle,{{242,233,207,255}},8);
 }
 void FrontendArt::record_controller_test(unsigned width,unsigned height,const std::array<std::string,6>& rows,
                                         FrontendUiFrame& frame)const {
@@ -312,7 +343,9 @@ void FrontendArt::draw_profiles(ScreenImage image,const std::vector<CareerProfil
     impl_->draw_dialog(Canvas{image},2,profile_values(entries,selected,notice),selected%8,600);
 }
 void FrontendArt::record_profiles(unsigned width,unsigned height,const std::vector<CareerProfileEntry>& entries,unsigned selected,
-    const std::string& notice,FrontendUiFrame& frame)const {
+    const std::string& notice,FrontendUiFrame& frame,const char* controls)const {
     frame.vertices.clear();frame.additive.clear();frame.background_quads=0;
-    impl_->draw_dialog(Canvas{width,height,impl_->atlas,frame},2,profile_values(entries,selected,notice),selected%8,600);
+    auto values=profile_values(entries,selected,notice);
+    if(controls)values["Controls"]=controls;
+    impl_->draw_dialog(Canvas{width,height,impl_->atlas,frame},2,values,selected%8,600);
 }

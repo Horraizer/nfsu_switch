@@ -1,4 +1,7 @@
 #include "nfsu/career_garage.h"
+#include "career_vinyl.h"
+#include "career_fitment.h"
+#include "nfsu/m3_gtr.h"
 #include "nfsu/texture.h"
 #include <algorithm>
 #include <map>
@@ -103,24 +106,17 @@ void CareerGarage::reset_unique(const CareerCatalog& c,const CareerProfile& p) {
     state_.slot=category==12?8:category==3?17:category==7?31:category==8?11:category==15?6:0;build(c,p);
 }
 void CareerGarage::move(int direction) {
-    if(dialog_!=GarageDialog::none) {
+    if(dialog_!=GarageDialog::none||confirm_) {
         if(dialog_!=GarageDialog::already_installed)dialog_selection_=unsigned(std::clamp(int(dialog_selection_)+direction,0,1));
         return;
     }
-    if(trade_review_) {
-        if(confirm_)dialog_selection_=unsigned(std::clamp(int(dialog_selection_)+direction,0,1));
-        return;
-    }
-    if(confirm_&&state_.page==GaragePage::performance_brands) {
-        dialog_selection_=unsigned(std::clamp(int(dialog_selection_)+direction,0,1));return;
-    }
-    if(unique_intro_)return;
-    confirm_=false;if(entries_.empty())return;
+    if(trade_review_||unique_intro_||entries_.empty())return;
     state_.selection=unsigned(std::clamp(int(state_.selection)+direction,0,int(entries_.size()-1)));
     if(state_.page==GaragePage::colors&&entries_[selected()].available)state_.preview=state_.selection;
 }
 void CareerGarage::move_color(int x,int y) {
     if(state_.page!=GaragePage::colors||entries_.empty())return;
+    if(confirm_){move(x);return;}
     // Native4DC280/4DC230: clamp each axis independently; retry one missing
     // cell, then retain the old selection. Never wrap across a row.
     const auto cell=entries_[selected()].value;int row=int(cell/10),column=int(cell%10);
@@ -131,14 +127,14 @@ void CareerGarage::move_color(int x,int y) {
     }
 }
 void CareerGarage::change_finish(int direction,const CareerCatalog& c,const CareerProfile& p) {
-    if(state_.page!=GaragePage::colors||(state_.slot!=30&&state_.slot!=38))return;
+    if(confirm_||!can_change_finish())return;
     remember_color_cursor();
     constexpr unsigned families[]={0x02DAAB07U,0x03437A52U,0x03797533U};unsigned at=0;
     for(unsigned i=0;i<3;++i)if(state_.group==families[i])at=i;
     // Native4D7B70 lists finishes with an unlocked palette in career mode.
     for(unsigned step=0;step<3;++step) {
         at=(at+(direction<0?2:1))%3;
-        if(c.tuning().category_available(0,at+1,p.status))break;
+        if(c.tuning().category_available(0,at+1,p.unlock_status()))break;
     }
     state_.group=families[at];state_.selection=state_.preview=0;confirm_=false;build(c,p);
     restore_color_cursor();
@@ -246,14 +242,15 @@ bool CareerGarage::previewing()const {
     return state_.page==GaragePage::trade_in||state_.page==GaragePage::unique_parts||state_.page==GaragePage::decals_brands||state_.page==GaragePage::parts||state_.page==GaragePage::rim_styles||state_.page==GaragePage::rim_sizes||state_.page==GaragePage::colors;
 }
 std::string CareerGarage::installed_signature(const CareerProfile& p) {
-    std::string result=p.car+(p.bonus_preset.empty()?"":":bonus:"+p.bonus_preset);
+    std::string result=p.car+(p.driving_m3()?":m3":p.bonus_preset.empty()?"":":bonus:"+p.bonus_preset);
+    if(p.using_m3()||p.m3_body!=kM3Auto)result+=":body:"+std::to_string(p.m3_body);
     for(auto part:p.ride.installed)result+=":"+std::to_string(part);
     for(auto level:p.ride.performance)result+=":p"+std::to_string(level);
     for(auto unique:p.ride.unique)result+=":u"+std::to_string(unique);
     return result;
 }
 std::string CareerGarage::preview_signature(const CareerProfile& p)const {
-    std::string result=p.car+(p.bonus_preset.empty()?"":":bonus:"+p.bonus_preset)+":"+std::to_string(previewing()?slot():120);
+    std::string result=p.car+(p.driving_m3()?":m3":p.bonus_preset.empty()?"":":bonus:"+p.bonus_preset)+":"+std::to_string(previewing()?slot():120);
     if((state_.page==GaragePage::packages||state_.page==GaragePage::performance_brands)&&previewing())
         result+=":package:"+std::to_string(state_.field)+":"+std::to_string(state_.page==GaragePage::performance_brands?state_.group:0);
     if(state_.page==GaragePage::trade_in) {
@@ -265,12 +262,16 @@ std::string CareerGarage::preview_signature(const CareerProfile& p)const {
     }
     for(auto level:p.ride.performance)result+=":p"+std::to_string(level);
     for(auto unique:p.ride.unique)result+=":u"+std::to_string(unique);
-    const auto current=preview(p);
-    for(unsigned at=0;at<120;++at)if(!previewing()||at!=slot())result+=":"+std::to_string(current.ride.installed[at]);
+    if(p.using_m3())result+=":body:"+std::to_string(p.m3_body);
+    // A highlighted vinyl may hide another layer. The rest of its preview
+    // batch still depends on the installed stack until the move is confirmed.
+    const bool designs=previewing()&&slot()>=31&&slot()<=34;
+    const auto current=designs?p:preview(p);
+    for(unsigned at=0;at<120;++at)if(designs||!previewing()||at!=slot())result+=":"+std::to_string(current.ride.installed[at]);
     const auto first=previewing()&&state_.page!=GaragePage::colors?(preview_index()/12)*12:0;
     const auto last=state_.page==GaragePage::colors?unsigned(entries_.size()):
         previewing()?std::min(first+12,unsigned(entries_.size())):0;
-    for(auto i=first;i<last;++i)result+=":"+std::to_string(entries_[i].part)+":"+std::to_string(entries_[i].available);
+    for(auto i=first;i<last;++i)result+=":"+std::to_string(p.using_m3()?entries_[i].value:entries_[i].part)+":"+std::to_string(entries_[i].available);
     return result;
 }
 bool CareerGarage::prepare_previews(const std::vector<unsigned char>& globals,const CareerCatalog& catalog,
@@ -307,7 +308,7 @@ bool CareerGarage::prepare_previews(const std::vector<unsigned char>& globals,co
     for(auto i=first;i<last;++i)if(entries_[i].available) {
         const auto candidate=preview(p,i);
         const bool paint_visibility=state_.page==GaragePage::colors&&(state_.slot==37||state_.slot==39);
-        if(!paint_visibility&&candidate.car==p.car&&candidate.ride.installed==p.ride.installed&&
+        if(!paint_visibility&&candidate.driving_m3()==p.driving_m3()&&candidate.m3_body==p.m3_body&&candidate.car==p.car&&candidate.ride.installed==p.ride.installed&&
            candidate.ride.performance==p.ride.performance)continue;
         CareerRideSetup ride;
         if(!resolve_career_ride(globals,catalog,candidate,ride,error))return false;
@@ -350,10 +351,24 @@ CareerProfile CareerGarage::preview(const CareerProfile& p,unsigned index)const 
         if(index<trade_previews_.size()&&entries_[index].available)next=trade_previews_[index];
         return next;
     }
+    if(state_.page==GaragePage::parts&&p.using_m3()&&index<entries_.size()) {
+        next.m3_body=M3Body(entries_[index].value);
+        return next;
+    }
     // Native50ADA0 stages the highlighted package in the hypothetical ride.
     // Installed parts and the durable bank stay unchanged until confirmation.
-    if(state_.page==GaragePage::packages&&index<entries_.size()&&entries_[index].value<4)
-        next.ride.performance[state_.field]=static_cast<unsigned char>(entries_[index].value);
+    if(state_.page==GaragePage::packages&&index<entries_.size()) {
+        const auto level=entries_[index].value;
+        if(level<4)next.ride.performance[state_.field]=static_cast<unsigned char>(level);
+        else if(level==4&&entries_[index].available)next.ride.unique[state_.field]=!p.ride.unique[state_.field];
+    }
+    if(state_.page==GaragePage::unique_performance&&!unique_intro_&&index<entries_.size()) {
+        // TJ offers category IDs, not package levels. Mirror award_unique
+        // without consuming the pending award or modifying the installed ride.
+        for(unsigned field=0;field<next.ride.unique.size();++field)
+            if(unsigned(CareerTuningCatalog::performance_category(field))==entries_[index].value)
+                next.ride.unique[field]=true;
+    }
     if(state_.page==GaragePage::performance_brands&&index<entries_.size()) {
         next.ride.performance[state_.field]=state_.group;
         if(state_.field==3)next.ride.turbo_brand=entries_[index].turbo_brand;
@@ -364,9 +379,10 @@ CareerProfile CareerGarage::preview(const CareerProfile& p,unsigned index)const 
     }
     if(previewing()&&state_.page!=GaragePage::packages&&index<entries_.size()&&entries_[index].available)
         {
-        if(state_.slot>=31&&state_.slot<=34&&next.ride.installed[state_.slot]!=entries_[index].part)
-            clear_vinyl_colors(next,state_.slot);
-        next.ride.installed[state_.slot]=entries_[index].part;
+        if(state_.slot>=31&&state_.slot<=34)
+            career_vinyl::fit(next.ride,state_.slot,entries_[index].part,
+                state_.page==GaragePage::unique_parts||state_.group==15);
+        else next.ride.installed[state_.slot]=entries_[index].part;
         if(state_.slot>=59&&state_.slot<=114&&state_.layout)next.ride.installed[19+(state_.slot-59)/8]=state_.layout;
     }
     return next;
@@ -408,12 +424,8 @@ void CareerGarage::build(const CareerCatalog& c,const CareerProfile& p) {
     switch(state_.page) {
     case GaragePage::unique_performance: {
         title_="CHOOSE ONE UNIQUE UPGRADE";
-        const auto* media=c.media(p.pending_unique);
-        if(media)for(auto category:media->unique_categories) {
-            unsigned field=0;
-            while(field<9&&unsigned(CareerTuningCatalog::performance_category(field))!=category)++field;
-            //4C6CB0 skips previously installed separate unique flags.
-            if(field==9||p.ride.unique[field])continue;
+        for(const auto& choice:c.unique_choices(p,p.pending_unique)) {
+            const auto category=choice.category;
             if(category==18)add("Engine / Exhaust Package","PERFORMANCE_ENGINE",category);
             if(category==19)add("Drivetrain Packages","PERFORMANCE_TRANSMISSION",category);
             if(category==20)add("Tires","PERFORMANCE_TIRES",category);
@@ -429,12 +441,19 @@ void CareerGarage::build(const CareerCatalog& c,const CareerProfile& p) {
     case GaragePage::unique_parts:
         title_=state_.slot==8?"CHOOSE ONE UNIQUE HOOD":state_.slot==17?"CHOOSE ONE UNIQUE RIM":
             state_.slot==31?"CHOOSE ONE UNIQUE VINYL":state_.slot==11?"CHOOSE ONE UNIQUE SPOILER":"CHOOSE ONE UNIQUE WIDE BODY KIT";
-        for(const auto& part:db.records)if(part.upgrade_level==4&&t.find_part(p.car,state_.slot,part.part_name_hash)==&part) {
+        for(const auto& choice:c.unique_choices(p,p.pending_unique))if(choice.part) {
+            const auto& part=*choice.part;
             GarageEntry entry;entry.name=part.name;entry.part=part.part_name_hash;
             entry.value=unsigned(CareerTuningCatalog::slot_category(state_.slot));entry.icon=part_icon(state_.slot);entries_.push_back(std::move(entry));
         }
         break;
     case GaragePage::root:
+        if(p.using_m3()) {
+            title_="BMW M3 GTR";
+            if(c.can_customize_m3(p))add("Body","VISUAL_PART_BODY",3);
+            if(p.driving_m3())add("Trade In","BROWSER_TRADE_IN",2);
+            break;
+        }
         title_="CUSTOMIZE";add("Visual","BROWSER_VISUAL",0);
         if(!fixed_performance_||std::any_of(p.ride.performance.begin(),p.ride.performance.end(),[](auto level){return level!=0;}))
             add("Performance","BROWSER_PERFORMANCE",1);
@@ -442,8 +461,14 @@ void CareerGarage::build(const CareerCatalog& c,const CareerProfile& p) {
         break;
     case GaragePage::trade_in:
         title_="TRADE IN";
+        if(!p.ng_m3&&c.ng_m3_available(p)) {
+            CareerProfile candidate;int cost=0;std::string error;
+            if(!c.prepare_trade(p,kM3Preset,candidate,cost,error))throw std::runtime_error(error);
+            add("BMW M3 GTR","CARSELECT_MANUFACTURER_BMW",unsigned(c.cars().size()));
+            trade_previews_.push_back(std::move(candidate));
+        }
         for(unsigned index=0;index<c.cars().size();++index) {
-            const auto& car=c.cars()[index];if(car.name==p.car||!c.car_available(p,car.name))continue;
+            const auto& car=c.cars()[index];if(car.name==p.car?!p.ng_m3:!c.car_available(p,car.name))continue;
             CareerProfile candidate;int cost=0;std::string error;
             if(!c.prepare_trade(p,car.name,candidate,cost,error))throw std::runtime_error(error);
             // Original4C3240 assigns the selected car's manufacturer icon.
@@ -456,10 +481,13 @@ void CareerGarage::build(const CareerCatalog& c,const CareerProfile& p) {
         add("Accessories","VISUAL_PART_ACCESSORIES",2);add("Paint","VISUAL_PART_PAINT",3);
         add("Decals","VISUAL_PART_DECALS",4);add("Vinyl","VISUAL_PART_VINYL",5);
         entries_.back().available=std::any_of(db.records.begin(),db.records.end(),[&](const auto& part) {
-            return part.slot==31&&(t.part_available(part,p.status,p.style_high_water)||c.owns(p,7,t.ownership_key(part)));
+            return part.slot==31&&(t.part_available(part,p.unlock_status(),p.style_high_water)||c.owns(p,7,t.ownership_key(part)));
         });break;
     case GaragePage::body:
         title_="BODY";add("Front Bumper","PART_FRONT_BUMPER",1);add("Rear Bumper","PART_REAR_BUMPER",2);
+        if(p.using_m3()) {
+            add("Hood","PART_HOOD",8);add("Spoiler","PART_SPOILER",11);break;
+        }
         add("Side Skirts","PART_SKIRT",10);add("Spoiler","PART_SPOILER",11);add("Hood","PART_HOOD",8);
         add("Roof Scoop","PART_ROOF",7);add("Wide Body Kit","PART_WIDE_BODY",6);break;
     case GaragePage::accessories:
@@ -481,7 +509,7 @@ void CareerGarage::build(const CareerCatalog& c,const CareerProfile& p) {
             add(names[level],level?("GENERIC_LEVEL"+std::to_string(level)).c_str():"BROWSER_PERFORMANCE",level);
             auto& e=entries_.back();const auto category=unsigned(CareerTuningCatalog::performance_category(state_.field));
             e.owned=level==0||c.owns(p,category,level);e.installed=p.ride.performance[state_.field]==level;
-            e.available=e.owned||t.category_available(category,level,p.status);e.price=e.owned?0:t.price(category,level);
+            e.available=e.owned||t.category_available(category,level,p.unlock_status());e.price=e.owned?0:t.price(category,level);
             e.upgrade_level=level;
         }
         if(c.free_drive()) {
@@ -496,7 +524,7 @@ void CareerGarage::build(const CareerCatalog& c,const CareerProfile& p) {
             auto& entry=entries_.back();entry.upgrade_level=package.level;
             entry.turbo_brand=CareerTuningCatalog::turbo_brand(package);
             entry.owned=c.owns(p,category,package.level);
-            entry.available=entry.owned||t.category_available(category,package.level,p.status);
+            entry.available=entry.owned||t.category_available(category,package.level,p.unlock_status());
             entry.price=entry.owned?0:t.price(category,package.level);
             for(auto brand:package.brands) {
                 if(!entry.detail.empty())entry.detail+='^';
@@ -517,7 +545,7 @@ void CareerGarage::build(const CareerCatalog& c,const CareerProfile& p) {
         const auto available=[&](unsigned type) {
             return std::any_of(db.records.begin(),db.records.end(),[&](const auto& part) {
                 return part.slot==31&&vinyl_in_family(part,type)&&t.find_part(p.car,state_.slot,part.part_name_hash)==&part&&
-                    (t.part_available(part,p.status,p.style_high_water)||c.owns(p,7,t.ownership_key(part)));
+                    (t.part_available(part,p.unlock_status(),p.style_high_water)||c.owns(p,7,t.ownership_key(part)));
             });
         };
         constexpr unsigned normal[]={0,2,4,5,7,9,11,12,14},hood[]={1,3,6,8,10,13};
@@ -577,7 +605,7 @@ void CareerGarage::build(const CareerCatalog& c,const CareerProfile& p) {
             else for(const char* letter=suffix;*letter;++letter)key=key*33+static_cast<unsigned char>(*letter);
             if(key!=part.part_name_hash)continue;
             const auto icon=career_decal_brand_icon(part.hash_0c);
-            const bool unlocked=c.free_drive()||t.part_available(part,p.status,p.style_high_water,&p.performance_sponsors);
+            const bool unlocked=c.free_drive()||t.part_available(part,p.unlock_status(),p.style_high_water,&p.performance_sponsors);
             if(!icon||!unlocked)continue;
             auto name=part.name;
             if(name.size()>=8&&(name.compare(name.size()-8,8," (White)")==0||
@@ -616,21 +644,25 @@ void CareerGarage::build(const CareerCatalog& c,const CareerProfile& p) {
             e.installed=installed&&installed->hash_0c==e.value;
             entries_.push_back(std::move(e));
         }
-        if(c.free_drive())for(const auto& part:db.records)if(part.slot==17&&part.upgrade_level==4&&t.find_part(p.car,17,part.part_name_hash)==&part&&t.wheel_fits(p.car,part)&&
+        for(const auto& part:db.records)if(part.slot==17&&part.upgrade_level==4&&
+            (c.free_drive()||c.owns(p,3,t.ownership_key(part)))&&t.find_part(p.car,17,part.part_name_hash)==&part&&t.wheel_fits(p.car,part)&&
             std::none_of(entries_.begin(),entries_.end(),[&](const auto& e){return e.value==part.hash_0c;})) {
             GarageEntry e;e.name="Unique rims";e.value=part.hash_0c;e.icon=bin_hash("VISUAL_PART_RIMS");entries_.push_back(std::move(e));
         }break;
     case GaragePage::rim_styles: {
         title_="RIM STYLE";
         std::map<unsigned,std::size_t> families;
-        for(const auto& part:db.records)if(t.find_part(p.car,17,part.part_name_hash)==&part&&part.upgrade_level&&part.upgrade_level<=4&&part.hash_0c==state_.group) {
+        for(const auto& part:db.records)if(part.slot==17&&part.upgrade_level&&part.upgrade_level<=4&&
+            part.hash_0c==state_.group&&t.find_part(p.car,17,part.part_name_hash)==&part) {
             const bool installed=p.ride.installed[17]==part.part_name_hash;
-            if(!t.wheel_fits(p.car,part,!installed))continue;
+            // A legacy trade may have retained the previous car's tyre.
+            // Expose only that installed exception until a fitting size replaces it.
+            if(!installed&&!t.wheel_fits(p.car,part))continue;
             const auto key=t.ownership_key(part);
             const auto category=unsigned(CareerTuningCatalog::slot_category(part.slot));
             const bool owned=c.owns(p,category,key);
             if(part.upgrade_level==4&&!owned)continue;
-            const bool available=owned||t.part_available(part,p.status,p.style_high_water);
+            const bool available=owned||t.part_available(part,p.unlock_status(),p.style_high_water);
             const auto family=families.emplace(key,entries_.size());
             if(family.second)entries_.emplace_back();
             auto& e=entries_[family.first->second];
@@ -648,22 +680,46 @@ void CareerGarage::build(const CareerCatalog& c,const CareerProfile& p) {
         std::replace(title_.begin(),title_.end(),'_',' ');
         if(state_.slot>=31&&state_.slot<=34)title_="VINYL";
         if(state_.slot>=59&&state_.slot<=114)title_="DECALS";
+        if(p.using_m3()&&state_.page==GaragePage::parts) {
+            if(!c.can_customize_m3(p))break;
+            const unsigned current=c.effective_m3_body(p);
+            const auto option=[&](const std::string& label,unsigned body) {
+                auto& e=entries_.emplace_back();
+                e.name=label;e.value=body;e.icon=part_icon(state_.slot);
+                e.installed=body==current;e.owned=true;
+            };
+            if(state_.slot==11) {
+                const auto body=current&7U;
+                option("Stock",body);
+                for(unsigned i=1;i<=kM3Spoilers;++i) {
+                    const auto name=std::string("UG Style ")+(i<10?"0":"")+std::to_string(i);
+                    option(name,body|((kM3RetiredWings+i)<<3));
+                }
+            }else {
+                const unsigned bit=state_.slot==1?1U:state_.slot==2?2U:4U;
+                option("Stock",current&~bit);
+                option(bit==1?"GT Splitter":bit==2?"GT Diffuser":"MW Style 04",current|bit);
+            }
+            break;
+        }
         GarageEntry stock;stock.name="Stock";stock.icon=part_icon(state_.slot);stock.owned=true;
         stock.installed=p.ride.installed[state_.slot]==0;stock.upgrade_level=0;
         if(state_.page==GaragePage::parts&&(state_.slot<31||state_.slot>34))entries_.push_back(std::move(stock));
+        const auto source_slot=t.source_slot_for(state_.slot);
         for(const auto& part:db.records) {
-            if(!part.upgrade_level)continue;
-            if(t.find_part(p.car,state_.slot,part.part_name_hash)!=&part)continue;
+            if(!part.upgrade_level||part.slot!=int(source_slot)||!garage_spoiler_fits(p.car,part))continue;
             if(state_.slot>=31&&state_.slot<=34&&!vinyl_in_family(part,state_.group))continue;
             if(state_.page==GaragePage::colors&&part.hash_0c!=state_.group)continue;
-            if(state_.page==GaragePage::rim_sizes&&(t.ownership_key(part)!=state_.group||!t.wheel_fits(p.car,part,false)))continue;
+            if(state_.page==GaragePage::rim_sizes&&(t.ownership_key(part)!=state_.group||
+               (p.ride.installed[17]!=part.part_name_hash&&!t.wheel_fits(p.car,part,false))))continue;
+            if(t.find_part(p.car,state_.slot,part.part_name_hash)!=&part)continue;
             GarageEntry e;e.name=part.name;e.part=part.part_name_hash;e.value=part.index;
             if(state_.page!=GaragePage::colors)e.upgrade_level=part.upgrade_level;
             if(state_.page==GaragePage::rim_sizes)e.rim_diameter=attribute(db,part,0xEB0101E2U)&255;
             const auto category=unsigned(CareerTuningCatalog::slot_category(part.slot));
             e.owned=part.upgrade_level==0||c.owns(p,category,t.ownership_key(part));
             if(part.upgrade_level==4&&!e.owned&&!(part.slot==31&&part.byte_12==15))continue;
-            e.installed=p.ride.installed[state_.slot]==e.part;e.available=e.owned||t.part_available(part,p.status,p.style_high_water);
+            e.installed=p.ride.installed[state_.slot]==e.part;e.available=e.owned||t.part_available(part,p.unlock_status(),p.style_high_water);
             e.price=c.part_price(p,part);
             e.icon=state_.slot>=31&&state_.slot<=34?career_vinyl_icon(part.byte_12):part_icon(state_.slot);
             if(!e.icon)e.icon=attribute(db,part,bin_hash("NAME"));
@@ -689,7 +745,7 @@ void CareerGarage::build(const CareerCatalog& c,const CareerProfile& p) {
     }
     // Native5048E0 shows the authored arrow for the highlighted entry.
     // 5A4420/5A4480 use the first matching reward of the current event.
-    if(!c.free_drive()&&p.new_parts_event&&p.new_parts_event<p.status.size()&&
+    if(!p.using_m3()&&!c.free_drive()&&p.new_parts_event&&p.new_parts_event<p.status.size()&&
        p.status[p.new_parts_event]==kEventStatusWon)if(const auto* rewards=c.media(p.new_parts_event)) {
         const auto level=[&](int category)->unsigned {
             if(category<0||unsigned(category)>=rewards->new_part_levels.size())return 0;
@@ -759,6 +815,7 @@ bool CareerGarage::accept(const CareerCatalog& c,CareerProfile& p,bool& purchase
         }
         dialog_=GarageDialog::none;dialog_selection_=0;build(c,p);return true;
     }
+    if(confirm_&&dialog_selection_){confirm_=false;dialog_selection_=0;return true;}
     State next;next.slot=state_.slot;next.group=state_.group;next.field=state_.field;next.layout=state_.layout;
     switch(state_.page) {
     case GaragePage::unique_performance:case GaragePage::unique_parts:
@@ -769,6 +826,7 @@ bool CareerGarage::accept(const CareerCatalog& c,CareerProfile& p,bool& purchase
         rim_reward_preview_=false;
         purchased=true;confirm_=false;return true;
     case GaragePage::root:
+        if(e.value==3){next.page=GaragePage::body;break;}
         if(e.value==2){next.page=GaragePage::trade_in;break;}
         next.page=e.value==0?GaragePage::visual:GaragePage::performance;break;
     case GaragePage::visual: {
@@ -803,9 +861,9 @@ bool CareerGarage::accept(const CareerCatalog& c,CareerProfile& p,bool& purchase
     case GaragePage::vinyl_groups: {
         if(!e.available){error="This category is locked";return false;}
         bool any=false,unique=false;
-        for(unsigned layer=31;layer<=34;++layer)if(const auto hash=p.ride.installed[layer]) {
-            any=true;const auto* part=c.tuning().find_part(p.car,layer,hash);
-            unique|=part&&part->byte_12==15;
+        for(unsigned layer=31;layer<=34;++layer)if(p.ride.installed[layer]) {
+            any=true;
+            unique|=career_vinyl::exclusive(c,p,layer);
         }
         const auto* hood=c.tuning().find_part(p.car,8,p.ride.installed[8]);
         // Original4E4610 gates the selected group before opening its browser.
@@ -842,8 +900,7 @@ bool CareerGarage::accept(const CareerCatalog& c,CareerProfile& p,bool& purchase
         // to the prepared replacement, followed by the trade confirmation.
         if(trade_review_<2){++trade_review_;return true;}
         if(!confirm_){confirm_=true;dialog_selection_=0;return true;}
-        if(dialog_selection_){confirm_=false;dialog_selection_=0;return true;}
-        if(!c.trade(p,e.name,error))return false;
+        if(!c.trade(p,trade_previews_.at(selected()).ng_m3?kM3Preset:e.name,error))return false;
         purchased=true;confirm_=false;trade_review_=0;state_={};parents_.clear();build(c,p);return true;
     case GaragePage::packages:
         if(!e.available){error="This upgrade is locked";return false;}
@@ -868,10 +925,10 @@ bool CareerGarage::accept(const CareerCatalog& c,CareerProfile& p,bool& purchase
             return true;
         }
         if(!confirm_){confirm_=true;dialog_selection_=0;return true;}
-        if(state_.page==GaragePage::performance_brands&&dialog_selection_) {
-            confirm_=false;dialog_selection_=0;return true;
-        }
-        if(state_.page==GaragePage::packages) {
+        if(state_.page==GaragePage::parts&&p.using_m3()) {
+            if(!c.can_customize_m3(p)) {error="BMW garage unavailable";return false;}
+            p.m3_body=M3Body(e.value);
+        }else if(state_.page==GaragePage::packages) {
             if(!c.buy_performance(p,state_.field,e.value,error))return false;
         }else if(state_.page==GaragePage::performance_brands) {
             if(!c.buy_performance_package(p,state_.field,state_.group,e.value,error))return false;
@@ -879,8 +936,6 @@ bool CareerGarage::accept(const CareerCatalog& c,CareerProfile& p,bool& purchase
             state_=parents_.back();parents_.pop_back();
         }else {
             auto next_profile=p;
-            if(state_.slot>=31&&state_.slot<=34&&e.part!=p.ride.installed[state_.slot])
-                clear_vinyl_colors(next_profile,state_.slot);
             if(state_.slot>=59&&state_.slot<=114&&state_.layout&&
                 !c.buy_part(next_profile,19+(state_.slot-59)/8,state_.layout,error))return false;
             if(state_.page==GaragePage::colors&&state_.slot>=42&&state_.slot<=57) {

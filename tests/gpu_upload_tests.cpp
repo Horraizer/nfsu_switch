@@ -2595,7 +2595,15 @@ void test_car_instances_and_uniform_layout() {
         const bool shaded=frontend_car || std::string(program.name)=="car_shaded_textured" ||
                           std::string(program.name)=="car_shaded_linear_textured";
         const bool headlight=std::string(program.name)=="car_textured" || std::string(program.name)=="track_textured" || std::string(program.name)=="track_linear_textured";
-        check_eq(program.block_count, headlight?4:frontend_car?4:frontend_ui?2:3, "program-specific uniform block count");
+        if (shaded) {
+            bool harmonic=false;
+            for (std::size_t i=0;i<program.member_count;++i) {
+                const auto& m=program.members[i];
+                harmonic|=std::string(m.block)=="FrontendLight" && std::string(m.name)=="harmonic";
+            }
+            check(harmonic,std::string(program.name)+": requires the car light coefficients");
+        }
+        check_eq(program.block_count, (headlight||shaded)?4:frontend_ui?2:3, "program-specific uniform block count");
         for (std::size_t i = 0; i < program.block_count; ++i) {
             const auto& b = program.blocks[i];
             const std::string name = b.name;
@@ -2606,7 +2614,7 @@ void test_car_instances_and_uniform_layout() {
             check_eq(b.size, size, name + ": std140 size");
             check_eq(b.binding, name == "Frame" ? 0 : name == "Instance" ? 1 : name=="FrontendLight"?3:name=="Headlight"?4:2, name + ": uniform binding");
         }
-        check_eq(program.member_count, headlight?offsets.size()+6:frontend_car?offsets.size()-1:frontend_ui?8:shaded?offsets.size()-2:offsets.size()-9, "all uniform members checked");
+        check_eq(program.member_count, headlight?offsets.size()+6:shaded?offsets.size()-1:frontend_ui?8:offsets.size()-9, "all uniform members checked");
         for (std::size_t i = 0; i < program.member_count; ++i) {
             const auto& m = program.members[i];
             const auto key = (std::string(m.block)=="Headlight" ? std::string("Frame") : std::string(m.block)) + "." + m.name;

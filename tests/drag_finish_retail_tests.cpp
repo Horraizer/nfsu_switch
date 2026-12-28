@@ -134,7 +134,12 @@ int main(int argc,char** argv){try {
                     terminal_frame=frame;finish_ticks=result.finish_ticks;place=session.player_position();
                     need(result.status==RacerStatus::normal_completion&&result.finish_valid,"RSX did not physically finish");
                     std::cout<<"PHYSICAL_FINISH event=63 car=RSX place="<<place<<" ticks="<<finish_ticks<<std::endl;
-                    need(finish_ticks==107360&&place==2,"recorded pre-finish driving changed");
+                    // Anchor the hold to the recorded line crossing in this run.
+                    const auto finish=session.course().route.finish;
+                    need(finish>=0 && std::size_t(finish)<kRaceBoundaryLimit &&
+                         result.crossing_valid[finish] && timing.race_start_valid && finish_ticks>0 &&
+                         finish_ticks==result.crossing_ticks[finish]-timing.race_start_ticks &&
+                         place==2 && result.position==2,"wrong crossing time or finishing order");
                 }else ++post_frames;
                 need(result.finish_valid&&result.finish_ticks==finish_ticks&&session.player_position()==place,"post-finish update changed the result");
             }

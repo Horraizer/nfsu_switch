@@ -57,6 +57,18 @@ private:
     bool cycled_ = false;
 };
 
+// Polygon indices and traffic indices fit below this bit. Existing car
+// and world-object tags use bits 31 and 30 respectively.
+constexpr std::uint32_t kSecondListenerBit=0x20000000U;
+struct CollisionReset {
+    bool primary=false,secondary=false;
+    bool affects(std::uint32_t pair) const noexcept {
+        // A mutual hit is carried once under P1's key. Either car can
+        // terminate it, while unrelated walls and traffic belong to one.
+        if(pair==0x80000001U)return primary||secondary;
+        return (pair&kSecondListenerBit)?secondary:primary;
+    }
+};
 struct CollisionSpatialFrame {
     std::array<float,3> actor{},eye{},forward{{1,0,0}};
     int impact_global_gain=32768; // supplied5365E0 publication; scrape omits this stage
@@ -100,7 +112,8 @@ public:
     CollisionAudioFrame update(std::uint64_t tick, std::uint64_t physics_step,
                                const CollisionContact* contacts,
                                std::size_t count, const CollisionGraph& graph,
-                               bool reset = false,int category_gain = 32768,const CollisionSpatialFrame* spatial=nullptr,bool defer_impact_start=false);
+                               bool reset = false,int category_gain = 32768,const CollisionSpatialFrame* spatial=nullptr,bool defer_impact_start=false,
+                               const CollisionSpatialFrame* secondary=nullptr,bool second_reset=false);
     bool start_impact(CollisionVoice& voice);
     void clear() noexcept;
     void set_random_context(BankAudioRandom* random)noexcept {random_context_=random;}
@@ -130,7 +143,7 @@ private:
     std::uint64_t last_tick_ = 0;
     std::uint64_t last_physics_step_ = 0;
     bool have_tick_ = false;
-    std::array<float,3> previous_direction_{},previous_point_{};
+    std::array<std::array<float,3>,2> previous_direction_{},previous_point_{};
     std::uint32_t random_word() noexcept;
 };
 

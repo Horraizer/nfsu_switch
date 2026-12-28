@@ -159,6 +159,33 @@ void test_native_stereo_pan() {
 }
 
 void test_mixer() {
+    audio::OutputFade down;
+    std::array<std::int16_t,2048> silence{};
+    check(!down.audible_prefix(1024,true),"already muted output has no song frames");
+    down.apply(silence.data(),1024,false);
+    check(down.audible_prefix(1024,true)==239&&down.audible_prefix(32,true)==32,
+          "fading blocks do not report the silent tail as played");
+    audio::MusicTimeline playback;
+    playback.submit(0,0,35);
+    playback.submit(1024,700,400);
+    playback.submit(1424,1100,100);
+    playback.submit(1600,0,10);
+    check(playback.heard(0)==0&&playback.heard(35)==35&&playback.heard(1024)==35,
+          "padding cannot advance music or announce a seek");
+    check(playback.heard(1025)==701&&playback.heard(1600)==1200&&playback.heard(1601)==1,
+          "played timeline crosses forward seek and wrap on first real sample");
+    playback.reset();check(playback.heard(9999)==0,"new service has no old music");
+    for(unsigned level:{0U,10U,90U,100U}){
+        audio::Mixer linked;linked.set_peak_limiter(true);
+        audio::PcmClip hit;hit.channels=2;hit.rate=48000;hit.pcm={30000,15000};
+        linked.play(0,&hit,false);
+        const std::int16_t song[]={10000,5000};std::int16_t pair[2]{};
+        linked.render(pair,1,song,32768,32768*level/100);
+        check(linked.clipped_samples()==0&&linked.limited_frames()==unsigned(level>=90)
+              &&linked.overloaded_samples()==unsigned(level>=90)&&std::abs(pair[0]-2*pair[1])<=2,
+              "effect slider scales before shared music limiter and counters");
+    }
+
     audio::Mixer mixer;
     audio::PcmClip constant{{10000}, 48000, 1};
     check(mixer.play(0, &constant, true, 16384), "start mono voice");
@@ -390,7 +417,22 @@ void test_ast_streamer() {
               chunk[0] == value && chunk[1] == -value,
               "playlist segment order, stereo and loop");
     }
+    // Leave the read/write cursors away from the ring boundary before seeking.
+    await_size(repeated.ring(),4);
+    std::array<std::int16_t,2> single{};
+    check(repeated.pop(single.data(),1)==1,"advance one frame before seek");
+    // Saturated queue and a partially published block must both be replaced.
+    for (std::size_t track : {1U,0U,1U,1U,0U}) {
+        await_size(repeated.ring(),4);
+        check(!repeated.select_track(parts.size()),"invalid index rejected");
+        check(repeated.select_track(1-track)&&repeated.select_track(track),"rapid selection accepted");
+        await_size(repeated.ring(),4);
+        std::array<std::int16_t,8> chunk{};
+        check(repeated.pop(chunk.data(),4)==4&&chunk[0]==(track?6000:1000)&&chunk[1]==-chunk[0],
+              "only the latest requested track reaches the first output frame");
+    }
     repeated.stop();
+    check(!repeated.select_track(0),"closed stream rejects seeks");
     check(repeated.error().empty(), "playlist decoder error");
 }
 

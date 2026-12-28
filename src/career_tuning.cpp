@@ -182,7 +182,26 @@ bool CareerTuningCatalog::load(const std::vector<unsigned char>& front,
             next.wheel_sizes_.emplace_back(bin_hash(car.name),size);
         }
         append_kr_vinyl_part(next.parts_);
-        next.ready_=true;*this=std::move(next);error.clear();return true;
+        next.ready_=true;
+        const auto& records=next.parts_.records;
+        next.by_name_.reserve(records.size());
+        for(std::size_t i=0;i<records.size();++i) {
+            const auto& part=records[i];
+            next.by_name_.push_back(static_cast<std::uint32_t>(i));
+            const int category=slot_category(part.slot);
+            if(category>=0&&unsigned(category)<next.visual_keys_.size())
+                if(const auto key=next.ownership_key(part))next.visual_keys_[unsigned(category)].push_back(key);
+        }
+        // Duplicate names must retain database order, including shared parts.
+        std::sort(next.by_name_.begin(),next.by_name_.end(),[&](auto a,auto b) {
+            const auto x=records[a].part_name_hash,y=records[b].part_name_hash;
+            return x==y?a<b:x<y;
+        });
+        for(auto& keys:next.visual_keys_) {
+            std::sort(keys.begin(),keys.end());
+            keys.erase(std::unique(keys.begin(),keys.end()),keys.end());
+        }
+        *this=std::move(next);error.clear();return true;
     }catch(const std::exception& e){error=e.what();return false;}
 }
 std::uint32_t CareerTuningCatalog::price(unsigned category,unsigned level)const noexcept {
@@ -210,17 +229,29 @@ std::uint32_t CareerTuningCatalog::ownership_key(const CarPartRecord& part)const
         return unsigned(category)|(unsigned(part.byte_12)<<8)|(unsigned(part.upgrade_level)<<16);
     return part.part_name_hash;
 }
+bool CareerTuningCatalog::known_visual_key(unsigned category,std::uint32_t key)const noexcept {
+    if(!ready_||category>=visual_keys_.size()||!key)return false;
+    const auto& keys=visual_keys_[category];
+    return std::binary_search(keys.begin(),keys.end(),key);
+}
+unsigned CareerTuningCatalog::source_slot_for(unsigned target)noexcept {
+    if(target>=31&&target<=34)return 31;
+    if(target>=37&&target<=57)return 30;
+    if(target>=59&&target<=114)return 58;
+    return target;
+}
 const CarPartRecord* CareerTuningCatalog::find_part(const std::string& car,unsigned target_slot,
     std::uint32_t part_hash)const noexcept {
     if(!ready_ || target_slot>=120 || !part_hash)return nullptr;
-    unsigned source_slot=target_slot;
-    if(target_slot>=31&&target_slot<=34)source_slot=31;
-    else if(target_slot>=37&&target_slot<=57)source_slot=30;
-    else if(target_slot>=59&&target_slot<=114)source_slot=58;
+    const unsigned source_slot=source_slot_for(target_slot);
     if(slot_category(int(source_slot))<0&&!(source_slot>=19&&source_slot<=25))return nullptr;
     const auto car_hash=bin_hash(car);
-    for(const auto& part:parts_.records) {
-        if(part.slot!=int(source_slot) || part.part_name_hash!=part_hash)continue;
+    auto it=std::lower_bound(by_name_.begin(),by_name_.end(),part_hash,
+        [&](auto index,auto key){return parts_.records[index].part_name_hash<key;});
+    for(;it!=by_name_.end();++it) {
+        const auto& part=parts_.records[*it];
+        if(part.part_name_hash!=part_hash)break;
+        if(part.slot!=int(source_slot))continue;
         // Original4E2520 only accepts this car's BODY_1..5 records.
         if(source_slot==31&&part.byte_12==17) {
             bool matches=false;

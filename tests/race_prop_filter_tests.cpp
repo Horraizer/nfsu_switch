@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <array>
 #include <cstring>
+#include <cmath>
 #include <iostream>
 #include <memory>
 
@@ -29,6 +30,25 @@ int main(int argc,char** argv) {
     }
     if(argc==1){std::cout<<"race prop filter native tests: "<<failures<<" failures\n";return failures?1:0;}
     const std::filesystem::path root(argv[1]);std::string error;
+    // These two visible crossbars sit at car height; their authored bases
+    // are reflected. Their collision hull and moved mesh must both stay up.
+    RaceProps bridge;
+    if(!bridge.load(root,error,"TRACKB1007.lzc",1007,0)){std::cerr<<error<<'\n';return 1;}
+    unsigned bridge_checked=0;
+    for(const auto& p:bridge.objects())if(p.section==439&&(p.instance==8||p.instance==9)) {
+        const auto up=race_prop_visual_axes(p)[2];
+        const auto& body=p.state.rigid_body;
+        float bottom=1000,top=-1000;
+        for(const auto& point:p.box.points) {
+            const float z=point[0]*body.axes[0][2]+point[1]*body.axes[1][2]+point[2]*body.axes[2][2];
+            bottom=std::min(bottom,z);top=std::max(top,z);
+        }
+        if(!(bottom<.8F&&top>.8F&&std::abs(up[2]-1.F)<.001F)){
+            std::cerr<<"FAIL Port Royal crossbar "<<p.instance<<" misses painted height\n";++failures;
+        }
+        ++bridge_checked;
+    }
+    if(bridge_checked!=2){std::cerr<<"FAIL missing Port Royal crossbars\n";++failures;}
     auto run=std::make_unique<RaceRun>();auto track=std::make_unique<TrackSlice>();
     if(!run->set_event(63,error)||!run->set_car("RSX",error)||!run->set_difficulty(2,error)||
        !run->set_intro_traffic({},error)||

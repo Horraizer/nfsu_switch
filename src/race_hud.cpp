@@ -180,8 +180,9 @@ bool load_countdown(const std::vector<unsigned char>& bytes,RaceHudAtlas& atlas,
     atlas.countdown_ready=found==1;if(!atlas.countdown_ready)error="321_Go absent";
     return atlas.countdown_ready;
 }
-bool load_lap_fonts(const std::filesystem::path& root, RaceHudAtlas& atlas,
-                    std::string& error,bool drag=false,bool knockout=false) {
+bool copy_lap_fonts(const std::filesystem::path& root,RaceHudAtlas& atlas,
+                    std::string& error,bool drag,bool knockout,
+                    const std::vector<unsigned char>& bytes,const TexturePackSet& packs) {
     std::ifstream stream(root/"Languages/English.bin",std::ios::binary);
     if (!stream) { error="lap HUD English font file absent"; return false; }
     const std::vector<unsigned char> language{std::istreambuf_iterator<char>(stream),{}};
@@ -189,9 +190,6 @@ bool load_lap_fonts(const std::filesystem::path& root, RaceHudAtlas& atlas,
         return std::uint32_t(p[0]) | std::uint32_t(p[1])<<8 |
                std::uint32_t(p[2])<<16 | std::uint32_t(p[3])<<24;
     };
-    std::vector<unsigned char> bytes;
-    const auto packs=load_texture_pack_set(root/"Languages/LanguageTextures.bin",bytes);
-    if (!packs.complete || !packs.ok()) { error="lap HUD language texture pack invalid"; return false; }
     constexpr const char* names[]={"conduitmditc_tt14i","font_conduitmditctt38bi","lcd_let48"};
     constexpr const char* needed[]={" 0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz:./-?+!",
                                     " 0123456789/Lapstndrh+-xRceOvMPHGO!", "0123456789NR"};
@@ -278,6 +276,14 @@ bool load_lap_fonts(const std::filesystem::path& root, RaceHudAtlas& atlas,
     }
     atlas.lap_ready=true;
     return true;
+}
+
+bool load_lap_fonts(const std::filesystem::path& root,RaceHudAtlas& atlas,
+                    std::string& error,bool drag,bool knockout=false) {
+    std::vector<unsigned char> bytes;
+    const auto packs=load_texture_pack_set(root/"Languages/LanguageTextures.bin",bytes);
+    if (!packs.complete || !packs.ok()) { error="lap HUD language texture pack invalid"; return false; }
+    return copy_lap_fonts(root,atlas,error,drag,knockout,bytes,packs);
 }
 
 void add_quad(RaceHudFrame& frame, const AtlasRect& uv,
@@ -396,33 +402,11 @@ bool race_hud_uses_boost_atlas(const VehicleSpec& spec) noexcept {
     return spec.nitrous.installed||has_turbo(spec);
 }
 
-bool load_race_hud_atlas(const std::filesystem::path& root,
-                         RaceHudAtlas& atlas, std::string& error, bool first_track_map, bool boost, bool drift, unsigned map_track, bool knockout) {
-    atlas={};
-    atlas.rgba.assign(kRaceHudAtlasWidth*kRaceHudAtlasSize*4, 0);
-    for (const char* path : {"Global/INGAMEB.BUN", "Global/DYNTEX.BIN", "Global/GLOBALB.BUN",
-                             "Languages/LanguageTextures.bin"}) {
-        std::vector<unsigned char> bytes;
-        const auto set = load_texture_pack_set(root / path, bytes);
-        if (!set.complete || !set.ok()) {
-            error = std::string(path) + ": HUD pack parse failed";
-            return false;
-        }
-        for (const auto& source : kSources)
-            if (std::strcmp(path, source.path) == 0 &&
-                !copy_texture(bytes, set, source, atlas, error)) return false;
-        if (std::strcmp(path,"Global/INGAMEB.BUN")==0 && !load_countdown(bytes,atlas,drift,error))return false;
-        if (std::strcmp(path,"Global/INGAMEB.BUN")==0 &&
-            !copy_texture(bytes,set,{path,bin_hash("3RDPERSON_BOXCORNER"),kLapBacking},atlas,error)) return false;
-        if (std::strcmp(path,"Global/GLOBALB.BUN")==0 &&
-            !copy_texture(bytes,set,{path,bin_hash("WHITE16X16"),kLapWhite},atlas,error)) return false;
-        if (std::strcmp(path,"Languages/LanguageTextures.bin")==0 &&
-            !copy_units(bytes,set,atlas,error)) return false;
-    }
+// These layers all come from the same immutable INGAMEB archive. Copy
+// them before releasing it, without keeping it alive alongside the map.
+static bool copy_race_layers(const std::vector<unsigned char>& bytes,const TexturePackSet& packs,
+                             RaceHudAtlas& atlas,bool drift,bool map,bool boost,std::string& error) {
     if(drift) {
-        std::vector<unsigned char> bytes;
-        const auto packs=load_texture_pack_set(root/"Global/INGAMEB.BUN",bytes);
-        if(!packs.complete||!packs.ok()){error="drift HUD pack invalid";return false;}
         for(const auto& source:std::array<SourceSpec,4>{{
             {"Global/INGAMEB.BUN",bin_hash("3RDPERSON_DRIFTANGLE_ANGLE_BACKING"),kDriftBack},
             {"Global/INGAMEB.BUN",bin_hash("3RDPERSON_DRIFTANGLE_ANGLE_DEGREES"),kDriftDegrees},
@@ -432,34 +416,14 @@ bool load_race_hud_atlas(const std::filesystem::path& root,
         if(!load_drift_hud_animations(bytes,atlas.drift_animations,error))return false;
         atlas.drift_ready=true;
     }
-    if (first_track_map || drift) {
-        const unsigned track=map_track?map_track:drift?1301:1003;
-        if (!load_minimap_resource(root,atlas.map,error,track)) return false;
-        std::vector<unsigned char> bytes;
-        const auto map_name="Tracks/TEX"+std::to_string(track)+"TRACK.BIN";
-        const char* map_file=map_name.c_str();
-        const auto packs=load_texture_pack_set(root/map_file,bytes);
-        if (!packs.complete || !packs.ok() ||
-            !copy_texture(bytes,packs,{map_file,atlas.map.hash,{513,1,256,256}},atlas,error)) return false;
-        // One texel of periodic padding isolates linear WRAP from other HUD
-        // artwork. These are copies of the original map pixels, not a mask.
-        for (int y=0;y<258;++y) for (int x=0;x<258;++x) {
-            if (x>0 && x<257 && y>0 && y<257) continue;
-            const int sx=513+(x+255)%256,sy=1+(y+255)%256;
-            std::memcpy(atlas.rgba.data()+((y)*kRaceHudAtlasWidth+512+x)*4,
-                        atlas.rgba.data()+(sy*kRaceHudAtlasWidth+sx)*4,4);
-        }
+    if(map) {
         for (const auto& source : std::array<SourceSpec,2>{{
                 {"Global/INGAMEB.BUN",0x7E22DED8,{780,1,32,32}},
                 {"Global/INGAMEB.BUN",0x72974A14,{820,1,16,16}}}}) {
-            const auto markers=load_texture_pack_set(root/source.path,bytes);
-            if (!markers.complete || !markers.ok() || !copy_texture(bytes,markers,source,atlas,error)) return false;
+            if(!copy_texture(bytes,packs,source,atlas,error))return false;
         }
     }
     if (boost) {
-        std::vector<unsigned char> bytes;
-        const auto packs=load_texture_pack_set(root/"Global/INGAMEB.BUN",bytes);
-        if (!packs.complete || !packs.ok()) { error="boost HUD pack invalid";return false; }
         for (const auto& source:std::array<SourceSpec,6>{{
             {"Global/INGAMEB.BUN",bin_hash("SR_NOS_TEXT"),kNosText},
             {"Global/INGAMEB.BUN",bin_hash("3RDPERSON_TURBOFILL"),kTurboFill},
@@ -478,7 +442,53 @@ bool load_race_hud_atlas(const std::filesystem::path& root,
         }
         atlas.boost_ready=true;
     }
-    return load_lap_fonts(root,atlas,error,false,knockout);
+    return true;
+}
+
+bool load_race_hud_atlas(const std::filesystem::path& root,
+                         RaceHudAtlas& atlas, std::string& error, bool first_track_map, bool boost, bool drift, unsigned map_track, bool knockout) {
+    atlas={};
+    atlas.rgba.assign(kRaceHudAtlasWidth*kRaceHudAtlasSize*4, 0);
+    for (const char* path : {"Global/INGAMEB.BUN", "Global/DYNTEX.BIN", "Global/GLOBALB.BUN",
+                             "Languages/LanguageTextures.bin"}) {
+        std::vector<unsigned char> bytes;
+        const auto set = load_texture_pack_set(root / path, bytes);
+        if (!set.complete || !set.ok()) {
+            error = std::string(path) + ": HUD pack parse failed";
+            return false;
+        }
+        for (const auto& source : kSources)
+            if (std::strcmp(path, source.path) == 0 &&
+                !copy_texture(bytes, set, source, atlas, error)) return false;
+        if (std::strcmp(path,"Global/INGAMEB.BUN")==0 && !load_countdown(bytes,atlas,drift,error))return false;
+        if (std::strcmp(path,"Global/INGAMEB.BUN")==0 &&
+            (!copy_texture(bytes,set,{path,bin_hash("3RDPERSON_BOXCORNER"),kLapBacking},atlas,error)||
+             !copy_race_layers(bytes,set,atlas,drift,first_track_map||drift,boost,error)))return false;
+        if (std::strcmp(path,"Global/GLOBALB.BUN")==0 &&
+            !copy_texture(bytes,set,{path,bin_hash("WHITE16X16"),kLapWhite},atlas,error)) return false;
+        if (std::strcmp(path,"Languages/LanguageTextures.bin")==0 &&
+            (!copy_units(bytes,set,atlas,error)||
+             !copy_lap_fonts(root,atlas,error,false,knockout,bytes,set)))return false;
+    }
+    if (first_track_map || drift) {
+        const unsigned track=map_track?map_track:drift?1301:1003;
+        if (!load_minimap_resource(root,atlas.map,error,track)) return false;
+        std::vector<unsigned char> bytes;
+        const auto map_name="Tracks/TEX"+std::to_string(track)+"TRACK.BIN";
+        const char* map_file=map_name.c_str();
+        const auto packs=load_texture_pack_set(root/map_file,bytes);
+        if (!packs.complete || !packs.ok() ||
+            !copy_texture(bytes,packs,{map_file,atlas.map.hash,{513,1,256,256}},atlas,error)) return false;
+        // One texel of periodic padding isolates linear WRAP from other HUD
+        // artwork. These are copies of the original map pixels, not a mask.
+        for (int y=0;y<258;++y) for (int x=0;x<258;++x) {
+            if (x>0 && x<257 && y>0 && y<257) continue;
+            const int sx=513+(x+255)%256,sy=1+(y+255)%256;
+            std::memcpy(atlas.rgba.data()+((y)*kRaceHudAtlasWidth+512+x)*4,
+                        atlas.rgba.data()+(sy*kRaceHudAtlasWidth+sx)*4,4);
+        }
+    }
+    return true;
 }
 
 std::string drag_finish_message(const RaceHudAtlas& atlas,unsigned place,std::int32_t finish_ticks) {
@@ -592,25 +602,21 @@ void build_race_over_frame(const RaceHudAtlas& atlas,double seconds,unsigned wid
     append_race_over(atlas,seconds,width,height,frame,message,layout);
 }
 
-static void build_race_hud_geometry(const VehicleState&,double,double,std::uint32_t,std::uint32_t,
-                                    RaceHudFrame&,const RaceHudAtlas*) noexcept;
-static void build_race_hud_base(const RaceSession& session,
-                                std::uint32_t width,std::uint32_t height,RaceHudFrame& frame,
-                                const RaceHudAtlas* metric_atlas) noexcept {
-    const auto& handling = session.spec().handling;
-    build_race_hud_geometry(session.car(), handling.max_rpm, handling.redline_rpm,
-                            width,height,frame,metric_atlas);
-    const auto snapshot = race_lap_hud_snapshot(session.course().route, session.timing(), 0);
-    build_race_lap_hud_panel(snapshot, RaceLapHudStyle::unknown, frame.lap);
-}
+static void begin_race_hud(const VehicleState&,double,double,RaceHudFrame&,bool) noexcept;
+static void append_gauge(const VehicleState&,std::uint32_t,std::uint32_t,
+                         RaceHudFrame&,const RaceHudAtlas*) noexcept;
+
 void build_race_hud_frame(const RaceSession& session,
                           std::uint32_t width,std::uint32_t height,RaceHudFrame& frame) noexcept {
-    build_race_hud_base(session,width,height,frame,nullptr);
+    const auto& handling = session.spec().handling;
+    build_race_hud_frame_for_car(session.car(),handling.max_rpm,handling.redline_rpm,width,height,frame);
+    const auto snapshot = race_lap_hud_snapshot(session.course().route, session.timing(), 0);
+    build_race_lap_hud_panel(snapshot, RaceLapHudStyle::unknown, frame.lap);
 }
 
 namespace {
 void append_drift_hud(const RaceSession& world,const RaceHudAtlas& atlas,
-                      unsigned width,unsigned height,RaceHudFrame& frame,unsigned player) noexcept {
+                      unsigned width,unsigned height,RaceHudFrame& frame,unsigned player,bool hidden) noexcept {
     if(!atlas.drift_ready)return;
     const auto& session=player?world.rival(player-1):world;
     const auto& drift=session.drift();const auto& chain=session.style().item(0);
@@ -626,6 +632,12 @@ void append_drift_hud(const RaceSession& world,const RaceHudAtlas& atlas,
     if(wrong!=clock.wrong_way)clock.wrong_at=now;
     clock.now=now;clock.multiplier=drift.multiplier();clock.total=chain.total;
     clock.warning=drift.warning();clock.recovering=drift.recovering();clock.wrong_way=wrong;
+    const auto& publication=session.style().drift_publication();
+    if(publication.sequence!=clock.score.sequence&&publication.failed) {
+        clock.comment_hidden=true;clock.comment_hidden_at=publication.published;
+    }
+    clock.score.sample(publication,now,drift.zone());
+    if(hidden)return;
     const auto elapsed=[&](std::int32_t from){return unsigned(std::max<std::int64_t>(0,std::int64_t(now)-from)*1200/kRaceTicksPerSecond);};
     const auto total=sample_drift_hud_animation(atlas,"SP_DRIFT_TOTAL","Highlight",elapsed(clock.total_at));
     const auto total_label=sample_drift_hud_animation(atlas,"Style_TotalDrift_Title","Highlight",elapsed(clock.total_at));
@@ -685,11 +697,6 @@ void append_drift_hud(const RaceSession& world,const RaceHudAtlas& atlas,
         std::snprintf(value,sizeof value,"%1.1f",drift.reset_countdown());
         text(value,1,0,-70,appearance.scale,1,appearance.color,appearance.alpha);
     }
-    const auto& publication=session.style().drift_publication();
-    if(publication.sequence!=clock.score.sequence&&publication.failed) {
-        clock.comment_hidden=true;clock.comment_hidden_at=publication.published;
-    }
-    clock.score.sample(publication,now,drift.zone());
     if(clock.score.visible) {
         const auto& color=clock.score.color;
         const std::array<unsigned char,3> tint{{color[0],color[1],color[2]}};
@@ -720,8 +727,8 @@ void append_drift_hud(const RaceSession& world,const RaceHudAtlas& atlas,
     if(duel) {
         local={{{world.player_name().c_str(),world.style().item(0).total,0},
                 {world.rival(0).player_name().c_str(),world.rival(0).style().item(0).total,1}}};
-        if(local[1].score>local[0].score)std::swap(local[0],local[1]);
-        place=local[0].score==local[1].score||local[0].actor==player?1:2;
+        if(drift_duel_leader(local[0].score,local[1].score)==1)std::swap(local[0],local[1]);
+        place=local[0].actor==player?1:2;
     }
     box(kLapBacking,242+right,-192,156,64,{{0,0,0}},214);
     const char* suffix=place==1?"st":place==2?"nd":place==3?"rd":"th";
@@ -822,27 +829,37 @@ void append_countdown(const RaceSession& session,const RaceHudAtlas& atlas,unsig
 }
 void build_race_hud_frame(const RaceSession& session, const RaceHudAtlas& atlas,
                           std::uint32_t width, std::uint32_t height,
-                          RaceHudFrame& frame,bool metric_speed,unsigned player) noexcept {
+                          RaceHudFrame& frame,bool metric_speed,unsigned player,bool countdown_only) noexcept {
     const auto& driver=player?session.rival(player-1):session;
     const auto& handling=driver.spec().handling;
-    build_race_hud_geometry(driver.car(),handling.max_rpm,handling.redline_rpm,
-        width,height,frame,metric_speed?&atlas:nullptr);
-    build_race_lap_hud_panel(race_lap_hud_snapshot(session.course().route,session.timing(),player),
-        RaceLapHudStyle::unknown,frame.lap);
-    if(session.start_cinematic()){frame.quads=0;return;}
+    begin_race_hud(driver.car(),handling.max_rpm,handling.redline_rpm,frame,metric_speed);
+    if(session.start_cinematic())return;
     if(session.is_drag()&&!atlas.drag_objects.empty()) {
-        frame.quads=0;frame.lap_first_quad=0;frame.atlas_height=atlas.height;
-        append_race_drag_hud(session,atlas,width,height,frame,player);return;
+        frame.lap_first_quad=0;frame.atlas_height=atlas.height;
+        append_race_drag_hud(session,atlas,width,height,frame,player,countdown_only);return;
     }
+    if(countdown_only) {
+        // Keep Drift transition history current without consuming a hidden notice.
+        if(session.is_drift()&&session.timing().go_valid&&atlas.lap_ready&&width&&height)
+            append_drift_hud(session,atlas,width,height,frame,player,true);
+        frame.lap_first_quad=0;
+        if(atlas.lap_ready&&width&&height)append_countdown(session,atlas,width,height,frame);
+        return;
+    }
+    append_gauge(driver.car(),width,height,frame,metric_speed?&atlas:nullptr);
     const bool turbo=has_turbo(driver.spec());
     append_race_boost_hud(atlas,driver.nitrous(),turbo,driver.turbo_pressure(),width,height,frame,
                           driver.spec().nitrous.count);
-    if (!atlas.lap_ready || !width || !height) return;
-    append_countdown(session,atlas,width,height,frame);
+    const bool show_lap=atlas.lap_ready&&width&&height;
+    if(show_lap)append_countdown(session,atlas,width,height,frame);
+    if(!show_lap || (session.is_drift()&&(!session.timing().go_valid||!atlas.drift_ready))) {
+        // Retain the unresolved lap snapshot when only the gauge is available.
+        build_race_lap_hud_panel(race_lap_hud_snapshot(session.course().route,session.timing(),player),
+                                 RaceLapHudStyle::unknown,frame.lap);
+        return;
+    }
     if(session.is_drift()) {
-        // The reference keeps only the gauge during the start countdown.
-        if(!session.timing().go_valid)return;
-        append_drift_hud(session,atlas,width,height,frame,player);
+        append_drift_hud(session,atlas,width,height,frame,player,false);
         return;
     }
     const auto snapshot=race_lap_hud_snapshot(session.course().route,session.timing(),player,true,session.time_limit_ticks());
@@ -902,13 +919,14 @@ void build_race_hud_frame(const RaceSession& session, const RaceHudAtlas& atlas,
         };
         const auto label=[&](const char* text,unsigned font,float x,float y,float size,
                              bool align_right,std::array<unsigned char,3> color,unsigned char alpha=254,
-                             float max_width=0) {
+                             float max_width=0,bool centered=false) {
             float advance=0;
             for(const unsigned char* c=reinterpret_cast<const unsigned char*>(text);*c;++c)
                 advance+=atlas.lap_fonts[font][*c<128?*c:'?'].advance;
             if(max_width>0&&advance*size>max_width)size=max_width/advance;
             const float s=size*scale;
-            x=right+(320+x)*scale-(align_right?advance*s:0);y=(240+y)*scale;
+            x=centered?(float(width)-advance*s)*.5F:right+(320+x)*scale-(align_right?advance*s:0);
+            y=(240+y)*scale;
             for(const unsigned char* c=reinterpret_cast<const unsigned char*>(text);*c;++c) {
                 const auto& g=atlas.lap_fonts[font][*c<128?*c:'?'];
                 if(g.width && g.height)rect(frame,{g.x,g.y,g.width+2,g.height+2},
@@ -945,24 +963,32 @@ void build_race_hud_frame(const RaceSession& session, const RaceHudAtlas& atlas,
                 char rank[8];std::snprintf(rank,sizeof rank,"%u:",row+1);
                 label(rank,0,134,-170+20*float(row)-(row?1:0),.9F,false,blue);
                 const unsigned actor=standings.order[row];
-                const auto text=session.human_rival()?(actor==player?session.player_name():"OTHER PLAYER"):
+                const auto text=session.local_multiplayer()?(actor?session.rival(0).player_name():session.player_name()):
+                    session.human_rival()?(actor==player?session.player_name():"OTHER PLAYER"):
                     session.leaderboard_label(actor);
                 label(text.c_str(),0,284,-170+20*float(row),.9F,true,blue,254,actor==player?129.F:0.F);
             }
+            const auto split=session.split_notice(player);
+            if(const float zoom=split.scale(session.timing().step_ticks);zoom>0) {
+                constexpr std::array<unsigned char,3> red{{255,0,0}},green{{0,255,0}};
+                const auto text=race_gap_text(split.ticks);
+                label(text.c_str(),0,0,-123-12*zoom,1.28F*zoom,false,split.ticks>0?red:green,
+                      static_cast<unsigned char>(254*zoom),0,true);
+            }
         }
-        if(session.style().ready()) {
+        if(driver.style().ready()) {
             // HUD_SingleRace StylePointsGroup and its authored children.
             box(kLapWhite,209,-70,161.7972F,18,{{0,128,192}},255);
             box(kLapWhite,209,-50,161.7972F,18,{{0,128,192}},200);
             constexpr std::array<unsigned char,3> pale{{207,233,242}},gold{{194,146,0}};
-            char total_style[24];std::snprintf(total_style,sizeof total_style,"%d",session.style().total());
+            char total_style[24];std::snprintf(total_style,sizeof total_style,"%d",driver.style().total());
             label("Style Points:",0,284,-80,.9F,true,pale,200);
             label(total_style,0,284,-60,.9F,true,pale,200);
-            if(const auto* notice=session.style().notice()) {
+            if(const auto* notice=driver.style().notice()) {
                 const bool loss=notice->failed||notice->points<0;
                 const auto tint=loss?std::array<unsigned char,3>{{128,0,0}}:gold;
                 const auto alpha=static_cast<unsigned char>(loss?255:200); //4A87B0 packed FF800000.
-                label(session.style().rule(notice->kind).label.c_str(),0,282,-38,.9F,true,tint,alpha);
+                label(driver.style().rule(notice->kind).label.c_str(),0,282,-38,.9F,true,tint,alpha);
                 char points[32];const int base=int(notice->points/notice->multiplier);
                 if(notice->multiplier>1)std::snprintf(points,sizeof points,loss?"%dx%d":"%+dx%d",base,notice->multiplier);
                 else std::snprintf(points,sizeof points,loss?"%d":"%+d",base);
@@ -1007,10 +1033,12 @@ void append_race_boost_hud(const RaceHudAtlas& atlas, const NitrousSnapshot& nos
     }
     // Put NOS below scale/needle, preserving their existing painter order.
     if (frame.quads>before && before>1) {
-        std::array<TrackVertex,kRaceHudMaxQuads*4> copy=frame.vertices;
+        std::array<TrackVertex,6*4> segments_copy;
         const unsigned added=frame.quads-before;
-        std::copy_n(copy.begin()+before*4,added*4,frame.vertices.begin()+4);
-        std::copy_n(copy.begin()+4,(before-1)*4,frame.vertices.begin()+(added+1)*4);
+        auto first=frame.vertices.begin();
+        std::copy_n(first+before*4,added*4,segments_copy.begin());
+        std::copy_backward(first+4,first+before*4,first+frame.quads*4);
+        std::copy_n(segments_copy.begin(),added*4,first+4);
     }
     // SR_NOS_Text is authored artwork (including the diagonal N2O letters),
     // a 64x64 SAT sprite at (85.361099,-27.569458) in GaugeCluster.
@@ -1050,13 +1078,12 @@ void append_race_boost_hud(const RaceHudAtlas& atlas, const NitrousSnapshot& nos
 void build_race_hud_frame_for_car(const VehicleState& car,
                                   double max_rpm,double redline_rpm,
                                   std::uint32_t width,std::uint32_t height,RaceHudFrame& frame) noexcept {
-    build_race_hud_geometry(car,max_rpm,redline_rpm,width,height,frame,nullptr);
+    begin_race_hud(car,max_rpm,redline_rpm,frame,false);
+    append_gauge(car,width,height,frame,nullptr);
 }
-static void build_race_hud_geometry(const VehicleState& car,
-                                    double max_rpm,double redline_rpm,
-                                    std::uint32_t width,std::uint32_t height,RaceHudFrame& frame,
-                                    const RaceHudAtlas* metric_atlas) noexcept {
-    frame.metric_speed=metric_atlas!=nullptr;
+static void begin_race_hud(const VehicleState& car,double max_rpm,double redline_rpm,
+                           RaceHudFrame& frame,bool metric_speed) noexcept {
+    frame.metric_speed=metric_speed;
     frame.shown_drift_notice=false;
     frame.quads = 0;
     frame.atlas_height=kRaceHudAtlasSize;
@@ -1071,6 +1098,9 @@ static void build_race_hud_geometry(const VehicleState& car,
         race_hud_needle_rotation(car.engine_rpm,max_rpm),car.gear,
         static_cast<int>(std::min(999.0F,displayed_mph)),
         static_cast<int>(std::min(999.0F,displayed_kph))};
+}
+static void append_gauge(const VehicleState& car,std::uint32_t width,std::uint32_t height,
+                         RaceHudFrame& frame,const RaceHudAtlas* metric_atlas) noexcept {
     if (!width || !height) return;
     // Preserve the 720p presentation canvas. Reference 1280x800 captures are
     // compared at a common bottom edge (an 80px crop), not stretched. The
@@ -1089,7 +1119,7 @@ static void build_race_hud_geometry(const VehicleState& car,
                            unsigned char opacity = 255) {
         const auto p=pos(x,y); rect(frame,uv,p[0],p[1],w*texel*scale,h*texel*scale,tint,opacity);
     };
-    const auto dial=select_race_hud_dial(max_rpm,redline_rpm);
+    const auto dial=select_race_hud_dial(frame.readout.max_rpm,frame.readout.redline_rpm);
     const auto line=std::find(kLinesHashes.begin(),kLinesHashes.end(),dial.lines_hash);
     const auto red=std::find(kRedHashes.begin(),kRedHashes.end(),dial.red_hash);
     // The full 256x128 LINES sprite is centered at the same FEng position

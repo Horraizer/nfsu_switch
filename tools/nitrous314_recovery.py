@@ -148,6 +148,7 @@ def torque_witnesses(image, additional_rpms=(), additional_clocks=()):
     u.mem_map(0x1000000, 0x100000)
     for a, size, raw, _ in image.sections:
         u.mem_write(a, image.data[raw:raw + size])
+    u.reg_write(x.UC_X86_REG_FPCW, 0x007F)  # Game-thread precision for the torque path.
     engine, record, tuning, stack = 0x1000000, 0x1001000, 0x1002000, 0x10F0000
     reached = set()
     allowed = ((0x46D057, 0x46D0C4), (0x583EA0, 0x583F18), (0x674898, 0x67490D), (0x4387E0, 0x4387F6))

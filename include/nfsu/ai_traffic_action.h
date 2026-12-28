@@ -4,6 +4,14 @@
 #include "nfsu/race_route.h"
 
 namespace nfsu {
+// The human controller publishes -1 until it has selected a lane.
+struct AiTrafficPlayers {
+    unsigned count=0;
+    std::array<int,2> categories{{-1,-1}};
+};
+// 599660 picks one direction. Only callers of 5995E0 retry the opposite.
+int ai_traffic_grid_lane(const Route&,bool forward,std::uint32_t& random,
+                         const AiTrafficPlayers&,bool retry_opposite) noexcept;
 //4420B0: raw point+84 bits25/26 admit forward/backward traffic spawning.
 //Header lane availability alone also includes lanes reserved for racers.
 bool ai_traffic_spawn_point_allowed(const std::array<std::uint8_t,4>& flags,bool forward) noexcept;
@@ -13,6 +21,9 @@ bool ai_traffic_walk_road(const RacingLineTrack&,const std::vector<AiRoadEvent>&
                           AiRoadCursor start,float distance,bool forward,AiRoadCursor& out) noexcept;
 //599C40: callers supply a valid point index; leave ten points ahead.
 bool ai_traffic_drag_spawn_margin(unsigned point,unsigned count,bool forward) noexcept;
+// 5835F0: on the placement road, compare raw point indices at the far end.
+bool ai_traffic_authored_exit(const std::array<std::int16_t,2>& endpoints,
+                              int count,int point,bool backward) noexcept;
 // 599B20 / 442820. Startup supplies no position; relocation supplies the human.
 AiRoadCursor ai_traffic_drag_grid_point(const RacingLineTrack&,const TrackPathSpline&,
                                       bool reverse,float target,bool forward,float reference=0,
@@ -60,9 +71,10 @@ struct AiTrafficActionOwnerOps {
 //published. Factory storage must hold current and a distinct candidate.
 bool ai_traffic_action_owner_step(const AiTrafficActionOwnerOps&,void*,
                                   AiTrafficActionOwner&) noexcept;
-// Strategy4's native453920/453A60/453BA0/453C60 state. Traffic strategy's
-// virtual0C is5314D0 (false); the racer-only fast-target suppression is not
-// executed in this domain. Queries must be real44F470 producers.
+// 453920 calls strategy virtual0C only on offer. Policy5 suppresses a fast
+// racer, policy4 accepts it. Retained actions still use ordinary admission.
+bool ai_traffic_ignore_racer(bool authored,const AiDriverPoint& velocity) noexcept;
+// Native453920/453A60/453BA0/453C60. Queries must be real44F470 producers.
 struct AiTrafficAvoidanceState {
     std::uint32_t target=0;
     float time=0,clearance=30;

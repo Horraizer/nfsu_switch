@@ -58,9 +58,38 @@ for count in(1,9,10,11,20,100,32767):
 text+='// Original599C40 endpoint margin; caller-supplied point is in range.\n'
 text+='static constexpr unsigned kNativeTrafficSpawnMargin[][4]={\n'
 text+=''.join('{'+','.join(str(v)+'U'for v in row)+'},\n'for row in endpoint_rows)+'};\n'
+# 599660 and its 5995E0 retry wrapper. Use the real human lane getter,
+# including the -1 category before the first driver update (59C049).
+lane_rows=[];m=Machine(image)
+point,road,world=0x1168000,0x116a000,0x116c000
+m.allowed=[(0x5995e0,0x599823),(0x421a50,0x421a70),(0x424f50,0x424f58),
+           (0x432e10,0x432e1c),(0x454ff0,0x454ff8),(0x408200,0x408218),
+           (0x4216b0,0x421740),(0x417490,0x417494),(0x41f5d0,0x41f5d4),
+           (0x456fe0,0x457020),(0x59bfa0,0x59bfa6)]
+m.put(point+0x83,0,'B');m.put(0x77af30,road);m.put(0x7361a8,0);m.put(0x7361f8,world)
+for i in range(2):
+ human=0x116e000+0x200*i
+ m.put(0x7361bc+4*i,human);m.put(human+4,human+0x40)
+ m.put(human+0x40+0x2c,human+0x80);m.put(human+0x80,0x6b8968)
+for drag,humans,first,second,mask in [(0,1,12,-1,0x555),(1,0,-1,-1,0xfff),
+ (1,1,-1,-1,0x041),(1,1,12,-1,0xfff),(1,1,22,-1,0x009),(1,2,16,17,0xfff),
+ (1,2,10,23,0xfff),(1,2,11,18,0)]:
+ m.put(0x78a344,drag,'B');m.put(0x7361c4,humans)
+ for i,cat in enumerate((first,second)):m.put(0x116e000+0x200*i+0x80+0x50,cat,'i')
+ for lane in range(12):m.put(road+0x265+11+lane,(mask>>lane)&1,'B')
+ for forward,retry,seed in itertools.product((0,1),(0,1),(0,0x15555555,0x3fffffff,0x40000000,0xabcdeff0)):
+  m.put(world+0x2d0,seed)
+  m.run(0x5995e0 if retry else 0x599660,(point,forward),ecx=0x1166000)
+  result=m.reg('eax');assert not m.events and (result==0xffffffff or 11<=result<=22)
+  lane_rows.append([mask,forward,retry,humans if drag else 0,first+1,second+1,seed,
+                    0 if result==0xffffffff else result-10,m.get(world+0x2d0)])
+text+='// Original599660/5995E0. Player categories and output slot stored plus one.\n'
+text+='static constexpr unsigned kNativeTrafficLane[][9]={\n'
+text+=''.join('{'+','.join(str(v)+'U'for v in row)+'},\n'for row in lane_rows)+'};\n'
 path=Path(__file__).resolve().parents[1]/'tests/traffic_density_native.inc' 
 if a.write_fixture:path.write_bytes(text.encode('ascii'))
 else:assert path.read_bytes()==text.encode('ascii'),'native traffic spacing fixture differs'
+print('PASS original599660/5995E0 lane and final seed, '+str(len(lane_rows))+' cases')
 print('PASS original traffic spacing/RNG, '+str(len(rows))+' boundary cases')
 print('PASS original4420B0 spawn-direction admission, '+str(len(point_rows))+' boundary cases')
 print('PASS original599C40 drag spawn endpoint margin, '+str(len(endpoint_rows))+' boundary cases')

@@ -19,6 +19,7 @@
 // docs/SWITCH_BUILD.md shows; they read the files and write nothing.
 
 #include "nfsu/arg_path.h"
+#include "../src/car_stream.h"
 #include "nfsu/input.h"
 #include "nfsu/render.h"
 #include "nfsu/sha256.h"
@@ -471,8 +472,9 @@ struct TextureSpec {
 
 // A JDLZ pack of 4x4 A8R8G8B8 textures, written into w at its current
 // offset; every offset it stores is a file offset.
-void write_pack(Writer& w, const std::string& path, const std::vector<TextureSpec>& specs) {
+void write_pack(Writer& w, const std::string& path, const std::vector<TextureSpec>& specs, bool indexed=false) {
     w.begin(nfsu::kTexturePackRootId);
+    if(indexed)w.leaf(0,{});
     w.begin(nfsu::kTextureInfoContainerId);
 
     Bytes header(124, 0);
@@ -866,6 +868,46 @@ int frame_mode(const fs::path& root, bool painted, bool tuned = false) {
         std::cout << "result: not encoded: " << run->error << '\n';
         return 2;
     }
+    if (tuned) {
+        // Compare cached grid and single-use race preparation to full reads.
+        // No full wheel or vinyl archive is available to either path.
+        auto& inputs=run->inputs;
+        inputs.archive_root=root;
+        inputs.wheel_geometry.bytes={};
+        inputs.vinyls.bytes={};
+        const auto request=nfsu::tuned_240sx_request();
+        const auto skin=nfsu::tuned_240sx_skin();
+        // A car can use only factory wheels embedded in its own geometry.
+        nfsu::StockFrameGeometryCache base;
+        auto factory=std::make_unique<nfsu::StockFrame>();
+        if (!nfsu::build_stock_frame_geometry_cache(inputs,base,run->error) ||
+            !nfsu::prepare_stock_frame(inputs,nfsu::stock_240sx_request(),nfsu::stock_240sx_skin(),
+                                       *factory,run->error,false,&base) || !factory->inputs_ok) {
+            std::cerr << "indexed factory wheels: " << run->error << '\n';
+            return 2;
+        }
+        // Reuse the same source across factory -> tuned -> tuned. The
+        // first change must invalidate the cached archive selections,
+        // the second must reuse exactly the same geometry and vinyls.
+        for (unsigned pass=0;pass<3;++pass) {
+            const bool race=pass==2;
+            auto indexed=std::make_unique<Run>();
+            auto& frame=indexed->frame;
+            auto& error=indexed->error;
+            const bool ready=race?
+                nfsu::prepare_race_car_frame(inputs,root,request,skin,frame,error,false):
+                nfsu::prepare_stock_frame(inputs,request,skin,frame,error,false,&base);
+            if (!ready || !frame.inputs_ok || frame.selected_vinyls.empty() ||
+                frame.selected_vinyls.size()>=run->frame.vinyl_pack.file_size ||
+                !indexed->view.start(frame.scene,error) ||
+                !indexed->view.render(frame.frame,frame.stats,error) ||
+                !nfsu::encode_stock_frame(frame.frame,indexed->image,error) ||
+                indexed->image.tga!=run->image.tga) {
+                std::cerr << "indexed tuned frame differs, race=" << race << ": " << error << '\n';
+                return 2;
+            }
+        }
+    }
     std::cout << nfsu::stock_frame_slots_line(run->frame.report) << '\n';
     for (const std::string& line : nfsu::stock_frame_stats_lines(run->frame.stats)) {
         std::cout << line << '\n';
@@ -897,6 +939,47 @@ struct FixtureDirectory {
         fs::remove_all(root, code);
     }
 };
+
+void test_archive_selection() {
+    using namespace nfsu::car_stream;
+    FixtureDirectory directory("archive_selection");
+    Writer pack;
+    write_pack(pack,"CARS/CIVIC/VINYLS.BIN",{{"A",{1,2,3,4}},{"B",{5,6,7,8}}},true);
+    Bytes alias=pack.bytes(),short_read=pack.bytes();
+    const std::size_t first_info=24+8+124+8+2*8+8+2*20+8;
+    put_u32(alias,first_info+36,nfsu::bin_hash("C"));
+    short_read.resize(32);
+    Writer multi=pack;
+    write_pack(multi,"EXTRA",{{"C",{9,10,11,12}}},true);
+    std::string error;
+    Bytes bad_prefix=pack.bytes();
+    const auto data=24+word(bad_prefix,20)+8+32+8;
+    check(bad_prefix.at(data)==0x11,"fixture has an alignment prefix");
+    bad_prefix.at(data)=0;
+    if(!write_fixture(directory.root,{pack.bytes(),alias,short_read,multi.bytes(),bad_prefix},error)) {
+        check(false,error);return;
+    }
+    const auto path=[&](unsigned i){return directory.root/nfsu::stock_frame_file_path(i);};
+    const auto a=nfsu::bin_hash("A"),b=nfsu::bin_hash("B");
+    ArchiveCache cache;
+    Bytes first,second,cached;
+    check(read(path(0),true,{a},first,&cache)==Result::ok && !first.empty() && first.size()<pack.size(),
+          "select just one vinyl");
+    check(read(path(0),true,{b},second,&cache)==Result::ok && !second.empty() && first!=second,
+          "different installed parts invalidate cached selection");
+    check(read(path(0),true,{b,0},cached,&cache)==Result::ok && cached==second,
+          "irrelevant installed part preserves archive selection");
+    check(read(path(1),true,{b},cached,&cache)==Result::unsupported && cached.empty(),
+          "aliased records require the full reader");
+    check(read(path(2),true,{b},cached,&cache)==Result::damaged && cached.empty(),
+          "short archive cannot use old selection");
+    check(read(path(3),true,{b},cached,&cache)==Result::unsupported && cached.empty(),
+          "multiple roots require the full reader");
+    check(!nfsu::parse_texture_pack(bad_prefix.data(),bad_prefix.size()).tables_parsed,
+          "full reader rejects a damaged alignment prefix");
+    check(read(path(4),true,{a},cached,&cache)==Result::unsupported && cached.empty(),
+          "indexed selection cannot manufacture a valid alignment prefix");
+}
 
 bool has_issue_for(const nfsu::StockFrame& frame, const std::string& path) {
     for (const std::string& issue : frame.issues) {
@@ -1819,6 +1902,7 @@ int main(int argc, char** argv) {
     test_file_layout();
     test_fixture_frame();
     test_missing_inputs();
+    test_archive_selection();
     test_damaged_inputs();
     test_stats_lines();
     test_encode_refuses_an_empty_frame();

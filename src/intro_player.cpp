@@ -71,28 +71,65 @@ static IntroResult play_sequence(const std::string& root,const char* const* name
             MovieFrame frame;
             if(!movie.next_video(frame)) throw std::runtime_error("movie contains no video");
             MovieAudio pcm(movie);
+            // Join the output worker before inspecting decoder state on
+            // the presentation thread. A broken device permits silent
+            // playback. Corrupt media is still a playback error.
+            std::atomic<bool> decode_error{false};
             audio::Output output;
             std::string error;
-            if(!output.start([&](std::int16_t* dest,std::size_t frames){pcm.render(dest,frames);},error))
-                throw std::runtime_error(error);
+            bool audible=output.start([&](std::int16_t* dest,std::size_t frames){
+                try {pcm.render(dest,frames);}
+                catch(...){decode_error=true;throw;}
+            },error);
+            if(!audible)output.stop();
+            const auto ticks=[](){
+                return std::uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(
+                    std::chrono::steady_clock::now().time_since_epoch()).count());
+            };
+            constexpr std::uint64_t ticks_per_second=1000000;
+            auto origin=ticks();
+            std::uint64_t resume=0;
             bool video=true;
             std::uint64_t video_end=0;
             unsigned no_progress_polls=0;
             std::uint64_t last_clock=0;
             const auto audio_end=(movie.audio_frames()*48000+movie.audio_rate()-1)/movie.audio_rate();
             for(;;) {
+                const auto before_poll=audible?0:ticks();
                 const auto c=poll();
+                // appletMainLoop may block while suspended. Only the
+                // silent fallback uses elapsed wall time. Keep decoding
+                // and presentation costs on that clock, even when late.
+                if(!audible) {
+                    const auto elapsed=ticks()-before_poll;
+                    if(elapsed>ticks_per_second/2)origin+=elapsed;
+                }
                 if(c!=IntroControl::continue_playback) {result.outcome=control_outcome(c);output.stop();return result;}
-                error=output.error();if(!error.empty()) throw std::runtime_error(error);
-                // Use the actual device sample position, including output queue
-                // latency, as the common clock. A late frame cannot slow audio.
-                const auto clock=output.stats().played_frames;
-                // Count active iterations: wall time includes HOME/sleep process
-                // suspension and must not trigger a false failure on resume.
-                if(clock!=last_clock) {last_clock=clock;no_progress_polls=0;}
-                else ++no_progress_polls;
-                if(no_progress_polls>2000)
-                    throw std::runtime_error("movie audio device clock stalled");
+                auto clock=last_clock;
+                if(audible){
+                    // A suspended app has no active polls. Keep device
+                    // time as master until a real failure or active stall.
+                    if(output.error().empty()){
+                        clock=std::max(clock,output.stats().played_frames);
+                        if(clock!=last_clock)no_progress_polls=0;
+                        else ++no_progress_polls;
+                    }else no_progress_polls=2001;
+                    if(no_progress_polls>2000){
+                        output.stop();
+                        audible=false;resume=clock;origin=ticks();
+                    }
+                }
+                if(decode_error.load())throw std::runtime_error("movie audio decode failed");
+                if(!audible){
+                    clock=resume+(ticks()-origin)*48000/ticks_per_second;
+                    // Continue validating the original audio stream, using
+                    // bounded work so a skip or quit still gets polled.
+                    if(!pcm.finished && pcm.rendered.load()<=clock){
+                        std::array<std::int16_t,2048> discard;
+                        pcm.render(discard.data(),1024);
+                    }
+                }
+                last_clock=clock;
                 if(video && clock*65535>=frame.timestamp_units*48) {
                     // Still decode every predictive frame when presentation is
                     // late; only presentation can be dropped safely.
@@ -105,10 +142,14 @@ static IntroResult play_sequence(const std::string& root,const char* const* name
                     video=movie.next_video(frame);
                     continue;
                 }
-                if(!video && pcm.finished && clock>=audio_end && clock*65535>=video_end*48) break;
+                if(!video && pcm.finished && clock>=audio_end && clock*65535>=video_end*48) {
+                    output.stop();
+                    if(decode_error.load())throw std::runtime_error("movie audio decode failed");
+                    break;
+                }
                 std::this_thread::sleep_for(std::chrono::milliseconds(1));
             }
-            output.stop();++result.movies_completed;
+            ++result.movies_completed;
         }
     } catch(const std::exception& e) {result.outcome=IntroOutcome::error;result.error=e.what();}
     return result;

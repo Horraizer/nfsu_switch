@@ -18,6 +18,13 @@ class RaceParticleTiles {
 public:
     static constexpr unsigned columns=16, rows=12;
     static constexpr unsigned command_bytes=columns*rows*128+256;
+    static constexpr bool span_target(unsigned width,unsigned height) {
+        return (width==1280 && height==720) || (width==1920 && height==1080);
+    }
+    static constexpr std::uint64_t dense_threshold(unsigned width,unsigned height) {
+        // Preserve the measured 1080p cutoff in units of full-screen coverage.
+        return 14000000ULL*width*height/(1920ULL*1080);
+    }
     struct Tile {unsigned x,y,width,height,first,count;};
     using Indices=std::array<std::uint16_t,6>;
 
@@ -25,7 +32,7 @@ public:
                     std::size_t vertex_capacity) {
         if(texture.texture.format!=TextureUploadFormat::rgba8 || texture.texture.mip_count!=1 ||
            !texture.data || !texture.texture.width || !texture.texture.height ||
-           texture.texture.width>512 || texture.texture.height>512 ||
+           texture.texture.width>512 || texture.texture.height>576 ||
            texture.bytes!=4ULL*texture.texture.width*texture.texture.height ||
            !vertex_capacity || vertex_capacity>4096 || vertex_capacity%4 ||
            !indices.data || indices.element_bytes!=2 || indices.bytes<vertex_capacity/4*sizeof(Indices))
@@ -36,6 +43,7 @@ public:
             for(std::size_t i=0;i<6;++i)
                 if(actual[i]!=4*q+corners[i])return false;
         }
+        compact_stamps_={};compact_.clear();
         spans_=RaceParticleSpans{};
         price_quarter_first_=false;
         width_=texture.texture.width;height_=texture.texture.height;
@@ -104,7 +112,7 @@ public:
         const bool ready=plan_spans(frame,vertices,count,width,height,budget,prefix);
         if (!dense_fallback) return ready;
         *dense_fallback=false;
-        if (ready || width!=1920 || height!=1080 || width_!=512 || height_!=512 ||
+        if (ready || !span_target(width,height) || !stamp_sheet() ||
             !vertices || !count || count>quads_.size()) return ready;
         // The last append attempt has already measured the visible bounding boxes
         // of this prefix, including the last box when a list filled mid-quad.
@@ -122,15 +130,97 @@ public:
         *dense_fallback=pixels>=threshold;
         return false;
     }
+    // Keep the compact pass on its original depth grid. Each strip encloses
+    // every texel that could contribute to the original filtered quad.
+    struct CompactDraw { unsigned quad,count,rect_count;std::array<RaceParticleSpans::Rect,8> rects; };
+    bool compact_plan(const DrawFrameUniform& frame,const MeshVertex* vertices,unsigned count,
+                      unsigned width,unsigned height,const RaceParticleSpans::CommandBudget& budget) {
+        compact_.clear();
+        if (!vertices || !count || count>quads_.size() || !stamp_sheet() || budget.fixed>budget.available)return false;
+        compact_.reserve(quads_.size());
+        const auto full=RaceParticleSpans::Rect{0,0,int(width),int(height)};
+        std::size_t bytes=budget.fixed;
+        double saved=0;
+        for (unsigned q=0;q<count;++q) {
+            Quad box{};RaceParticleSpans::Projection p{};
+            const bool projected=project(frame,vertices+4*q,width,height,box,&p);
+            if(projected && (box.x1<=0 || box.y1<=0 || box.x0>=width || box.y0>=height ||
+                box.x1<=box.x0 || box.y1<=box.y0))continue;
+            CompactDraw draw{q,1,0,{}};
+            const bool trim=projected && box.magnified && p.u1-p.u0==63 && p.v1-p.v0==63 &&
+                p.u0>=0 && p.v0>=0 && p.u1<512 && p.v1<512 && std::fmod(p.u0,64.)==0 &&
+                std::fmod(p.v0,64.)==0 && std::max(p.error_u,p.error_v)<=2.;
+            if(trim) {
+                const int u=int(p.u0),v=int(p.v0);
+                const unsigned pad=unsigned(std::ceil(std::max(p.error_u,p.error_v)));
+                auto& stamp=compact_stamps_[(v/64*8+u/64)*3+pad];
+                if(!stamp.ready) {
+                    for(int band=0;band<8;++band) {
+                        const int top=8*band,bottom=std::min(63,top+8);
+                        int left=63,right=0;
+                        for(int x=0;x<63;++x) {
+                            const int guard=int(pad);
+                            Interval xs{static_cast<unsigned short>(u+x-guard+int(halo)),
+                                        static_cast<unsigned short>(u+x+guard+2+int(halo))};
+                            Interval ys{static_cast<unsigned short>(v+top-guard+int(halo)),
+                                        static_cast<unsigned short>(v+bottom+guard+1+int(halo))};
+                            if(!empty(xs,ys)){left=std::min(left,x);right=x+1;}
+                        }
+                        stamp.bands[band]={static_cast<unsigned char>(left),static_cast<unsigned char>(right)};
+                    }
+                    stamp.ready=true;
+                }
+                const int l=std::clamp(int(box.x0),0,int(width)),r=std::clamp(int(box.x1),0,int(width));
+                const int t=std::clamp(int(box.y0),0,int(height)),b=std::clamp(int(box.y1),0,int(height));
+                const auto edge=[](int k,double origin,double size,int low,int high) {
+                    if(k==0)return low;
+                    if(k==63)return high;
+                    return std::clamp(int(std::ceil(origin+k*size/63.-.5)),low,high);
+                };
+                saved+=double(r-l)*(b-t);
+                for(int band=0;band<8;++band) {
+                    const auto bounds=stamp.bands[band];
+                    if(bounds[0]>=bounds[1])continue;
+                    RaceParticleSpans::Rect rect{edge(bounds[0],p.x,p.width,l,r),edge(8*band,p.y,p.height,t,b),
+                        edge(bounds[1],p.x,p.width,l,r),edge(std::min(63,8*band+8),p.y,p.height,t,b)};
+                    if(rect.right<=rect.x || rect.bottom<=rect.y)continue;
+                    saved-=double(rect.right-rect.x)*(rect.bottom-rect.y);
+                    if(draw.rect_count) {
+                        auto& prev=draw.rects[draw.rect_count-1];
+                        if(prev.x==rect.x && prev.right==rect.right && prev.bottom==rect.y){prev.bottom=rect.bottom;continue;}
+                    }
+                    draw.rects[draw.rect_count++]=rect;
+                }
+                if(!draw.rect_count)continue;
+            } else {
+                if(!compact_.empty()) {
+                    auto& last=compact_.back();
+                    if(last.quad+last.count==q && last.rect_count==1 && last.rects[0].x==0 &&
+                       last.rects[0].y==0 && last.rects[0].right==full.right && last.rects[0].bottom==full.bottom){
+                        ++last.count;continue;
+                    }
+                }
+                draw.rects[draw.rect_count++]=full;
+            }
+            bytes+=budget.groups[draw.rect_count];
+            if(bytes>budget.available)return false;
+            compact_.push_back(draw);
+        }
+        return !compact_.empty() && saved>=double(width)*height;
+    }
+    const auto& compact_draws() const {return compact_;}
     const RaceParticleSpans& spans() const {return spans_;}
     const auto& tiles()const noexcept{return tiles_;}
     unsigned tile_count()const noexcept{return tile_count_;}
     const auto& indices()const noexcept{return indices_;}
 private:
+    // Only stamps within the first 512 rows can index the 8x8 cache.
+    // The added debris strip uses the generic path.
+    bool stamp_sheet()const {return width_==512 && (height_==512 || height_==576);}
     bool plan_spans(const DrawFrameUniform& frame,const MeshVertex* vertices,unsigned count,
                        unsigned width,unsigned height,const RaceParticleSpans::CommandBudget* budget,unsigned& prefix) {
         spans_.reset();
-        if (width!=1920 || height!=1080 || width_!=512 || height_!=512 ||
+        if (!span_target(width,height) || !stamp_sheet() ||
             !vertices || !count || count>quads_.size() || (budget && budget->fixed>budget->available)) return false;
         const auto occupied=[this](int l,int t,int r,int b) {
             return !empty({static_cast<unsigned short>(l+int(halo)),static_cast<unsigned short>(r+int(halo))},
@@ -148,8 +238,8 @@ private:
                 Quad projected{};
                 RaceParticleSpans::Projection mapping{};
                 if (!project(frame,vertices+4*q,width,height,projected,&mapping))return Result::unsupported;
-                const RaceParticleSpans::Rect rect{std::clamp(int(projected.x0),0,1920),std::clamp(int(projected.y0),0,1080),
-                                                   std::clamp(int(projected.x1),0,1920),std::clamp(int(projected.y1),0,1080)};
+                const RaceParticleSpans::Rect rect{std::clamp(int(projected.x0),0,int(width)),std::clamp(int(projected.y0),0,int(height)),
+                                                   std::clamp(int(projected.x1),0,int(width)),std::clamp(int(projected.y1),0,int(height))};
                 const auto* m=projected.magnified?&mapping:nullptr;
                 if(estimate) {
                     if(!spans_.may_fit(rect,m,occupied,sum,budget))return Result::capacity;
@@ -159,7 +249,7 @@ private:
                 }
             }
             if(estimate)return Result::ready;
-            if(!spans_.worthwhile())return Result::unsupported;
+            if(!spans_.worthwhile(width,height))return Result::unsupported;
             if(budget && spans_.command_bytes(budget->fixed,budget->groups)>budget->available)return Result::capacity;
             return Result::ready;
         };
@@ -208,7 +298,21 @@ private:
             const double dx=double(v[i].px)-f.eye[0],dy=double(v[i].py)-f.eye[1],dz=-double(v[i].pz)-f.eye[2];
             const auto dot=[&](const float* axis){return dx*axis[0]+dy*axis[1]+dz*axis[2];};
             const double z=dot(f.forward);zs[i]=z;
-            if(!std::isfinite(z)||z<=std::max(.01F,f.projection[2]))return false;
+            if(!std::isfinite(z) || z<=std::max(.01F,f.projection[2])) {
+                // Only an entirely clipped quad has an empty screen rectangle.
+                // Leave near-plane intersections to the normal GPU clipper.
+                if (!(z<0) || !std::all_of(v,v+4,[&](const MeshVertex& corner) {
+                    const double x=(double(corner.px)-f.eye[0])*f.forward[0];
+                    const double y=(double(corner.py)-f.eye[1])*f.forward[1];
+                    const double zterm=(-double(corner.pz)-f.eye[2])*f.forward[2];
+                    // Allow for the shader's float subtraction and dot product.
+                    const double guard=16*std::numeric_limits<float>::epsilon()*
+                        (1+std::abs(x)+std::abs(y)+std::abs(zterm));
+                    return x+y+zterm < -guard;
+                })) return false;
+                p={};
+                return true;
+            }
             const double nx=dot(f.right)*f.projection[0]/z,ny=dot(f.up)*f.projection[1]/z;
             xs[i]=.5*w*(1+nx);ys[i]=.5*h*(1-ny);
             if(!std::isfinite(nx)||!std::isfinite(ny)||std::abs(nx)>1000||std::abs(ny)>1000)return false;
@@ -253,6 +357,9 @@ private:
     }
     unsigned width_=0,height_=0,pitch_=0,tile_count_=0;
     std::vector<std::uint32_t> coverage_;
+    struct CompactStamp {bool ready=false;std::array<std::array<unsigned char,2>,8> bands{};};
+    std::array<CompactStamp,8*8*3> compact_stamps_{};
+    std::vector<CompactDraw> compact_;
     RaceParticleSpans spans_;
     bool price_quarter_first_=false;
     std::vector<Quad> quads_;

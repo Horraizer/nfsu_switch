@@ -34,7 +34,7 @@ https://learn.microsoft.com/en-us/windows/win32/direct3d9/directly-mapping-texel
 From the actual checkout, using standalone Python with Unicorn installed:
 
 ```text
-python tools/speed_blur_render_native.py --retail-root "E:/Games/nfs/Need For Speed - Underground/Need For Speed Underground" --output build/blur-render-fresh.json
+python tools/speed_blur_render_native.py --retail-root "X:/Games/nfs/Need For Speed - Underground/Need For Speed Underground" --output build/blur-render-fresh.json
 ```
 
 The output must not exist. The witness executes original radial vertex

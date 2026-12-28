@@ -1,6 +1,7 @@
 #include "nfsu/platform_fakes.h"
 #include "nfsu/race_route.h"
 #include "nfsu/race_timing.h"
+#include "nfsu/race_standings.h"
 #include "nfsu/sha256.h"
 
 #include <cmath>
@@ -798,6 +799,109 @@ void test_opponents() {
           "the winner's time is the lower");
 }
 
+// 4356D1 sorts progress before 435A17 chooses finishers. The original
+// dispatch witnesses in actors258_native.py also cover ties and skips.
+void test_same_step_finish() {
+    using namespace nfsu;
+    const auto pair=[](float a,float b,float first_speed,float second_speed,bool reverse_order,
+                       unsigned winner,int time_order,float line=25.F) {
+        auto route=hand_route(1);route.boundaries[0].percent=line;
+        Race race(route,2);
+        auto& state=race.state;
+        state.stage=RaceStage::racing;state.race_start_valid=true;
+        state.race_start_ticks=4000;state.go_valid=true;state.now_ticks=204000;
+        race.config.ticks_per_step=133;
+        const auto one=new_lap(1,a),two=new_lap(1,b);
+        const RaceTimingInput in[]={{one.data(),one.size(),first_speed},{two.data(),two.size(),second_speed}};
+        RaceStandings previous;previous.count=2;
+        if(reverse_order)std::swap(previous.order[0],previous.order[1]);
+        check(step_race_timing(race.route,race.config,state,in,race.timing,race.error,nullptr,&previous),
+              "same-frame finish step");
+        const auto& front=state.racers[winner];
+        const auto& back=state.racers[1-winner];
+        check(front.finish_valid&&back.finish_valid&&front.position==1&&back.position==2&&
+              front.finish_step==back.finish_step&&state.outcome==RaceOutcome::finished,
+              "current progress wins; ties keep previous order");
+        check((front.finish_ticks>back.finish_ticks)-(front.finish_ticks<back.finish_ticks)==time_order,
+              "individual crossing times stay backdated independently of placing");
+        check(race.timing.size()>=2&&race.timing[race.timing.size()-2].kind==RaceTimingEventKind::finished&&
+              race.timing[race.timing.size()-2].racer==int(winner)&&race.timing.back().racer==int(1-winner),
+              "finish notifications follow place order");
+    };
+    pair(25.012F,25.112F,40,40,false,1,-1);
+    pair(25.112F,25.012F,40,40,true,0,-1);
+    pair(25.012F,25.014F,40,40,false,1,0); // equal quantized stamps
+    pair(99.99F,.06F,40,40,false,1,-1,99.95F); // line before the wrap
+    pair(25.04F,25.08F,20,80,false,1,1); // ahead, but crossed later
+    pair(25.04F,25.04F,20,40,true,1,1);
+    pair(25.04F,25.04F,40,40,true,1,0);
+    pair(25.04F,25.04F,40,40,false,0,0);
+
+    Race race(hand_route(1),4);race.countdown();race.run_to(210);
+    auto& state=race.state;
+    state.racers[2].position=1;state.racers[2].status=RacerStatus::normal_completion;
+    const auto a=new_lap(1,25.01F),b=new_lap(1,25.03F),c=new_lap(1,25.02F);
+    const RaceTimingInput inputs[]={{a.data(),a.size(),40},{b.data(),b.size(),40},{},{c.data(),c.size(),40}};
+    RaceStandings previous;previous.count=4;previous.order={{2,3,0,0}};
+    check(!step_race_timing(race.route,race.config,state,inputs,race.timing,race.error,nullptr,&previous)&&
+          !state.racers[0].position&&state.step==210,"invalid previous order rejected before mutation");
+    previous.order={{2,3,0,1}};
+    check(step_race_timing(race.route,race.config,state,inputs,race.timing,race.error,nullptr,&previous)&&
+          state.racers[2].position==1&&state.racers[1].position==2&&state.racers[3].position==3&&
+          state.racers[0].position==4,"finish order uses the remaining places without a knockout cut");
+}
+
+void test_drag_retirement_order() {
+    using namespace nfsu;
+    for (unsigned broken : {0U, 1U}) {
+        Race race(hand_route(1), 3);
+        race.config.humans = 2;
+        race.countdown();
+        RaceTimingInput grid[3]{};
+        grid[broken].drag_totalled = true;
+        check(step_race_timing(race.route,race.config,race.state,grid,race.timing,race.error) &&
+              race.state.racers[broken].status == RacerStatus::not_finished,
+              "drag retirement does not fire before GO");
+        race.run_to(210);
+        auto& state = race.state;
+        auto& prior = state.racers[2];
+        prior.status = RacerStatus::totalled;
+        prior.position = 3;
+        prior.finish_step = state.step - 1;
+        const auto front = new_lap(1, 25.12F), back = new_lap(1, 25.02F);
+        RaceTimingInput in[3]{};
+        in[broken] = {front.data(), front.size(), 40, broken == 1, true};
+        in[1 - broken] = {back.data(), back.size(), 40};
+        RaceStandings previous;
+        previous.count = 3;
+        const auto step = state.step;
+        race.timing.clear();
+        check(step_race_timing(race.route,race.config,state,in,race.timing,race.error,nullptr,&previous),
+              "drag retirement on simultaneous crossing");
+        const auto& loser = state.racers[broken];
+        const auto& winner = state.racers[1 - broken];
+        check(loser.status == (broken ? RacerStatus::totalled : RacerStatus::blown_engine) &&
+              !loser.finish_valid && loser.position == 2 && loser.new_lap && loser.finish_step == step &&
+              winner.status == RacerStatus::normal_completion && winner.position == 1 &&
+              winner.finish_valid && winner.finish_step == step && prior.finish_step == step - 1 &&
+              state.outcome == RaceOutcome::finished, "retirement precedes normal places and keeps earlier rows");
+        unsigned finishes = 0;
+        for (const auto& event : race.timing)
+            if (event.kind == RaceTimingEventKind::finished) {
+                ++finishes;
+                check(event.racer == int(1 - broken), "only healthy racer emits a normal finish");
+            }
+        check(finishes == 1, "one normal finish in simultaneous retirement step");
+        const auto stamp = winner.finish_ticks;
+        RaceTimingInput late[3]{};
+        late[1 - broken].drag_totalled = true;
+        race.timing.clear();
+        check(step_race_timing(race.route,race.config,state,late,race.timing,race.error,nullptr,&previous) &&
+              winner.finish_valid && winner.status == RacerStatus::normal_completion && winner.position == 1 &&
+              winner.finish_ticks == stamp && winner.finish_step == step, "late impact cannot revoke a finish");
+    }
+}
+
 void test_hud() {
     Race race(hand_route(2));
     nfsu::RaceHud hud;
@@ -1347,6 +1451,8 @@ int main() {
     test_wrong_way_and_reset();
     test_clock_limit();
     test_opponents();
+    test_same_step_finish();
+    test_drag_retirement_order();
     test_hud();
     test_refusals();
     test_step_clock();

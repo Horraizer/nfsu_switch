@@ -1,5 +1,5 @@
 #version 460
-// Static-environment approximation; see docs/CAR_SHADING.md.
+// Race harmonic lighting and a static-environment preview fallback.
 layout (location = 6) in vec3 inCubeDirection;
 layout (location = 7) in float inEnvironmentPower;
 layout (location = 1) in vec3 inColor;
@@ -52,24 +52,44 @@ vec3 cubeSample(vec3 d) {
     vec3 p11=texelFetch(environmentTexture,origin+a1,0).rgb;
     return mix(mix(p00,p10,f.x),mix(p01,p11,f.x),f.y);
 }
+// Rounded modulation of two UNORM8 values. For n <= 65152 this is
+// exactly floor(n / 255), including both endpoints.
+uvec3 modulateBytes(uvec3 a,uvec3 b) {
+    uvec3 n=a*b+127u;
+    return (n+1u+(n>>8u))>>8u;
+}
 void main() {
     vec2 uv=inTexcoord;
     if (frame.options.x!=0u) uv.y=1.0-uv.y;
     uvec4 texel=uvec4(texture(baseTexture,uv)*255.0+0.5);
     if (texel.a<frame.options.w) discard;
     uvec3 color=texel.rgb;
-    if (frame.options.y!=0u) {
+    bool race=(frame.options.z & 32u)!=0u;
+    if (!race && frame.options.y!=0u) {
         uvec3 vertex=uvec3(clamp(floor(inColor*255.0+0.5),0.0,255.0));
-        color=(color*vertex+127u)/255u;
+        color=modulateBytes(color,vertex);
     }
-    vec3 captured=vec3(0);
-    if((frame.options.z & 32u)!=0u)captured=4.0*material.surface_gates.z*cubeSample(inCubeDirection)*
-        (material.surface_environment_min.rgb+inEnvironmentPower*material.surface_environment_range.rgb)*inAlphaScale;
-    uvec3 value=uvec3(clamp(floor(vec3(color)*inDiffuse+float(texel.a)*(inAdditive+captured)+0.5),0.0,255.0));
+    // Native car.efx saturates interpolated COLOR0 and COLOR1 before
+    // combining the specular and environment terms with texture alpha.
+    float alphaScale=inAlphaScale;
+    vec3 diffuse=inDiffuse,additive=inAdditive;
+    if(race) {
+        diffuse=clamp(inDiffuse,0.0,2.0);
+        alphaScale=clamp(inAlphaScale,0.0,2.0);
+        vec4 specular=clamp(vec4(inAdditive,inEnvironmentPower),0.0,1.0);
+        vec3 environment=vec3(0);
+        if(material.surface_gates.z!=0.0)
+            environment=4.0*material.surface_gates.z*cubeSample(inCubeDirection)*
+                (material.surface_environment_min.rgb+specular.a*material.surface_environment_range.rgb);
+        additive=alphaScale*(specular.rgb+environment);
+    }
+    uvec3 value=uvec3(clamp(floor(vec3(color)*diffuse+float(texel.a)*additive+0.5),0.0,255.0));
     uint lamp_mode=uint(material.alpha.w+0.5);
-    uvec3 lamp=lamp_mode==1u ? uvec3(120,120,110) : lamp_mode==2u ? uvec3(52,4,2) :
-        lamp_mode==3u ? uvec3(192,28,18) : uvec3(0);
-    value+=((uvec3(255)-value)*lamp+127u)/255u;
-    uint alpha=uint(clamp(float(texel.a)*inAlphaScale+0.5,0.0,255.0));
+    if (lamp_mode>=1u && lamp_mode<=3u) {
+        uvec3 lamp=lamp_mode==1u ? uvec3(120,120,110) :
+                   lamp_mode==2u ? uvec3(52,4,2) : uvec3(192,28,18);
+        value+=modulateBytes(uvec3(255)-value,lamp);
+    }
+    uint alpha=uint(clamp(float(texel.a)*alphaScale+0.5,0.0,255.0));
     outColor=vec4(vec3(value)/255.0,float(alpha)/255.0);
 }

@@ -5,6 +5,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <iterator>
 #include <string>
 #include <system_error>
 #include <vector>
@@ -17,8 +18,6 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
-#else
-#include <unistd.h>
 #endif
 
 namespace fs = std::filesystem;
@@ -32,19 +31,6 @@ void check(bool condition, const std::string& message) {
         std::cerr << "test failure: " << message << '\n';
         ++g_failures;
     }
-}
-
-// A fixture name no other process shares. CLAUDE.md says several
-// sessions are routinely live on this machine, and a fixed name under the
-// system temp directory that is removed on entry lets two concurrent ctest
-// runs delete each other's directory out from under them.
-std::string unique_fixture(const std::string& label) {
-#ifdef _WIN32
-    const unsigned long pid = GetCurrentProcessId();
-#else
-    const unsigned long pid = static_cast<unsigned long>(getpid());
-#endif
-    return "nfsu_arg_path_" + label + "_" + std::to_string(pid);
 }
 
 // Not one non-ASCII byte appears in this file. Every byte above 0x7E that
@@ -400,75 +386,67 @@ void test_active_code_page_is_used() {
           "argument_to_path decodes with the active code page, not another one");
     check(nfsu::argument_path(argument.c_str()).wstring() == expected,
           "argument_path decodes with the active code page too");
+}
 
-    // And the same through a real file, so that a conversion producing the
-    // right characters but a path nothing can open is not mistaken for a
-    // working one.
-    std::error_code error;
-    const fs::path root = fs::temp_directory_path(error) / unique_fixture("active");
-    fs::remove_all(root, error);
-    fs::create_directories(root, error);
-    const fs::path directory = root / fs::path(L"nfsu" + carried);
-    fs::create_directories(directory, error);
-    check(!error, "a directory named in the active code page could be created");
-    {
-        std::ofstream out(directory / "probe.bin", std::ios::binary);
-        out << "nfsu";
+// A detached checkout can be entirely ASCII. Inherit an existing file by
+// its wide path, independently of the argument conversion under test.
+// Only open the fixture for reading. Never create a non-ASCII name.
+fs::path workspace_file() {
+    const wchar_t* key = L"NFSU_PATH_TEST_FILE";
+    const DWORD size = GetEnvironmentVariableW(key, nullptr, 0);
+    if (size) {
+        std::wstring value(size, L'\0');
+        const DWORD count = GetEnvironmentVariableW(key, &value[0], size);
+        if (!count || count >= size) return {};
+        value.resize(count);
+        return fs::path(value);
     }
-    fs::path opened;
-    std::string open_reason;
-    // The file path as a narrow argument, encoded exactly the way Windows
-    // encodes an argument vector. Its one non-ASCII character came out of
-    // the loop above, which already proved it round-trips, so this encoding
-    // is lossless by construction rather than by a flag this code page may
-    // refuse.
-    const std::wstring wide_file = (directory / "probe.bin").wstring();
-    const int size = WideCharToMultiByte(CP_ACP, 0, wide_file.c_str(), -1, nullptr, 0,
-                                         nullptr, nullptr);
-    check(size > 0, "the file path can be encoded in the active code page");
-    std::string narrow(static_cast<std::size_t>(size - 1), '\0');
-    WideCharToMultiByte(CP_ACP, 0, wide_file.c_str(), -1, &narrow[0], size, nullptr,
-                        nullptr);
-    check(nfsu::argument_to_path(narrow.c_str(), opened, open_reason),
-          "the encoded file path is accepted: " + open_reason);
-    check(opened.wstring() == wide_file,
-          "the decoded path is the one that was encoded, character for character");
-    check(fs::exists(opened, error) && fs::file_size(opened, error) == 4U,
-          "the decoded path opens the file that was created");
-
-    fs::remove_all(root, error);
+    return fs::current_path() / "CMakeCache.txt";
 }
 
 void test_reaches_the_real_filesystem() {
-    // A conversion that produces the right wide string and still cannot
-    // open a file would pass every check above. This one writes a file
-    // under a directory whose name is the Cyrillic word, through the
-    // converted path alone, and reads it back.
     std::error_code error;
-    const fs::path root = fs::temp_directory_path(error) / unique_fixture("cyrillic");
-    fs::remove_all(root, error);
-    fs::create_directories(root, error);
-    check(!error, "the test root could be created");
-
-    const std::string name = bytes(kCyrillic1251);
-    fs::path converted;
-    std::string reason;
-    check(nfsu::argument_to_path_in_code_page(name.c_str(), 1251U, converted, reason),
-          "the directory name converts: " + reason);
-    const fs::path directory = root / converted;
-    fs::create_directories(directory, error);
-    check(!error, "a directory with a Cyrillic name could be created");
-
-    const fs::path file = directory / "probe.bin";
-    {
-        std::ofstream out(file, std::ios::binary);
-        out << "nfsu";
+    const auto fixture = workspace_file();
+    const auto file = fs::canonical(fixture, error);
+    if (error || !fixture.is_absolute() || !fs::is_regular_file(file, error)) {
+        check(false, "set NFSU_PATH_TEST_FILE to an existing absolute workspace text file");
+        return;
     }
-    check(fs::exists(file, error), "the file under the Cyrillic directory exists");
-    check(fs::file_size(file, error) == 4U,
-          "the file under the Cyrillic directory has the bytes written to it");
-
-    fs::remove_all(root, error);
+    bool non_ascii = false;
+    for (const auto c : file.parent_path().wstring()) non_ascii |= c > 0x7F;
+    check(non_ascii, "NFSU_PATH_TEST_FILE must be under a non-ASCII directory");
+    const auto read = [](const fs::path& path) {
+        std::ifstream in(path, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    };
+    const auto expected = read(file);
+    check(!expected.empty(), "the existing path fixture contains data");
+    const auto wide = file.wstring();
+    for (UINT page : {UINT(CP_ACP), UINT(1251), UINT(CP_UTF8)}) {
+        const int size = WideCharToMultiByte(page, 0, wide.c_str(), -1, nullptr, 0, nullptr, nullptr);
+        if (size <= 0) {
+            check(false, "could not encode the inherited workspace path");
+            continue;
+        }
+        std::string encoded(static_cast<std::size_t>(size), '\0');
+        check(WideCharToMultiByte(page, 0, wide.c_str(), -1, &encoded[0], size, nullptr, nullptr)
+                  == size, "the complete file path was encoded");
+        fs::path opened;
+        std::string reason;
+        const bool accepted = page == CP_ACP
+            ? nfsu::argument_to_path(encoded.c_str(), opened, reason)
+            : nfsu::argument_to_path_in_code_page(encoded.c_str(), page, opened, reason);
+        if (page != CP_UTF8 && encoded.find('?') != std::string::npos) {
+            // Some locales cannot carry this workspace. The explicit
+            // code-page cases above still exercise lossless conversion.
+            check(!accepted && opened.empty() && reason.find("holds '?' at offset") != std::string::npos,
+                  "the substituted file path must be refused");
+            continue;
+        }
+        check(accepted && opened == file, "the decoded path names the inherited file: " + reason);
+        if (accepted && opened == file)
+            check(read(opened) == expected, "the decoded path opens the exact fixture bytes");
+    }
 }
 
 #endif // _WIN32

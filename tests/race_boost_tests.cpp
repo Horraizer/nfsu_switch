@@ -99,11 +99,39 @@ void check_nitrous_gpu_package(const std::filesystem::path& root) {
                 }
                 if(view.definition.name!="race-nitrous/flame")continue;
                 ++flames;
-                check(view.material.alpha[3]==6,"exhaust must use direct emission, not light-streak history");
-                check(view.definition.first_index%6==0&&view.definition.first_index<=18,"flame cell index");
-                if(view.material.alpha[0]>0){++visible;flame_cells|=1U<<(view.definition.first_index/6);}
+                const auto& d=view.definition;
+                const auto& buffer=c.resource_table().resources.at(d.vertex_resource);
+                check(view.material.fallback[3]==9 && view.material.alpha[3]==0 &&
+                      buffer.streamed_vertices && buffer.streamed_elements &&
+                      *buffer.streamed_elements<=buffer.elements,"NOS world particle material and stream");
+                unsigned born=0,quads=0;
+                const auto& ps=gpu.particles();
+                for(std::size_t j=0;j<ps.exhaust_count();++j) {
+                    const auto& p=ps.exhaust(j);
+                    check(p.water_owner==0 && p.water_node==0 && p.initial_cell<4 &&
+                          p.life_ticks>=40 && p.life_ticks<=204,"stock XES_NOS_FlameA birth");
+                    if(p.elapsed_seconds==0)++born;
+                    flame_cells|=1U<<p.initial_cell;
+                    VehicleVec3 at;double diameter,opacity;std::array<unsigned,3> tint{};
+                    if(ps.visual(p,at,diameter,opacity,tint) && opacity>0)++quads;
+                }
+                check(born==(lit?9U:0U),"one PC 428E4F burst per tick, including the initial particle");
+                check(*buffer.streamed_elements==4*quads && d.first_index==0 &&
+                      d.index_count==6*std::max(1U,quads),"live flame vertex and index counts");
+                check(view.submit==(quads!=0),"empty pipe must not submit stale vertices");
+                if(view.submit) {
+                    ++visible;
+                    const auto* v=reinterpret_cast<const MeshVertex*>(buffer.data);
+                    for(unsigned j=0;j<quads;++j,v+=4) {
+                        check(v[0].color[3] && v[0].color[3]<128 &&
+                              v[1].u-v[0].u==.5F && v[2].v-v[1].v==.5F,"flame opacity and 2x2 atlas");
+                        const auto& f=c.frame.forward;
+                        for(int k:{1,3})check(std::abs((v[k].px-v[0].px)*f[0]+(v[k].py-v[0].py)*f[1]-
+                            (v[k].pz-v[0].pz)*f[2])<.002F,"exhaust must face camera even on a straight");
+                    }
+                }
             }
-            check(flames==1&&visible==(lit?1U:0U),"one reserved authored pipe follows actual NOS state");
+            check(flames==1 && (!lit || visible==1),"one stable, camera-facing exhaust batch");
             check(purge_slots==2&&purge_visible==(!authored_purge&&purge_visible_now?2U:0U),
                   "legacy purge smoke slots stay fixed");
             if(authored_purge) {
@@ -171,6 +199,10 @@ void check_nitrous_gpu_package(const std::filesystem::path& root) {
         std::cout<<"activation/atlas package PASS\n";
         check(flame_cells==15,"all four atlas cells exercised without package change");
         step(gas);check(!run.session().nitrous().active,"actual L release");validate(false);
+        check(gpu.particles().exhaust_count()>0,"living exhaust must fade after release");
+        for(unsigned i=0;i<13;++i)step(gas);
+        validate(false);
+        check(gpu.particles().exhaust_count()==0,"exhaust expires within its authored lifetime");
         step(gas|nos);validate(true);
         const auto drain_frames=unsigned(std::ceil(run.session().spec().nitrous.capacity_seconds*60))+4;
         for(unsigned i=0;i<drain_frames;++i){step(gas|nos);validate(run.session().nitrous().active);}

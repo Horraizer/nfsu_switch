@@ -75,6 +75,9 @@ is bounded and is not a claim of full retail multiplayer presentation parity.
 
 UDP uses a versioned bounded wire format, explicit little-endian fields,
 peer/session checks, ready retries, serial-number filtering and timeouts.
+Both consoles need the same protocol revision. Snapshots now include the
+completed lap time and its display start for each driver so a missed
+packet does not restart or skip the short timer hold.
 The host stops using stale remote throttle before the longer disconnect
 timeout expires. It never waits for a datagram to advance an ordinary game
 frame. There is no raw serialization of C++ structs and no video streaming.

@@ -40,8 +40,16 @@ public:
     GamepadFrame take(const GamepadFrame& latest) noexcept {
         if(!ready_)reset(latest);
         const int previous=delivered_.direction;
-        if(count_){delivered_=states_[head_];head_=(head_+1)%states_.size();--count_;}
+        const bool transition=count_!=0;
+        if(transition){delivered_=states_[head_];head_=(head_+1)%states_.size();--count_;}
         auto out=latest;
+        // Only a dequeued transition is older than this poll. A sustained
+        // state keeps the current sample time and its newest pedal/axis data.
+        if(transition&&delivered_.timed) {
+            out.sample_clock_available=true;
+            out.sample_time_us=delivered_.observed_us;
+            out.display_frame=delivered_.poll;
+        }
         out.pads[0].connected=delivered_.connected;
         out.pads[0].buttons=(out.pads[0].buttons&~mask_)|delivered_.buttons;
         // Deliver a missed flick even when latest has returned to center.
@@ -56,13 +64,19 @@ public:
     std::size_t peak() const noexcept{return peak_;}
     std::uint64_t overflows() const noexcept{return overflows_;}
 private:
-    struct State {bool connected=false;std::uint32_t buttons=0;int direction=0;std::int32_t axis_value=0;};
+    struct State {
+        bool connected=false,timed=false;
+        std::uint32_t buttons=0;int direction=0;std::int32_t axis_value=0;
+        std::uint64_t observed_us=0,poll=0;
+    };
     int direction(std::int32_t value,int previous)const noexcept {
         if(classify_)return classify_(value,previous);
         return value < -inner_?-1:value > inner_?1:0;
     }
     State state(const GamepadFrame& frame,int previous)const noexcept {
         const auto& pad=frame.pads[0];State value;value.connected=pad.connected;
+        value.timed=frame.sample_clock_available;
+        value.observed_us=frame.sample_time_us;value.poll=frame.display_frame;
         if(pad.connected) {
             value.buttons=pad.buttons&mask_&~blocked_;
             if(axis_<kGamepadAxisCount){value.axis_value=pad.axes[axis_];value.direction=direction(value.axis_value,previous);}

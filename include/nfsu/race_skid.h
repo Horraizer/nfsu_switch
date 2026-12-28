@@ -4,6 +4,7 @@
 #include "nfsu/draw_commands.h"
 #include <array>
 #include <filesystem>
+#include <vector>
 
 namespace nfsu {
 struct WheelSkidInput {
@@ -26,29 +27,44 @@ bool original_wheel_skid(const WheelSkidInput&,WheelSkidSample&) noexcept;
 // physics queries. Remote selector3 wheel-effect telemetry is not inferred.
 class RaceSkidMarks {
 public:
-    static constexpr unsigned kSegments=512;
+    // 41F8DE -> 589BA0 counts sets. 5894E0 appends eight points per set.
+    static constexpr unsigned kPoints=8,kRoadSets=128,kDriftSets=512;
+    explicit RaceSkidMarks(bool drift=false);
     bool load(const std::filesystem::path&,const CarAssets&,std::string&);
     void reset() noexcept;
     void advance(const RaceSession&) noexcept;
     bool append(RecordedCommands&,std::string&,bool second_player=false);
     bool set_wheel_widths(const std::filesystem::path&,const CarAssets&,std::string&);
-    void place(RecordedCommands&,std::size_t first);
+    void place(RecordedCommands&,std::size_t first,const CameraFrame* view=nullptr);
     std::size_t segment_count() const noexcept {return count_;}
     std::size_t resident_bytes() const noexcept;
     // Explicit adapter seam also used by the native-emission regression.
     void observe(unsigned wheel,const WheelSkidSample* sample) noexcept;
 private:
-    struct Segment {WheelSkidSample a,b;};
-    struct Link {WheelSkidSample last;std::size_t slot=0;bool active=false,has_slot=false;};
-    std::array<Segment,kSegments> segments_{};
+    struct Set {
+        std::array<WheelSkidSample,kPoints> points;
+        Vec3 center{},extent{};
+        std::uint64_t used=0,created=0;
+        unsigned size=0;
+    };
+    struct Link {
+        WheelSkidSample last;
+        VehicleVec3 direction;
+        double distance=0;
+        std::size_t slot=0;
+        bool active=false,has_slot=false;
+    };
+    std::vector<Set> sets_;
     std::array<Link,4> links_{};
     std::array<float,4> widths_{};
     std::array<RenderTexture,3> textures_;
-    std::array<MeshVertex,kSegments*4*3> vertices_{};
-    std::array<std::uint16_t,kSegments*6> indices_{};
+    // One packed stream for all materials. The last quad is a degenerate
+    // placeholder for empty draws, even when the history is completely full.
+    std::vector<MeshVertex> vertices_;
+    std::vector<std::uint16_t> indices_;
     std::array<std::size_t,3> visible_{};
-    std::uint64_t tick_=0;
-    std::size_t next_=0,count_=0;
+    std::uint64_t tick_=0,access_=0;
+    std::size_t allocated_=0,count_=0,streamed_=0;
     bool have_tick_=false,dirty_=true;
     void rebuild() noexcept;
 };

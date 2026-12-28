@@ -482,7 +482,7 @@ bool render_track_draw_list(
         if (!render_track_draw_list(scene, list, mirror, limits, reflected,
                                     mirror_stats, mirror_track, error,{},texture_frames)) return false;
         const auto geometry_triangles = mirror_stats.triangles_submitted;
-        if (options.wet_lamps && !render_wet_road_lamps(*options.wet_lamps, mirror, limits, reflected, mirror_stats, error)) return false;
+        if (options.wet_lamps && !render_wet_road_lamps(*options.wet_lamps, mirror, camera, options.width, limits, reflected, mirror_stats, error)) return false;
         track_stats.reflection_draws = mirror_track.entries_drawn + (mirror_stats.triangles_submitted-geometry_triangles)/2;
         track_stats.reflection_triangles = mirror_stats.triangles_submitted;
         track_stats.reflection_fragments = mirror_stats.fragments;

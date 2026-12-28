@@ -17,6 +17,24 @@ def require(ok, message):
         raise RuntimeError(message)
 
 
+def reference_work_dir(output, compare):
+    # A local checkout may itself sit below the games library. Restrict
+    # this exception to the fresh CTest subdirectory beside its own host
+    # executable. Resolve junctions first, including nfsu_retail itself.
+    from re import fullmatch
+    if not fullmatch(r"texture-filter-[0-9a-f]{16}", output.name):
+        return False
+    executable = compare.resolve(strict=True)
+    if not executable.is_file() or executable.name not in (
+            "nfsu_texture_filter_compare", "nfsu_texture_filter_compare.exe"):
+        return False
+    build = executable.parent
+    source = Path(__file__).resolve().parents[1]
+    return (build.parent == source and build.name.startswith("build") and
+            (build / "CMakeCache.txt").is_file() and
+            output.parent == build / "nfsu_retail")
+
+
 def pixels(path):
     data = path.read_bytes()
     require(len(data) >= 18 and data[2] == 2 and data[16] == 32, "not a 32-bit TGA: " + path.name)
@@ -38,10 +56,17 @@ def main():
     parser.add_argument("--compare", type=Path)
     parser.add_argument("--references", type=Path)
     parser.add_argument("--diagnostic-recording", type=Path, default=Path("tests/recordings/texture_filter_v2.txt"))
+    parser.add_argument("--references-only", action="store_true",
+                        help="check fixed native poses independently of historic race inputs")
     args = parser.parse_args()
+    if args.references_only and not args.compare:
+        parser.error("--references-only requires --compare")
     root, output = args.root.resolve(), args.output.resolve()
     require(root != output and root not in output.parents, "output is inside retail installation")
-    require(Path("E:/Games").resolve() not in output.parents, "output is inside E:/Games")
+    games = Path("E:/Games").resolve()
+    if games == output or games in output.parents:
+        require(args.references_only and reference_work_dir(output, args.compare),
+                "output is inside E:/Games")
     steps = sorted(set(map(int, args.frames.split(","))) | (set(range(6000, 6121, 4)) if args.motion else set()))
     require(all(0 < step <= STEPS[-1] for step in steps), "frame tick out of range")
     expected = {}
@@ -56,7 +81,7 @@ def main():
     state = trajectory = None
     rows = []
     try:
-        for shading in ("off", "on"):
+        for shading in (() if args.references_only else ("off", "on")):
             pair = []
             for mode in ("legacy", "linear"):
                 label = mode + "-" + shading
@@ -148,7 +173,8 @@ def main():
                 rows.append([label,image_hash])
             print("PASS: twelve native reference images match desktop pins")
         (output/"images.json").write_text(json.dumps(rows,indent=2)+"\n",encoding="ascii")
-        print("PASS: four fresh replays; identical pinned states, trajectory and result; paired images",len(rows))
+        if not args.references_only:
+            print("PASS: four fresh replays; identical pinned states, trajectory and result; paired images",len(rows))
     finally:
         after = manifest(root)
         (output/"after.json").write_bytes(after)

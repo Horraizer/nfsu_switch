@@ -20,6 +20,7 @@
 namespace {
 unsigned starts=0,stops=0;
 unsigned frozen_polls=0;
+bool refuse_output=false,lose_output=false;
 unsigned clock_step=100;
 std::uint64_t observed_clock=0;
 std::vector<std::int16_t> rendered;
@@ -31,9 +32,11 @@ namespace nfsu::audio {
 struct Output::Impl {Render render;mutable std::uint64_t clock=0;bool active=false;mutable std::string error;};
 Output::Output():impl_(std::make_unique<Impl>()){}
 Output::~Output(){stop();}
-bool Output::start(Render render,std::string&) {impl_->render=std::move(render);impl_->active=true;++starts;return true;}
+bool Output::start(Render render,std::string& error) {
+    if(refuse_output){error="port busy";return false;}
+    impl_->render=std::move(render);impl_->active=true;++starts;return true;}
 void Output::stop(){if(impl_->active){impl_->active=false;++stops;}}
-std::string Output::error() const{return impl_->error;}
+std::string Output::error() const{return lose_output?"port lost":impl_->error;}
 Output::Stats Output::stats() const noexcept {
     std::array<std::int16_t,1600> pcm{};
     try {impl_->render(pcm.data(),clock_step);rendered.insert(rendered.end(),pcm.begin(),pcm.begin()+clock_step*2);}
@@ -209,12 +212,45 @@ int main() {
         require(r.outcome==nfsu::IntroOutcome::error&&starts==stops,"presentation error cleanup");
         r=nfsu::play_original_intro((dir/"absent").string(),normal,noop);
         require(r.outcome==nfsu::IntroOutcome::error&&starts==stops,"missing media cleanup");
+        write(dir/"Movies"/"01_DAY.mad",timed);
+        for(bool refuse:{true,false}) {
+            refuse_output=refuse;lose_output=!refuse;
+            shown=0;suspended=false;std::uint64_t next_ms=0;
+            r=nfsu::play_underground_prologue(dir.string(),[&] {
+                if(shown==1&&!suspended) {
+                    suspended=true;
+                    std::this_thread::sleep_for(std::chrono::milliseconds(550));
+                }
+                return shown>=2?nfsu::IntroControl::skip:normal();
+            },[&](const nfsu::MovieFrame& f){++shown;next_ms=f.timestamp_ms;});
+            require(r.outcome==nfsu::IntroOutcome::skipped&&shown==2&&suspended&&next_ms<500&&starts==stops,
+                    "silent movie excludes suspended poll time after device refusal or loss");
+        }
+        refuse_output=lose_output=false;
         write(dir/"Movies"/"01_DAY.mad",fixture(7));
         shown=0;
         r=nfsu::play_underground_prologue(dir.string(),normal,[&](const nfsu::MovieFrame& f){
             require(f.display_width==640&&f.display_height==480,"prologue display geometry");++shown;
         });
         require(r.outcome==nfsu::IntroOutcome::completed&&r.movies_completed==1&&shown==1&&starts==stops,"UG0 prologue only, complete and release audio");
+        for(bool refuse:{true,false}) {
+            refuse_output=refuse;lose_output=!refuse;
+            shown=0;
+            r=nfsu::play_underground_prologue(dir.string(),normal,[&](const nfsu::MovieFrame&){++shown;});
+            require(r.outcome==nfsu::IntroOutcome::completed&&shown==1&&starts==stops,"video continues after output failure");
+            r=nfsu::play_underground_prologue(dir.string(),[&]{return shown==2?nfsu::IntroControl::quit:normal();},[&](const nfsu::MovieFrame&){++shown;});
+            require(r.outcome==nfsu::IntroOutcome::quit&&starts==stops,"silent playback honors quit");
+        }
+        refuse_output=true;lose_output=false;
+        auto malformed=fixture();
+        // SCDl has a valid outer size but cannot satisfy the declared count.
+        const auto bad_count=malformed.size()-sound().size()-8;
+        malformed[bad_count]=27;
+        write(dir/"Movies"/"01_DAY.mad",malformed);
+        r=nfsu::play_underground_prologue(dir.string(),normal,noop);
+        require(r.outcome==nfsu::IntroOutcome::error&&starts==stops,"silent mode preserves audio decode errors");
+        write(dir/"Movies"/"01_DAY.mad",fixture());
+        refuse_output=lose_output=false;
         const auto before=starts;
         r=nfsu::play_underground_prologue(dir.string(),[]{return nfsu::IntroControl::skip;},noop);
         require(r.outcome==nfsu::IntroOutcome::skipped&&starts==before,"prologue skip does not start audio");

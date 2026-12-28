@@ -80,7 +80,11 @@ public:
     static std::uint32_t music_output(int profile_gain)noexcept {
         return apply(default_music_descriptor_gain,profile_gain);
     }
-    std::uint32_t music_device_gain()const noexcept{return music_output(music());}
+    std::uint32_t music_device_gain()const noexcept {
+        // Apply the race-only trim after the original profile and song gains.
+        constexpr unsigned race_music_percent = 105;
+        return (music_output(music()) * race_music_percent + 50U) / 100U;
+    }
     void begin_frame(bool nitrous,float dt=1.F/60.F)noexcept {
         if(!racing_){request(3);racing_=true;}
         tick(dt);

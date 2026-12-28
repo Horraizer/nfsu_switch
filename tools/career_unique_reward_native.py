@@ -42,6 +42,16 @@ assert hashlib.sha256(bun).hexdigest()=='39df38fac2be7ca0f0d0a92e0113caaeda5b1c6
 part_regions=[(at,end) for tag,at,end in chunks(bun) if tag==0x34604];assert len(part_regions)==1
 first,last=part_regions[0];h=0xffffffff
 for c in b'CIVIC':h=(h*33+c)&0xffffffff
+# Native Samantha vinyl selector, including its ten-entry hash table.
+m.allowed += [(0x4c7750,0x4c7788)]
+vinyls=[]
+for at in range(first+8,last,48):
+ record=bun[at:at+48]
+ if record[16]!=31 or record[18]!=15:continue
+ key=struct.unpack_from('<I',record,8)[0]
+ m.run(0x4c7750,edi=key)
+ if m.reg('eax')&255:vinyls.append([key])
+assert len(vinyls)==10
 visual=[];part=0x1110000
 m.allowed += [(0x4c8720,0x4c87bf),(0x5a2620,0x5a2690),(0x5a03d0,0x5a0445),(0x5a34d0,0x5a354c),(0x4bbd70,0x4bbd9c),(0x5a3630,0x5a366d)]
 for at in range(first+8,last,48):
@@ -71,11 +81,11 @@ for kind,entry,flag in ((0,0x4c74d0,0x8b),(1,0x4c8900,0x7b0)):
  params=[ui.get(descriptor+4*k) for k in range(9)]
  assert params[0]==0x9da49222 and params[1]==0x639 and params[2]==0xf0aadebb and params[3]==0x541389e5 and not ui.events
  menus.append([kind]+params)
-report=dict(menus=menus,visual=visual,mapping=grants,eligibility=eligibility,speech=speech,hooks=[],boundary='Original initialized event tables,5A1550 unique availability and4C7360 flag publication before frontend callbacks;4C6C00/4C76D0 reward voice. Native accept/scroll events with absent FEng context; stops before dialog creation. No UI rendering equivalence claim.')
+report=dict(menus=menus,visual=visual,vinyls=vinyls,mapping=grants,eligibility=eligibility,speech=speech,hooks=[],boundary='Original initialized event tables,5A1550 unique availability and4C7360 flag publication before frontend callbacks;4C6C00/4C76D0 reward voice. Native accept/scroll events with absent FEng context; stops before dialog creation. No UI rendering equivalence claim.')
 p=out/'oracle.json';p.write_text(json.dumps(report,indent=2)+'\n',encoding='ascii')
 lines=['// Original4C7360/5A1550,4C8720/5A2620 and4C6C00/4C76D0. No hooks.',
  '// Supplied selection/career state. The frontend callbacks are outside the grant slice.']
-for name,rows in [('Mapping',grants),('Eligibility',eligibility),('Speech',speech[:31]),('Hood',visual),('Menu',menus)]:
+for name,rows in [('Mapping',grants),('Eligibility',eligibility),('Speech',speech[:31]),('Hood',visual),('Menu',menus),('Vinyl',vinyls)]:
  lines.append('static constexpr long long kNativeUnique'+name+'[][ '+str(len(rows[0]))+' ]={')
  for row in rows:lines.append('    {'+','.join(str(v)+'LL' for v in row)+'},')
  lines.append('};')

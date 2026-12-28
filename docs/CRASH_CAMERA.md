@@ -85,6 +85,30 @@ At426CF2..426DF8 it requires all of these:
   than curve7062CC and predicted airborne duration greater than7062E4.
 - Road42C4B0 succeeds, followed by the same common42DA40 event6 gate.
 
+The byte at view+4AC is the previous wrong-way result. World update
+420B40 calls the actor at 420E3D, tests this byte at 426D23 and only
+later runs 430730 at 421137. The view calls 430E00 with the old flag and
+stores the answer at 43074D. A car already going the wrong way cannot
+request a jump shot. A spin that starts in the air cannot set that flag.
+Heading and velocity are tested separately; initial admission of wrong
+way requires four wheel contacts. The flag does not veto an impact or
+end either shot once active. See nfsu_crash_camera_tests for both orders
+of the direction change and the next sampled frame.
+
+The live route step holds the direction check until both contact branches
+have finished. A continuation can publish a different support count,
+heading or velocity. Bind timing inputs after that check so that HUD
+events and the next camera sample see the same result.
+
+The takeoff point depends on left-front wheel phase. In 4774A0 the call
+at 477DED steps the components. 587170 returns the incoming angular
+speed as derivative zero and 46AA40 integrates angle and speed from the
+same snapshot. 586DA0 bounds the angle. 478B1A publishes wheel+24 at
+Actor+2C0, then 465150 builds the transform used by 429CF0. Using the
+end-of-step speed instead can change which eighth-frame sample passes
+the clearance threshold. The full solver keeps the angle with the wheel
+through contact continuations and mover reconstruction.
+
 429CF0 samples the predicted trajectory against terrain440A40. With the
 caller's final flag1, it stops at the first predicted ground intersection.
 Its two output pointers receive maximum terrain clearance and duration;

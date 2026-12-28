@@ -1,5 +1,6 @@
 #include "nfsu/ai_strategy.h"
 #include "nfsu/ai_rival_action.h"
+#include "nfsu/race_traffic.h"
 #include <iostream>
 #include <cstring>
 #include <cmath>
@@ -111,7 +112,9 @@ int main() {
         AiRivalActionInput in;in.planner=&planner;in.world=&world;in.neighbors=&n;in.road=&road;
         in.tick=world.tick;in.race_seconds=10;in.target_probability=1;
         in.motion[0]={1,true,2,a.velocity,AiStrategyKind::ordinary};
-        in.motion[1]={2,false,3,b.velocity,special?AiStrategyKind::special:AiStrategyKind::traffic};
+        RaceTrafficActor traffic;
+        traffic.authored_placement=special?0:-1;
+        in.motion[1]={2,false,3,b.velocity,traffic.strategy()};
         in.actors[0]={true,false,20};std::uint32_t rng=12345;in.random=&rng;
         AiRivalActionController controller;AiRivalActionOutput result;
         check(controller.step(in,result)&&result.action.kind==(special?2:1),

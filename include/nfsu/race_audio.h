@@ -55,8 +55,15 @@ struct RaceAudioSnapshot {
     std::uint64_t physics_step = 0;
     std::array<CollisionContact, kCollisionContactFrameLimit> contacts{};
     std::size_t contact_count = 0;
+    std::optional<CollisionSpatialFrame> second_listener;
+    bool second_collision_reset=false;
+    bool contacts_after_reset=false; // LAN may deliver recovery and later hits in a single message.
     VehiclePropContactFrame prop_contacts;
     bool collision_reset = false;
+    // A split race has one human rival whose recovery is independent.
+    bool rival_collision_reset() const noexcept {
+        return second_listener?second_collision_reset:collision_reset;
+    }
     int countdown = 0;
     int completed_laps = 0;
     bool finished = false;
@@ -76,14 +83,15 @@ struct RaceAudioSnapshot {
     std::array<float,3> listener_eye{},listener_forward{{1,0,0}};
     std::array<float,3> plane_position{};
     bool plane_present=false;
-
+    bool engine_cutoff=false; // Live fuel cut, independent of pedal position.
 };
 
 struct HumanTurboFeedback {float rpm=0,load=0;int pan=0,balance=0;bool throttle_on=false;};
 
 struct RaceShiftSoundCue {unsigned kind=0;std::int32_t gain=0;unsigned disengage=0;std::int32_t disengage_gain=0;std::uint16_t pan=32768;unsigned bank_variant=0;};
 // Separate engine/exhaust graphs and decoded samples for the selected car.
-// Engine occupies voices0..3; exhaust12..15. Other race cues retain their slots.
+// Engine 0..3 and exhaust 12..15. MW also owns the unused UG effect slots 95..97.
+struct M3EngineAudio;
 class RaceEngineSound {
 public:
     bool load(const std::filesystem::path& root,const std::string& car,int upgrade,
@@ -96,11 +104,13 @@ public:
     void stop(Mixer& mixer) noexcept;
     std::size_t resident_bytes() const noexcept;
     const EngineAudioSelection& selection() const noexcept {return selection_;}
+    bool uses_mw_audio() const noexcept {return bool(m3_);}
     HumanEngineProfileState profile_state()const noexcept {return envelope_.profile_state();}
     int remote_nitrous_gain(int category) const noexcept;
     int remote_nitrous_pan() const noexcept {return std::clamp(balance_,0,65535);}
     HumanTurboFeedback turbo_feedback()const noexcept {return human_turbo_;}
 private:
+    std::shared_ptr<M3EngineAudio> m3_;
     EngineAudioSelection selection_;
     HumanTurboFeedback human_turbo_;
     HumanEngineEnvelope envelope_;
@@ -231,15 +241,20 @@ void dispatch_race_impacts(RacePropSound*,Mixer&,CollisionVoice* const*,std::siz
 // Original ENV_STATIC traffic event controller and bank, shared PCM per pool.
 // Fixed two voices per traffic actor; no loads or allocation in update().
 constexpr unsigned race_traffic_voice_slot(unsigned actor,unsigned side) noexcept {
-    // Keep the original port ranges29..60 and61..86 disjoint. Extra traffic
-    // gets new slots after the existing remote-engine and turbo actors.
-    return (actor<16?29+actor*2:87+(actor-16)*2)+side;
+    // 61-86 and 95-130 are reserved for non-traffic voices. Append
+    // extra traffic after these ranges, preserving all existing handles.
+    if(actor<16)return 29+actor*2+side;
+    if(actor<20)return 87+(actor-16)*2+side;
+    return 131+(actor-20)*2+side;
 }
+static_assert(race_traffic_voice_slot(15,1)<61 && race_traffic_voice_slot(16,0)>86);
+static_assert(race_traffic_voice_slot(19,1)<95 && race_traffic_voice_slot(20,0)>130);
 static_assert(race_traffic_voice_slot(kRaceTrafficCapacity-1,1)<kMixVoices,"traffic voice range exceeds mixer");
 class RaceTrafficSound {
 public:
     bool load(const std::filesystem::path&,std::string&,unsigned count=kRaceTrafficCapacity);
     void update(const RaceAudioSnapshot&,Mixer&,int environment_gain,TrafficAudioRandom* shared_random=nullptr);
+    void player_horns(Mixer&,unsigned held_mask,unsigned variant) noexcept;
     void stop(Mixer&) noexcept;
     std::size_t resident_bytes()const noexcept;
 private:
@@ -249,10 +264,22 @@ private:
         std::array<Voice,2> voices;std::uint64_t generation=0;bool active=false;};
     std::vector<Actor> actors_;
     std::array<PcmClip,14> clips_;
+    unsigned held_horns_=0;
     TrafficAudioRandom random_;
     std::uint64_t tick_=0;bool loaded_=false,have_tick_=false;
 };
 
+struct RaceCollisionVoices {
+    static constexpr std::array<unsigned,kCollisionImpactCapacity> impact_slots{{5,8,110,111,112}};
+    struct ImpactBinding {std::uint32_t pair=UINT32_MAX;std::uint64_t episode=0;float distance=0;};
+    std::array<ImpactBinding,kCollisionImpactCapacity> impact_bindings{};
+    std::array<std::uint32_t, 2> scrape_pairs{UINT32_MAX,UINT32_MAX};
+    void stop_reset(Mixer& mixer,CollisionReset resets) noexcept;
+};
+
+bool listener_pair_hit(const RacePairObservation& pair,unsigned listener,std::uint64_t step,
+                       CollisionContact& hit) noexcept;
+void sort_collision_contacts(RaceAudioSnapshot& snapshot);
 RaceAudioSnapshot race_audio_snapshot(const RaceSession& session) noexcept;
 // The bridge has two fixed sources. The plane uses one of these slots with
 // the WorldObject's current pose on Terminal.
@@ -321,7 +348,10 @@ public:
                unsigned traffic_count = 16,std::uint32_t prop_materials = 1,
                unsigned track = 0,std::optional<std::uint32_t> sound_seed=std::nullopt,int turbo_brand=-1);
     void on_tick(const RaceAudioSnapshot& snapshot,std::uint32_t* world_random=nullptr);
-    void set_suspended(bool suspended) noexcept;
+    // Track changes are edges. Horn bits are the held state of local players.
+    void radio_controls(int track_step,unsigned horns);
+    // Called by the game thread. True if a change was published to the mixer.
+    bool set_suspended(bool suspended) noexcept;
     void fade_music_for_finish() noexcept;
     bool finish_music_drained() const;
     const MenuSong* now_playing() const noexcept;

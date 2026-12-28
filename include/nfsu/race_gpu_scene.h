@@ -1,4 +1,5 @@
 #pragma once
+#include "nfsu/race_stop_images.h"
 #include "nfsu/split_layout.h"
 
 #include "nfsu/deko_gpfifo_budget.h"
@@ -16,6 +17,7 @@
 #include "nfsu/start_crowd.h"
 
 namespace nfsu {
+struct RacePersistentPayload;
 // One combined command stream: track then car, one camera and one depth
 // buffer. Requires owning reference recordings; a borrowed race frame is
 // already combined. Scene payloads stay stable until the renderer closes.
@@ -58,6 +60,7 @@ struct RaceCarDress {
                  void* user) = nullptr;
     void* user = nullptr;
     int turbo_brand = -1;
+    bool m3_gtr = false;
 };
 class RaceGpuScene : private PreparedCommandSource {
 public:
@@ -87,6 +90,7 @@ public:
         if(ready_)return false;
         complete_zone_backing_=enabled;return true;
     }
+    std::uint64_t cache_limit()const {return (complete_zone_backing_?32ULL:16ULL)*1024*1024;}
     std::size_t draw_capacity() const { return original_draw_distance_ ? kDekoPreparedDrawCapacity : kTrackSliceDrawLimit; }
     void set_race_visuals(bool enabled) { if(!ready_)race_visuals_=enabled; }
     // Live network views use the same lens independently of their FX policy.
@@ -96,7 +100,7 @@ public:
     void set_silhouette_shadows(bool enabled) { if (!ready_) silhouette_shadows_ = enabled; }
     void set_low_car_reflections(bool enabled) noexcept {
         low_car_reflections_=enabled;
-        cube_next_face_=0;
+        cube_next_face_.fill(0);
     }
     void set_wet_road_reflections(bool enabled) noexcept { wet_road_reflections_ = enabled; }
     // `car` selects the racer every path draws and drives (issue #315); null
@@ -137,7 +141,11 @@ public:
     bool add_rival(PreparedCarScene scene,std::vector<PreparedInstance> base,
                    std::size_t skin_source,CarShadowAsset shadow,std::string& error,bool traffic=false,
                    CarGlowAnchors anchors={},const VehicleHull* hull=nullptr,
-                   std::unique_ptr<CarNeonAsset> neon={},CarExhaustAnchors exhaust={},CarDamageLayout damage_layout={});
+                   std::unique_ptr<CarNeonAsset> neon={},CarExhaustAnchors exhaust={},CarDamageLayout damage_layout={},
+                   RaceStopImages stops={});
+    // Call after adding the roster and start scene. Supply course, audio and
+    // HUD costs. This binds world draws and fills the actual scene costs.
+    bool prepare_payload(const RaceSession&,RacePersistentPayload&,std::string&);
     std::uint64_t car_bytes() const { return car_bytes_; }
     // Conservative metadata/capacity estimate; payloads are borrowed once.
     std::uint64_t cache_bytes() const;
@@ -153,7 +161,8 @@ private:
     std::size_t texture_alias_count() const override {return texture_aliases_.size();}
     DrawTextureAlias texture_alias(std::size_t i) const override {return texture_aliases_.at(i);}
 
-    StartCrowd crowd_,scene_models_;
+    StartSceneIndex city_;
+    StartCrowd crowd_{&city_},scene_models_{&city_};
     std::unique_ptr<StartCrowd> finish_scene_;
     std::array<unsigned,3> finish_slots_{};
     unsigned finish_scene_id_=0,finish_player_slot_=0;
@@ -168,7 +177,15 @@ private:
     TrackResidency no_zone_{TrackResidencyRule::no_zone, {}};
     bool crash_windows_enabled_=false;
     CarCrashWindows crash_windows_;
-    UploadTable crash_window_uploads_;
+    UploadTable car_state_uploads_;
+    struct StopSet {
+        struct Binding { std::size_t draw,off,on; };
+        RaceStopImages images;
+        std::vector<Binding> bindings;
+        void bind(const RecordedCommands&,const UploadTable&,std::size_t);
+        void apply(RecordedCommands&,bool)const;
+    };
+    StopSet player_stops_;
     struct WindowDraw { std::size_t index,intact; };
     CarDamageLayout damage_layout_;
     std::vector<WindowDraw> window_draws_;
@@ -177,7 +194,7 @@ private:
     std::size_t crash_window_resource_=kNoHandle;
     RenderTexture headlight_texture_;
     std::size_t headlight_resource_=kNoHandle;
-    bool prepare_visual_frame(const RaceSession&, const VehicleState&, const CameraFrame&, RecordedCommands&, std::string&);
+    bool prepare_visual_frame(const RaceSession&, const VehicleState&, const CameraFrame&, unsigned view, RecordedCommands&, std::string&);
     WetRoadLamps lamps_;
     std::filesystem::path root_;
     bool lamps_loaded_ = false;
@@ -191,17 +208,17 @@ private:
     std::size_t sky_position_ = 0;
     std::vector<std::size_t> template_of_group_;
     bool ready_ = false;
+    bool payload_prepared_ = false;
     bool tuned_ = false; // Visual selection only; never passed to RaceSession.
     bool dressed_ = false; // An explicit authored configuration was applied.
     TextureFilterMode texture_filter_ = TextureFilterMode::legacy;
     bool car_shading_ = false;
     bool low_car_reflections_ = false;
-    unsigned cube_next_face_ = 0;
+    std::array<unsigned,2> cube_next_face_{};
     bool wet_road_reflections_ = false;
     std::size_t resource_limit()const {
         return complete_zone_backing_?kTrackZoneBackingResourceLimit:kTrackSliceResourceLimit;
     }
-    std::uint64_t cache_limit()const {return (complete_zone_backing_?32ULL:16ULL)*1024*1024;}
     bool prepare_templates(std::string& error);
     bool prepare_frame_cache(std::string& error);
     bool prepare_glows(std::string& error);
@@ -249,11 +266,23 @@ private:
         PreparedCarScene scene;
         std::vector<PreparedInstance> base;
         CarShadowAsset shadow;
+        TrafficShadowHistory shadow_history;
         std::unique_ptr<CarNeonAsset> neon;
         std::unique_ptr<CarShadowSilhouette> silhouette;
         RecordedCommands commands,shadow_commands;
+        StopSet stops;
     };
     std::vector<RivalVisual> rivals_;
+    struct RivalSlot {unsigned actor,part;bool shadow;};
+    std::vector<RivalSlot> rival_slots_;
+    struct VisibleOrder {
+        struct Key {std::uint32_t section,instance;};
+        std::vector<Key> keys;
+        std::size_t moved=0;
+        std::uint64_t triangles=0,unplaced=0;
+        std::uint8_t mask=0;
+        bool valid=false;
+    } order_;
     std::size_t rival_draws_=0;
     RecordedCommands shadow_templates_;
     CarShadowAsset shadow_asset_;
@@ -277,9 +306,17 @@ private:
     std::vector<std::size_t> bucket_first_, bucket_cursor_;
     std::vector<unsigned char> bucket_layers_;
     std::vector<DrawInstanceUniform> track_placements_;
-    std::vector<std::size_t> prop_handles_;
-    std::vector<unsigned char> movable_instances_;
-    bool movable_track_instance(std::size_t i) const override {return i<movable_instances_.size() && movable_instances_[i];}
+    struct PropBinding {
+        std::size_t prop,section,instance,handle;
+        bool listed=false,expired=false;
+    };
+    std::vector<PropBinding> prop_bindings_;
+    std::vector<unsigned char> prop_seen_;
+    unsigned char prop_pass_=0;
+    enum PropState : unsigned char { fixed_prop, live_prop, expired_prop };
+    std::vector<PropState> movable_instances_;
+    bool movable_track_instance(std::size_t i) const override {return i<movable_instances_.size() && movable_instances_[i]!=fixed_prop;}
+    bool expired_track_instance(std::size_t i) const {return i<movable_instances_.size() && movable_instances_[i]==expired_prop;}
     std::vector<std::pair<std::size_t,std::size_t>> moved_props_;
     std::uint64_t generation_ = 0;
     PreparedCarScene car_;
@@ -300,8 +337,7 @@ private:
     CarGlowAnchors glow_anchors_{};
     CarExhaustAnchors exhaust_anchors_{};
     RenderTexture nitrous_flame_,nitrous_purge_;
-    std::array<MeshVertex,16> nitrous_vertices_{};
-    std::array<std::uint16_t,24> nitrous_indices_{};
+    RaceParticleStream nitrous_stream_;
     RecordedDraw nitrous_template_,purge_template_;
     std::array<RecordedDraw,5> nitrous_selected_{};
     std::vector<RecordedDraw> rival_flames_;

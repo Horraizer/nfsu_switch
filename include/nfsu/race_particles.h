@@ -18,32 +18,42 @@ namespace nfsu {
 // Authored vehicle emitters run once per visual world frame, independently
 // of solver slices. Particle lifetimes use the native1024Hz visual clock.
 enum class RaceParticleKind : std::uint8_t { smoke, spark };
-enum class RaceParticleAtlas : unsigned { smoke, sparks, dust, colored, water_spray, bottom_flash, electrical, birds, fire, count };
+enum class RaceParticleAtlas : unsigned { smoke, sparks, dust, colored, water_spray, bottom_flash, gravel, glass, grass, wood, electrical, birds, fire, count };
 
 struct RaceParticleAtlasInfo {
     const char* name;
     std::uint32_t hash;
     unsigned width, height, columns, rows, first_cell;
 };
-inline constexpr std::array<RaceParticleAtlasInfo,9> kRaceParticleAtlases{{
+inline constexpr std::array<RaceParticleAtlasInfo,static_cast<unsigned>(RaceParticleAtlas::count)> kRaceParticleAtlases{{
     {"SMOKE_CS",       0x09DC04B3U, 128,128,4,4, 0},
     {"XE_SPARKSA",     0xA4C28190U, 256,128,4,2,16},
     {"SMOKEB_CS",      0x454D2975U, 256,256,4,4,24},
     {"SFX_SMOKE_A_CS", 0x0DE30D23U,  64, 64,2,2,40},
     {"DUSTA_CS",       0xA3C7BF15U, 256,128,4,2,44},
     {"HEADLIGHTGLOW",  0x3394FE62U, 128,128,1,1,84},
+    {"XETT_GRAVELA",   0xCC770B05U, 128, 64,4,2,85},
+    {"XETT_GLASSB",    0xB832243FU, 128, 64,4,2,93},
+    {"XETT_GRASS",     0xEE5262A3U, 128, 64,4,2,101},
+    {"XE_WOODSPLINTERSA",0x20C68659U,256,128,4,2,109},
     {"SFX_RJBSPARKS",  0x75B5D261U,  64, 32,4,2,52},
     {"FLOCKOFSEAGULLS",0x9F7A8CA3U, 128,128,4,4,60},
     {"FIREA_CS",       0xDD2BF79BU, 256,128,4,2,76},
 }};
-constexpr unsigned kRaceParticleAtlasCells = 85;
-constexpr std::size_t kRaceVehicleAtlasCount = 6;
+// The same grass bitmap also has a two-frame view for rear-wheel spew.
+constexpr RaceParticleAtlasInfo kGrassWheelLayout{"XETT_GRASS",0xEE5262A3U,128,64,2,1,117};
+constexpr unsigned kRaceParticleAtlasCells = 119;
+constexpr std::size_t kRaceVehicleAtlasCount = static_cast<unsigned>(RaceParticleAtlas::electrical);
 constexpr unsigned kRaceWaterPresetCount = 19;
 
 enum class RaceParticleEffect : unsigned {
     fixture, road, rough_road, dirt, grass, blue, yellow, red, wall,
     water_first, purge_first = water_first + kRaceWaterPresetCount,
-    purge_right, car_impact, road_spray, car_impact_smoke, bottom_flash, bottom_smoke, bottom_sparks, count
+    purge_right, car_impact, road_spray, car_impact_smoke, bottom_flash, bottom_smoke, bottom_sparks, nitrous,
+    loose_gravel, loose_dust, head_left, head_right, brake_left, brake_right,
+    windshield, rear_glass, left_front, left_rear, right_front, right_rear,
+    grass_contact, wall_glow, wood_contact, rough_a, rough_b, rough_wheel,
+    dirt_gravel, dirt_dust, dirt_wheel, grass_wheel, count
 };
 
 inline bool is_driving_water_effect(RaceParticleEffect effect) noexcept {
@@ -52,6 +62,12 @@ inline bool is_driving_water_effect(RaceParticleEffect effect) noexcept {
 
 // Negative burst budget, PC4030E0/40396A: round each subtraction to float.
 unsigned race_particle_burst_size(float strength,float interval) noexcept;
+
+constexpr unsigned kFirstSurfaceFx=static_cast<unsigned>(RaceParticleEffect::loose_gravel);
+constexpr unsigned kSurfaceFxCount=static_cast<unsigned>(RaceParticleEffect::count)-kFirstSurfaceFx;
+inline const RaceParticleAtlasInfo& particle_layout(RaceParticleAtlas atlas,RaceParticleEffect effect) noexcept {
+    return effect==RaceParticleEffect::grass_wheel?kGrassWheelLayout:kRaceParticleAtlases[unsigned(atlas)];
+}
 
 struct RaceParticlePreset {
     std::array<std::array<float,4>,4> rgba{};
@@ -104,6 +120,13 @@ public:
     bool load_environment(const std::vector<unsigned char>& track, std::string& error);
     bool load_environment(const std::filesystem::path& track, std::string& error);
     void reset() noexcept;
+    bool load_exhaust(const std::vector<unsigned char>& global,std::string& error);
+    void set_exhaust(unsigned owner,unsigned pipe,const VehicleVec3& marker,
+                     const VehicleVec3& outlet_axis={}) noexcept;
+    void advance_exhaust(const RaceSession& session,const RaceSession* second) noexcept;
+    std::size_t exhaust_count() const noexcept { return exhaust_count_; }
+    const RaceParticle& exhaust(std::size_t i) const noexcept { return exhaust_[i]; }
+    std::uint64_t exhaust_bytes() const noexcept { return exhaust_.capacity()*sizeof(RaceParticle); }
     void advance_environment(std::uint64_t frame,const VehicleVec3& eye,const VehicleVec3* other_eye=nullptr) noexcept;
     std::size_t environment_emitter_count() const noexcept { return emitters_.size(); }
     std::size_t environment_draw_limit() const noexcept {
@@ -163,10 +186,11 @@ private:
         std::uint32_t seed = 0, random = 0;
         float remaining = 0, phase_time = 0;
         unsigned children = 0, child_offset = 0;
-        bool active = true, listed = false;
+        bool active = true, listed = false, pending_list = false;
     };
     RaceParticle spawn_environment(EnvironmentEmitter&,const EnvironmentPreset&) const noexcept;
     void index_environment_children() noexcept;
+    void advance_environment_phase(std::uint64_t,const VehicleVec3&,const VehicleVec3*,bool flames) noexcept;
     const RaceParticlePreset& preset_for(const RaceParticle&) const noexcept;
     void advance_water(double frame_dt) noexcept;
     void advance_vehicle(const VehicleTrackTelemetry&,const VehicleSpec&,float,unsigned,
@@ -178,7 +202,7 @@ private:
     void advance_track_events(const RaceSession&,float,const TrackContactWorld*,const VehicleVec3*,const VehicleVec3*,unsigned) noexcept;
     void finish_vehicle_frame(double dt) noexcept;
     void advance_authored_driver(const VehicleTrackTelemetry&,const VehicleSpec&,double,float,unsigned,
-        const TrackContactWorld*,float bottom_distance,std::array<float,4>&,unsigned,const VehicleState* current=nullptr) noexcept;
+        const TrackContactWorld*,float human_distance,std::array<float,4>&,unsigned,const VehicleState* current=nullptr) noexcept;
     void emit_wheel_smoke(const VehicleTrackTelemetry&,const VehicleSpec&,float,
                           std::array<float,kVehicleWheelCount>&,std::uint64_t,bool,unsigned,double emission_dt=0) noexcept;
     std::array<VehicleVec3,2> purge_offsets_{};
@@ -207,11 +231,44 @@ private:
     struct CarEmitter {
         std::array<VehicleVec3,3> basis;
         VehicleVec3 offset, extent;
+        float radius = 0;
         unsigned marker = 0;
     };
     std::array<CarEmitter,kRaceWaterPresetCount> water_emitters_{};
     CarEmitter road_emitter_{};
+    VehicleVec3 wall_extent_{};
+    bool within_radius(const CarEmitter&,const VehicleVec3&) const noexcept;
+    // Actual views for the per-emitter radius check, separate from the
+    // human-actor distance used to authorize terrain effects.
+    VehicleVec3 fx_eye_{},fx_other_{};
+    bool have_view_=false,have_other_view_=false;
+    float fx_distance_=0;
     std::array<CarEmitter,3> bottom_emitters_{};
+    CarEmitter exhaust_emitter_{};
+    std::array<CarEmitter,kSurfaceFxCount> surface_emitters_{};
+    std::array<std::uint32_t,4> previous_damage_{};
+    void emit_surface(RaceParticleEffect,float,unsigned,const VehicleVec3&,const VehicleQuat&,
+                      const VehicleVec3&,const VehicleVec3&,unsigned salt=0) noexcept;
+    void emit_damage(const RaceSession&,unsigned) noexcept;
+    void emit_wheel_debris(const VehicleTrackTelemetry&,const VehicleSpec&,float,unsigned) noexcept;
+    struct Outlet {
+        VehicleVec3 marker{};
+        std::array<VehicleVec3,3> basis{};
+        bool oriented=false;
+    };
+    std::array<std::array<Outlet,3>,4> exhaust_markers_{};
+    std::array<unsigned,4> exhaust_mask_{},exhaust_resets_{};
+    std::array<std::uint32_t,4> exhaust_random_{};
+    std::vector<RaceParticle> exhaust_;
+    float exhaust_radius_=0;
+    std::uint64_t exhaust_frame_=0;
+    std::size_t exhaust_count_=0;
+    bool exhaust_started_=false;
+    std::size_t live_count() const noexcept {
+        return vehicle_count_+environment_alpha_count_+environment_additive_count_+water_count_+exhaust_count_;
+    }
+    RaceParticle spawn_car_particle(const CarEmitter&,RaceParticleEffect,const VehicleVec3& body,
+        const VehicleQuat&,const VehicleVec3& anchor,const VehicleVec3& carrier,std::uint32_t& random) const noexcept;
     RaceParticle spawn_bottom_particle(unsigned part,const VehicleVec3& body,const VehicleQuat&,
         const VehicleVec3& anchor,const VehicleVec3& carrier,std::uint32_t random) const noexcept;
     std::array<unsigned,kRaceWaterPresetCount> water_placement_order_{};

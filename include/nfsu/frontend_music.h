@@ -27,6 +27,11 @@ public:
     // plays the fade and any original cue. stop() then releases the device.
     void begin_stop();
     bool stop_ready() const;
+    // Supply foreground polls while a transition waits on the output.
+    // A zero timestamp cancels the watch (lost focus or no pending action).
+    void watch_drain(std::uint64_t now_us);
+    std::string stream_error() const;
+    bool retry_music_on_entry() const;
     bool playing() const;
     void stop();
     void sound(FrontendSound cue);

@@ -16,6 +16,7 @@
 // hash printed on stdout.
 
 #include "nfsu/arg_path.h"
+#include "nfsu/light_glows.h"
 #include "nfsu/car_assets.h"
 #include "nfsu/frontend_preset.h"
 #include "nfsu/frontend_scene.h"
@@ -207,6 +208,51 @@ void compare_menu_and_race(const StockFrame& menu, const StockFrame& race) {
 
 void retail_checks(const std::filesystem::path& root) {
     std::string error;
+    {
+        // TRACKB1001 Hospital turn: the pole is above clear cells. The
+        // primary flare must survive even though it cannot cast a pool.
+        const auto world=load_track_contact_world(root/"Tracks/TRACKB1001.lzc");
+        WetRoadLamps lamps;
+        require(load_wet_road_lamps(root,world,lamps,error,1001),"Hospital lights "+error);
+        require(lamps.lights.size()==425,"retain all enabled street markers on track 1001");
+        const auto& lamp=lamps.lights.at(339);
+        require(std::abs(lamp.position[0]-1907.508F)<.001F &&
+                std::abs(lamp.position[1]+499.077F)<.001F &&
+                lamp.reflected_height==9999.F,"Hospital street light has no mirror image");
+        CameraFrame camera;
+        camera.eye={1895.42749,69.102,472.22061};
+        camera.forward={.489992,-.003256,.871721};
+        camera.right={-.871725,0,.489995};
+        camera.up={.001595,.999995,.002838};
+        camera.focal_x=camera.focal_y=1.388551;
+        camera.far_plane=10000;
+        require(place_original_road_glow(lamp.position,lamp.direction,camera,640).rgba[3]>0,
+                "the Hospital lamp is visible in the primary view");
+        TrackTransform matrix;
+        std::uint8_t alpha=255;
+        require(!wet_road_lamp_placement(lamp,camera,1280,matrix,alpha) && !alpha,
+                "a direct flare alone cannot draw a reflected light");
+    }
+    {
+        // PC 5413E0 selects one leaf here. A radius-only scan also
+        // admits record 55 and changes the 542E40 lighting coefficients.
+        const auto world=load_track_contact_world(root/"Tracks/TRACKB1003.lzc");
+        WetRoadLamps lamps;
+        require(load_wet_road_lamps(root,world,lamps,error,1003),"load race lights "+error);
+        const float position[3]={1191.898804F,-325.176422F,59.269333F};
+        std::array<FrontendPointLight,10> local;
+        const auto count=select_track_car_lights(lamps,position,local);
+        const unsigned indices[10]={37,35,36,38,39,40,41,44,45,54};
+        require(count==10 && lamps.car_lights.size()==311,"track car light cell");
+        for(unsigned i=0;i<count;++i)
+            require(local[i].position[0]==lamps.car_lights[indices[i]].position[0] &&
+                    local[i].position[1]==lamps.car_lights[indices[i]].position[1],"native light order");
+        CameraFrame view;
+        view.right={1,0,0};view.up={0,0,1};view.forward={0,1,0};
+        const auto rig=race_point_lighting(local.data(),count,position,view);
+        require(std::abs(rig.harmonic[0][0]-.43381083F)<.000003F &&
+                std::abs(rig.harmonic[9][3]-.35354862F)<.000003F,"native track car light accumulation");
+    }
     FreeDriveSkyline dress;
     require(resolve_free_drive_skyline(root,dress,error),
              "resolve the free-driving Skyline: " + error);
@@ -473,9 +519,20 @@ void retail_checks(const std::filesystem::path& root) {
             }
             require(scene.frame(run.session(),frame,error),"final dressed frame: " + error);
             require(frame.glow_draws>7,"original primary lights include authored road sources and seven car slots");
-            unsigned original_light_chains=0;
+            unsigned original_light_chains=0, street_images=0;
             for(const auto& resource:frame.commands.resource_table().resources) {
                 const std::string name=resource.name;
+                if(name=="race-glow/street") {
+                    ++street_images;
+                    require(resource.texture.width==128 && resource.texture.height==128 &&
+                            resource.bytes==128*128*4 && resource.data,
+                            "one 64 KiB street halo image");
+                    const auto pixel=[&](unsigned x,unsigned y){return resource.data+4*(128*y+x);};
+                    const auto center=pixel(64,64), shoulder=pixel(82,64), edge=pixel(127,64);
+                    require(center[0]>240 && center[2]>230 && shoulder[0]>shoulder[1] &&
+                            shoulder[1]>shoulder[2] && !edge[0] && !edge[1] && !edge[2],
+                            "ivory source, warm falloff and black billboard edge");
+                }
                 const unsigned levels=name=="race-car/headlights" ||
                     name=="race-glow/original-head" || name=="race-glow/original-head-outer" ? 4U :
                     name=="race-glow/original-tail" ? 5U : 0U;
@@ -487,12 +544,20 @@ void retail_checks(const std::filesystem::path& root) {
                     "lamp upload includes authored lower levels: " + name);
             }
             require(original_light_chains==4,"beam and all three original glow images are resident");
-            unsigned visible_glows=0;
+            require(street_images==1,"street lamp image is shared across the scene");
+            unsigned visible_glows=0,road_slots=0,hidden=0;
             for(std::size_t i=0;i<frame.commands.draw_count();++i) {
                 const auto d=frame.commands.draw_view(i);
-                if(d.material.alpha[3]==5 && d.material.alpha[0]>0)++visible_glows;
+                if(d.definition.name=="race-glow/road") {
+                    ++road_slots;
+                    if(!d.submit)++hidden;
+                    require(d.submit==(d.material.alpha[0]>0),"only visible street lamps are submitted");
+                    require(frame.commands.resource_table().resources.at(d.definition.texture_resource).name==
+                            "race-glow/street","street halo is independent of the tail light texture");
+                } else if(d.material.alpha[3]==5 && d.material.alpha[0]>0)++visible_glows;
             }
             std::printf("freeride-original-glow visible=%u slots=%zu\n",visible_glows,frame.glow_draws);
+            require(road_slots && hidden,"inactive lamp slots remain reserved without GPU submissions");
             require(visible_glows>0,"original tail glow visible in rear chase frame");
             require(frame.car_draws!=0,"the dressed car contributes draws to the race frame");
             // Every prepared high-quality reflection frame refreshes all faces.
@@ -588,6 +653,28 @@ void unit_checks() {
 
 } // namespace
 
+void race_light_witness() {
+    // Original 542E40 -> 544390, race state, identity CView and body rotation.
+    CameraFrame view;
+    view.right={1,0,0};view.up={0,0,1};view.forward={0,1,0};
+    const float origin[3]={};
+    const auto rig=race_point_lighting(nullptr,0,origin,view);
+    const float grey[10]={.32610023F,.009688024F,-.009688024F,.019555133F,-.05721865F,
+                          -.055956084F,.000902448F,-.020138409F,-.38089845F,-.12427692F};
+    const float spec[10]={.49815762F,.014799631F,-.014799631F,.029872835F,-.08740843F,
+                          -.085479699F,.001378598F,-.03076386F,-.58186853F,-.189848065F};
+    for(unsigned i=0;i<10;++i)for(unsigned c=0;c<4;++c)
+        require(std::abs(rig.harmonic[i][c]-(c==3?spec[i]:grey[i]))<.000002F,"original race lighting coefficient");
+    std::array<FrontendPointLight,34> pool{};
+    for(auto& light:pool) {light.position[0]=50;light.radius=10;light.rgb[0]=150;}
+    pool.back().position[0]=4;
+    const auto near=race_point_lighting(pool.data(),pool.size(),origin,view);
+    require(near.harmonic[7][0]>near.harmonic[7][1],"track lights beyond the FE pool illuminate car");
+    const float other[3]={-12,0,0};
+    const auto far=race_point_lighting(pool.data(),pool.size(),other,view);
+    require(std::memcmp(&far,&rig,sizeof rig)==0,"actor outside light radius keeps directional rig");
+}
+
 void original_glow_witness() {
     // Original 0x5447C0 execution, authenticated speed.exe; primary CView,
     // supplied point/normal and identity car matrix. See glow-r1-original.log.
@@ -612,6 +699,7 @@ void original_glow_witness() {
 
 int main(int argc, char** argv) {
     original_glow_witness();
+    race_light_witness();
     try {
         std::string error;
         require(check_arguments(argc, argv, 1, error), error);

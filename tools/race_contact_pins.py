@@ -6,6 +6,8 @@ def export(kind,source,target):
     assert not target.exists()
     manifest=json.loads((source/'manifest.json').read_text('ascii'))
     assert manifest['completed'] and manifest['fpu_control_word']=='007F'
+    if manifest.get('dispatch')!='5EBCE3/5ECE7A':
+        raise ValueError('regenerate native contacts with the recorded packed math dispatch')
     cases=[]
     if kind=='world':
         for side in ['front','back']:
@@ -19,7 +21,7 @@ def export(kind,source,target):
     def vector(v):return '{'+','.join(number(x) for x in v)+'}'
     def body(address):
         return {'0x1100000':0,'0x1101000':1}.get(address,10)
-    rows=['// Original420380/469810, normal full57F2B0 setup, PC=007F.',
+    rows=['// Original420380/469810, normal full57F2B0 setup, PC=007F, packed5EBCE3/5ECE7A.',
           '// Reproduce native episodes, then tools/race_contact_pins.py.',
           '// Controlled pair/wall'+('/floor' if kind=='ground' else '')+' witnesses; no full race parity claim.']
     for side,index in cases:

@@ -14,7 +14,8 @@
 namespace {
 class CrowdIoFiles final:public nfsu::FileSystemService {
 public:
-    std::size_t stream_reads=0,tiny_stream_reads=0;
+    std::size_t stream_reads=0,tiny_stream_reads=0,header_windows=0;
+    bool reject_first=false;
     bool argument_to_path(const char* value,std::filesystem::path& path,std::string& error)override {
         return base().argument_to_path(value,path,error);
     }
@@ -25,7 +26,11 @@ public:
         return base().file_size(path,bytes,error);
     }
     bool read_file(const std::filesystem::path& path,std::uint64_t offset,unsigned char* data,std::size_t count,std::size_t& read,std::string& error)override {
-        if(path.filename()=="STREAML1RA.BUN"){++stream_reads;tiny_stream_reads+=count<=20;}
+        if(path.filename()=="STREAML1RA.BUN"){
+            ++stream_reads;tiny_stream_reads+=count<=20;
+            if(count==128*1024)++header_windows;
+            if(reject_first && offset==0){error="injected short header";return false;}
+        }
         return base().read_file(path,offset,data,count,read,error);
     }
 private:
@@ -40,7 +45,7 @@ std::uint64_t crowd_pose_hash(const nfsu::RecordedCommands& commands) {
 }
 int main(int argc,char** argv) {
     if(argc!=2)return 1;
-    CrowdIoFiles files;nfsu::StartCrowd crowd;std::string error;
+    CrowdIoFiles files;nfsu::StartSceneIndex city;nfsu::StartCrowd crowd(&city);std::string error;
     nfsu::NisCameraGround terrain;
     for(unsigned i=0;i<sizeof(kNativeNisTerrain)/sizeof(kNativeNisTerrain[0]);++i) {
         const auto& native=kNativeNisTerrain[i];
@@ -139,6 +144,21 @@ int main(int argc,char** argv) {
         auto pad=nfsu::race_input_frame({1,0,0},tick);
         if(!session.advance(pad,error)) {std::cerr<<"FAIL: advance "<<error<<"\n";return 1;}
         crowd.frame(session);
+        if(tick==59) {
+            // Scene 2338. PC 5799AE and 47B290 at 4020 ticks give 15.075
+            // for the starter and 12.06 for spectator 4C2F08CD (rate .8).
+            // Check the skinned poses, including the spectator's fractional key.
+            const float expected_z[]={-.14363584F,-.05436669F};
+            unsigned stream=0;
+            for(const auto& r:commands.resource_table().resources)if(r.streamed_vertices) {
+                const auto* v=reinterpret_cast<const nfsu::MeshVertex*>(r.data);
+                if(!v||!r.elements||!(std::abs(v[0].pz-expected_z[stream])<.0001F)) {
+                    std::cerr<<"FAIL: grid animation rate for pose stream "<<stream<<"\n";return 1;
+                }
+                if(++stream==2)break;
+            }
+            if(stream!=2){std::cerr<<"FAIL: starter or spectator pose missing\n";return 1;}
+        }
         const auto& timing=session.timing();
         const bool expected=!timing.go_valid ||
             (std::int64_t(timing.now_ticks)-timing.go_ticks)*30<140LL*nfsu::kRaceTicksPerSecond;
@@ -174,11 +194,31 @@ int main(int argc,char** argv) {
     for(const auto& row:kNativeStartLens)
         if(2U*nfsu::player_velocity_angle(2*float(row[0]),36.0099983215332F)!=row[1]){std::cerr<<"FAIL: native authored lens\n";return 1;}
     {
-        nfsu::StartCrowd opening;
+        const auto cold=files.header_windows;
+        if(!cold || !city.size()){std::cerr<<"FAIL: missing cold city directory\n";return 1;}
+        city.retain_cameras();
+        if(!city.size() || city.size()>256){std::cerr<<"FAIL: city camera directory budget\n";return 1;}
+        nfsu::StartCrowd opening(&city);
         nfsu::RaceStartClock clock;
         if(!opening.load_camera(files,std::filesystem::u8path(argv[1]),2303,"L1RA",clock,error)) {
             std::cerr<<"FAIL: four-car opening "<<error<<"\n";return 1;
         }
+        if(files.header_windows!=cold){std::cerr<<"FAIL: camera walked city twice\n";return 1;}
+        // An index never crosses services, even when path and length match.
+        CrowdIoFiles other;
+        other.reject_first=true;
+        nfsu::StartCrowd retry(&city);
+        nfsu::RaceStartClock ignored;
+        if(retry.load_camera(other,std::filesystem::u8path(argv[1]),2303,"L1RA",ignored,error) ||
+           !other.header_windows || city.size()) {
+            std::cerr<<"FAIL: camera trusted stale or partial city directory\n";return 1;
+        }
+        other.reject_first=false;
+        if(!retry.load_camera(other,std::filesystem::u8path(argv[1]),2303,"L1RA",ignored,error) ||
+           ignored.release!=clock.release || ignored.go!=clock.go || ignored.end!=clock.end) {
+            std::cerr<<"FAIL: camera retry "<<error<<"\n";return 1;
+        }
+        city.retain_cameras();
         // 634180 on the final position keys of all four slots, x87 PC=24.
         constexpr float release_xy[][2]={{-1.8139054775238037F,-2.6597046852111816F},
             {1.7299213409423828F,-2.576282262802124F},{-5.280231475830078F,-2.635817050933838F},
@@ -276,7 +316,7 @@ int main(int argc,char** argv) {
         nfsu::RaceSession race(road);
         if(!race.start(error)){std::cerr<<"FAIL: finish scene vehicle "<<error<<"\n";return 1;}
         for(unsigned place:{1U,4U})for(unsigned variant=0;variant<3;++variant) {
-            nfsu::StartCrowd ending;
+            nfsu::StartCrowd ending(&city);
             unsigned id=0;
             if(!nfsu::select_race_finish_scene(files,retail,4,place,1003,variant,id,error)||
                id!=2320+2*variant+(place!=1)||

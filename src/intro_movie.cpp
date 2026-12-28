@@ -130,6 +130,33 @@ constexpr std::size_t enhanced_bytes=enhanced_width*enhanced_height*3/2;
 }
 struct MovieReader::Impl {
     std::ifstream video,audio,enhanced;
+    // The audio and video cursors run independently. Skip unrelated
+    // chunks by length instead of seeking and reading every payload twice.
+    struct ReadAhead {
+        Bytes data;
+        std::uint64_t base=0;
+        const std::uint8_t* fetch(std::ifstream& f,std::uint64_t size,std::uint64_t pos,unsigned n) {
+            if(pos<base||pos+n>base+data.size()) {
+                base=pos;
+                data.resize(std::size_t(std::min<std::uint64_t>(size-pos,std::max(n,262144U))));
+                f.clear();f.seekg(static_cast<std::streamoff>(pos));
+                if(!f.read(reinterpret_cast<char*>(data.data()),data.size()))bad("read failed");
+            }
+            return data.data()+std::size_t(pos-base);
+        }
+        Bytes next(std::ifstream& f,std::uint64_t size,std::uint64_t& pos,const char* prefix,unsigned length) {
+            while(pos<size) {
+                if(size-pos<8)bad("truncated chunk header");
+                const auto* p=fetch(f,size,pos,8);
+                const unsigned n=p[4]|(unsigned(p[5])<<8)|(unsigned(p[6])<<16)|(unsigned(p[7])<<24);
+                if(n<8||n>1024*1024||n>size-pos)bad("invalid chunk size");
+                if(std::memcmp(p,prefix,length)){pos+=n;continue;}
+                p=fetch(f,size,pos,n);pos+=n;
+                return Bytes(p,p+n);
+            }
+            return {};
+        }
+    } video_buffer,audio_buffer;
     Bytes coded;
     std::uint64_t last_key=0,last_key_time=0;
     unsigned enhanced_frames=0;
@@ -293,8 +320,8 @@ MovieReader::~MovieReader()=default;
 bool MovieReader::next_video(MovieFrame& frame) {
     auto& p=*impl_;
     while(p.vcursor<p.size) {
-        const auto start=p.vcursor;
-        const auto b=chunk(p.video,p.size,p.vcursor);
+        const auto b=p.video_buffer.next(p.video,p.size,p.vcursor,"MAD",3);
+        const auto start=p.vcursor-b.size();
         const bool key=tag(b,"MADk");
         if(!key&&!tag(b,"MADm")&&!tag(b,"MADe"))continue;
         if(key){p.last_key=start;p.last_key_time=p.timestamp;}
@@ -316,7 +343,7 @@ bool MovieReader::next_video(MovieFrame& frame) {
 }
 bool MovieReader::next_audio(std::vector<std::int16_t>& pcm) {
     auto& p=*impl_;
-    while(p.acursor<p.size) {const auto b=chunk(p.audio,p.size,p.acursor);
+    while(p.acursor<p.size) {const auto b=p.audio_buffer.next(p.audio,p.size,p.acursor,"SCDl",4);
         if(tag(b,"SCDl")) {p.decode_audio(b,pcm);return true;}}
     if(p.decoded_audio!=p.total_audio) bad("audio duration differs from header");
     pcm.clear();return false;

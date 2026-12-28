@@ -51,6 +51,8 @@ public:
     std::shared_ptr<const FrontendSceneEnvironment> environment() const;
     std::shared_ptr<const FrontendSceneCarSource> car_source() const;
     void release_preparation_cache();
+    // Invalidate every borrowed command only after the renderer has drained.
+    void release_scene() { FrontendGpuScene empty;impl_.swap(empty.impl_); }
     // Main-thread publication after a separate CPU scene has finished loading.
     // The prepared owner retains the old borrowed commands until GPU replacement.
     bool adopt_garage(FrontendGpuScene& prepared,std::string& error,std::size_t selection=0);

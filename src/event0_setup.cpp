@@ -198,7 +198,8 @@ Event0SetupResult parse_event0_setup(Event0SetupImage front, Event0SetupImage gl
 Event0SetupResult load_race_grid_setup(const std::filesystem::path& front,
                                    const std::filesystem::path& global,
                                    const std::filesystem::path& track, unsigned number,
-                                   const std::string& car, unsigned difficulty,unsigned race_index) {
+                                   const std::string& car, unsigned difficulty,unsigned race_index,
+                                   RaceGridImages* presets) {
     Event0SetupResult result;
     SupportedRaceSelection selected;
     if(!supported_race_selection(number,race_index,selected)) {
@@ -245,6 +246,7 @@ Event0SetupResult load_race_grid_setup(const std::filesystem::path& front,
         auto authenticated=std::make_shared<Event0SetupDescriptor>(*result.descriptor);
         authenticated->authenticated_inputs=true;
         result.descriptor=std::move(authenticated);
+        if(presets)*presets={std::move(images[0]),std::move(images[1])};
     }
     return result;
 }

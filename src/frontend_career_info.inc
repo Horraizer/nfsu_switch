@@ -20,13 +20,20 @@ std::vector<unsigned> career_info_resources(const std::vector<unsigned char>& fr
 }
 }
 void FrontendArt::draw_career_info(ScreenImage image,const CareerCatalog& catalog,const CareerProfile& profile,const CareerInfoMenu& menu)const {
-    impl_->draw_dialog(Canvas{image},menu.screen()==CareerInfoScreen::rankings?4:5,catalog.info_values(profile,menu),0,~0U);
+    draw_career_info(image,catalog,profile,menu,false);
 }
 void FrontendArt::record_career_info(unsigned width,unsigned height,const CareerCatalog& catalog,const CareerProfile& profile,
     const CareerInfoMenu& menu,FrontendUiFrame& frame)const {
+    record_career_info(width,height,catalog,profile,menu,frame,false);
+}
+void FrontendArt::draw_career_info(ScreenImage image,const CareerCatalog& catalog,const CareerProfile& profile,const CareerInfoMenu& menu,bool metric)const {
+    impl_->draw_dialog(Canvas{image},menu.screen()==CareerInfoScreen::rankings?4:5,catalog.info_values(profile,menu,metric),0,~0U);
+}
+void FrontendArt::record_career_info(unsigned width,unsigned height,const CareerCatalog& catalog,const CareerProfile& profile,
+    const CareerInfoMenu& menu,FrontendUiFrame& frame,bool metric)const {
     frame.vertices.clear();frame.additive.clear();frame.background_quads=0;
     if(menu.revision()!=impl_->info_revision){impl_->info_revision=menu.revision();impl_->info_started=impl_->ui_ticks;}
     const auto tick=impl_->temporal?unsigned(std::min<std::uint64_t>(impl_->ui_ticks-impl_->info_started,0xffffff)):~0U;
     impl_->draw_dialog(Canvas{width,height,impl_->atlas,frame},menu.screen()==CareerInfoScreen::rankings?4:5,
-        catalog.info_values(profile,menu),0,tick);
+        catalog.info_values(profile,menu,metric),0,tick);
 }

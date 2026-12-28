@@ -41,11 +41,11 @@ a game process, a trajectory measurement, or a substitute for R.
 From a fresh checkout, using standalone Python3.8+ (adjust the interpreter path on other hosts):
 
 ```powershell
-& 'C:/Users/horra/AppData/Local/Programs/Python/Python312/python.exe' -m pip install --target build/293-deps capstone==5.0.7 unicorn==2.1.4
+& 'C:/Users/Developer/AppData/Local/Programs/Python/Python312/python.exe' -m pip install --target build/293-deps capstone==5.0.7 unicorn==2.1.4
 $env:PYTHONPATH = Join-Path (Get-Location).ProviderPath 'build/293-deps'
-& 'C:/Users/horra/AppData/Local/Programs/Python/Python312/python.exe' -B tools/controller293_trace.py --root 'E:/Games/nfs/Need For Speed - Underground/Need For Speed Underground' --out build/293-evidence
-& 'C:/Users/horra/AppData/Local/Programs/Python/Python312/python.exe' -B tools/controller293_test.py --report build/293-evidence/report.json
-& 'C:/Users/horra/AppData/Local/Programs/Python/Python312/python.exe' -B tools/collision256_trace_test.py
+& 'C:/Users/Developer/AppData/Local/Programs/Python/Python312/python.exe' -B tools/controller293_trace.py --root 'X:/Games/nfs/Need For Speed - Underground/Need For Speed Underground' --out build/293-evidence
+& 'C:/Users/Developer/AppData/Local/Programs/Python/Python312/python.exe' -B tools/controller293_test.py --report build/293-evidence/report.json
+& 'C:/Users/Developer/AppData/Local/Programs/Python/Python312/python.exe' -B tools/collision256_trace_test.py
 ```
 
 Use a fresh output directory each time. Paths derive from `Path.cwd()` and

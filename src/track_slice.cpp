@@ -134,6 +134,32 @@ bool load_track_slice(FileSystemService& files, const std::filesystem::path& roo
             if (error.empty()) error = "invalid event-1 track table or visibility zones";
             return false;
         }
+        // Slot zero follows the actual car, including zones outside the
+        // look-ahead whitelist. A circuit spline can cross such a zone
+        // between two controls. Back its sections without making them live.
+        if (backing_set == TrackStreamSet::permanent &&
+            (choice.type == RaceType::circuit || choice.type == RaceType::lap_knockout)) {
+            const auto route = parse_race_route_track(image.data(), image.size());
+            TrackPathSpline spline;
+            if (!build_track_path_spline(route, false, spline, error)) return false;
+            std::vector<bool> seen(zones.zones.size());
+            for (std::size_t i = 0; i < spline.count * 16; ++i) {
+                float point[3];
+                evaluate_track_path(spline, static_cast<float>(i) / 16, 0, point);
+                const auto index = find_track_zone(zones, point);
+                if (index == kTrackZoneNone || seen[index]) continue;
+                seen[index] = true;
+                const auto& zone = zones.zones[index];
+                for (int j = 0; j < zone.section_count; ++j) {
+                    const auto r = find_track_stream_record(table, zone.sections[j]);
+                    if (r == kTrackStreamNoRecord ||
+                        std::find(selected.records.begin(), selected.records.end(), r) != selected.records.end()) continue;
+                    selected.records.push_back(r);
+                    selected.reasons.push_back(TrackStreamReason::zone_list);
+                    result.route_records.push_back(r);
+                }
+            }
+        }
         // The native live request remains capped at256. A static GPU backing
         // union may cover more mutually exclusive zones without making them
         // simultaneously live in the original residency model.

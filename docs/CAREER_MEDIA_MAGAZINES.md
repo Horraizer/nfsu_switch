@@ -112,13 +112,35 @@ A real stock and tuned car can be captured with nfsu_career_tests RETAIL
 The native fixtures and nfsu_career_retail own the selection/task/camera pins.
 The photo clipping counterexample is also checked by the capture mode.
 
-Remaining original frontend criteria: ordinary MagazineScreen/Giveth browser
-layout/animation, its song override, car normalization for special magazine
-cases and non-tuning race-record/network task producers are not all connected.
-The current album opens earned covers and cycles them; this is not a claim
-that every magazine presentation screen matches the original. Background
-mode is recovered and checked but its complete widget-state consumer remains
-open. Native recipe equality alone cannot certify the final screen.
+## Magazine delivery and record challenges
+
+4C9240 acknowledges the notice before opening a photo. Back from the notice
+or list acknowledges the delivery and retains its covers in the album. At
+513C90 both photo buttons close a single delivery to Underground after the
+save callback. A batch returns to its selection and an album photo returns
+to the album. The original callbacks and destinations are exercised by
+nfsu_career_magazine_menu_native_retail.
+
+4ACD20 publishes the best finish split, completed laps and drift points.
+4AA10B selects the Hard targets by track and direction. 51B8D0 compares
+milliseconds for Circuit, Sprint and Drag. 51BA00 compares integer drift
+points per lap to a quarter of the target. Ties do not qualify. The
+information carried out of each stage feeds both the result presentation
+and the profile. The next successful event materializes pending covers.
+nfsu_career_magazine_menu_retail checks thresholds against PC instructions.
+
+## Repeat career awards
+
+NG+ retains event unlocks and the owned inventory independently. On each
+new victory the result prompt and selector share the remaining choices.
+The garage skips exhausted rewards. 4C7790 groups matching rims by family,
+selects the largest compatible size and checks the hatchback exclusion.
+4C7750 restricts the type-15 vinyl list to Samantha's part hashes. See
+nfsu_career_retail and nfsu_career_unique_reward_native_retail.
+
+The remaining comparison scope includes frontend animation, the song
+override, special car normalization, online reputation and background
+widget states. Native recipe tests do not compare every rendered frame.
 
 ## Acceptance
 

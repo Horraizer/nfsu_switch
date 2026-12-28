@@ -917,6 +917,33 @@ int main() {
             "physical obstacle refusal preserves output");
         ++physical_index;
     }
+    {
+        // Event 39, reverse 1006. A stopped body still publishes its last
+        // scalar speed. PC 44F1B0 keeps the gap and the default time.
+        AiPhysicalObstacleInput in;
+        in.heading=49045;
+        in.self_min={-2.48287725F,-1.02537382F,0.0815171003F};in.self_max={2.51437259F,1.02559853F,1.47951531F};
+        in.position={1085.28711F,-601.96875F,51.8385315F};
+        in.signed_speed=0.128513575F;in.absolute_speed=0.12851359F;
+        in.other_min={-2.58549261F,-1.006652F,0.F};in.other_max={2.60837507F,1.00665188F,2.16151977F};
+        in.other_position={1085.71082F,-644.187866F,51.8671913F};
+        in.other_forward={0.0110357301F,-0.999938786F};in.other_velocity={0.0871690288F,-7.90695715F};
+        AiPhysicalObstacleResult result;
+        const auto stopped=[&](float z) {
+            in.velocity[2]=z;
+            result={-1.F,-1.F};
+            check(ai_physical_obstacle(in,result)&&bits(result.distance)==bits(37.12567901611328F)&&
+                result.time==99999.F,"event 39 stopped or vertical traffic preserves projected gap");
+        };
+        stopped(0.F);
+        stopped(.125F);
+        in.signed_speed=in.absolute_speed=0.F;
+        stopped(0.F);
+        const auto before=result;
+        in.velocity[0]=std::numeric_limits<float>::quiet_NaN();
+        check(!ai_physical_obstacle(in,result)&&result.distance==before.distance&&result.time==before.time,
+            "stopped traffic still rejects invalid velocity without publishing");
+    }
     std::cout<<"Original physical obstacle witnesses: "<<physical_index<<'\n';
     std::cout<<"Original overlap witnesses: "<<overlap_index<<'\n';
     std::cout<<"Original shape/walk witnesses: "<<shape_index<<'/'<<walk_index<<'\n';

@@ -164,13 +164,13 @@ The precise commands and exit results are recorded verbatim below; each
 CTest command was plain full CTest, with the standalone toolchain on PATH
 and no skipped retail checks:
 
-- cmake -S . -B build -G Ninja -DNFSU_RETAIL_ROOT="E:/Games/nfs/Need For Speed - Underground/Need For Speed Underground"
+- cmake -S . -B build -G Ninja -DNFSU_RETAIL_ROOT="X:/Games/nfs/Need For Speed - Underground/Need For Speed Underground"
   Result: exit0, PASS.
 - cmake --build build
   Result: exit0, PASS.
 - ctest --test-dir build --output-on-failure
   Result: exit0, 100% tests passed, 0 tests failed out of 246.
-- cmake -S . -B build-release -G Ninja -DNFSU_RETAIL_ROOT="E:/Games/nfs/Need For Speed - Underground/Need For Speed Underground" -DCMAKE_BUILD_TYPE=Release
+- cmake -S . -B build-release -G Ninja -DNFSU_RETAIL_ROOT="X:/Games/nfs/Need For Speed - Underground/Need For Speed Underground" -DCMAKE_BUILD_TYPE=Release
   Result: exit0, PASS.
 - cmake --build build-release
   Result: exit0, PASS.

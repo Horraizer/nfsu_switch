@@ -11,6 +11,12 @@ struct DekoSceneTarget {
     std::uint32_t output_width = 0, output_height = 0;
 };
 
+// Native split shares one cleared swap image. With a separate scene image
+// per view, player two cannot inherit player one's clear.
+constexpr bool deko_clear_scene_color(bool split,unsigned slot,bool separate_scene) {
+    return !split || slot==0 || separate_scene;
+}
+
 // Fixed 16:9 A/B targets. Zero means the caller's unchanged native target.
 // Scaling is a presentation-only policy; it never changes recorded commands,
 // camera projection, visibility, simulation, or the CPU reference viewport.
@@ -35,6 +41,12 @@ inline std::uint32_t cycle_race_resolution(std::uint32_t height, bool docked, bo
     while (current + 1 < count && choices[current] != height) ++current;
     if (choices[current] != height) current = 0;
     return choices[(current + (backwards ? count - 1 : 1)) % count];
+}
+
+// One target for both split views. Keep the 720p memory cap and the
+// explicit 540p override independent of the saved solo mode.
+constexpr std::uint32_t deko_split_scene_height(std::uint32_t requested_height) {
+    return requested_height==540?540U:720U;
 }
 
 // A zero height follows the console. Diagnostic readback stays native.

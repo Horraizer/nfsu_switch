@@ -1,8 +1,7 @@
 #version 460
 
-// Opt-in car shading: smooth normals, GLOBALB material coefficients and a
-// static analytical environment. This approximates the untraced harmonic
-// lighting and live cube used by retail. Interface: car_shaded_textured.manifest.
+// Race: per-body harmonic coefficients, GLOBALB materials and a live cube.
+// Static previews keep the analytical fallback. See car_shaded_textured.manifest.
 // MeshVertex px, py, pz, in that memory order.
 layout (location = 0) in vec3 inPosition;
 // Vertex color bytes 0..2 as unorm. The reference multiplies by those three
@@ -57,6 +56,20 @@ layout (std140, binding = 2) uniform Material {
     vec4 surface_gates;
 } material;
 
+layout (std140, binding = 3) uniform FrontendLight {
+    vec4 harmonic[10];
+} frontend;
+vec4 evaluateHarmonic(vec3 local) {
+    // Native542400/541C90 supplies per-placement harmonic coefficients.
+    // Equivalent contraction of the shared basis keeps rolling-wheel
+    // lighting in its actual transformed normal/reflection frame.
+    vec3 n=local.x*instance.rows[0].xyz+local.y*instance.rows[1].xyz+local.z*instance.rows[2].xyz;
+    return frontend.harmonic[0]+frontend.harmonic[1]*n.x*n.x+
+        frontend.harmonic[2]*n.y*n.y+frontend.harmonic[3]*n.z*n.z+
+        frontend.harmonic[4]*n.x*n.y+frontend.harmonic[5]*n.z*n.x+
+        frontend.harmonic[6]*n.y*n.z+frontend.harmonic[7]*n.x+
+        frontend.harmonic[8]*n.y+frontend.harmonic[9]*n.z;
+}
 float positivePower(float x,float p) { return p==0.0 ? 1.0 : pow(x,p); }
 
 void main()
@@ -82,6 +95,31 @@ void main()
     outColor = inColor;
     outTexcoord = inTexcoord;
     vec3 r0=instance.rows[0].xyz, r1=instance.rows[1].xyz, r2=instance.rows[2].xyz;
+    bool captured=(frame.options.z & 32u)!=0u;
+    outCubeDirection=vec3(0);outEnvironmentPower=0;
+    if(captured) {
+        vec3 rawEye=vec3(frame.eye.x,-frame.eye.z,frame.eye.y)-instance.rows[3].xyz;
+        vec3 localEye=vec3(dot(r0,rawEye),dot(r1,rawEye),dot(r2,rawEye));
+        localEye=dot(localEye,localEye)>0.0 ? normalize(localEye)*2.7799999713897705 : vec3(0);
+        vec3 lv=localEye-slot;lv=dot(lv,lv)>0.0?normalize(lv):vec3(0);
+        vec3 ln=vec3(inNormal.x,inNormal.z,inNormal.y);
+        float nv=max(.01,dot(lv,ln));vec3 lr=2.0*nv*ln-lv;
+        // Original car.efx shares this vdotn across material and cube terms.
+        vec4 h=evaluateHarmonic(lr);
+        float sv=positivePower(nv,material.surface_specular_min.w);
+        float specLuma=positivePower(clamp(h.w,0.0,1.0),material.surface_specular_min.w);
+        outDiffuse=material.surface_gates.y*evaluateHarmonic(ln).rgb*
+            (material.surface_diffuse_min.rgb+nv*material.surface_diffuse_range.rgb);
+        outAdditive=.5*material.surface_gates.y*h.rgb*specLuma*
+            (material.surface_specular_min.rgb+sv*material.surface_specular_range.rgb);
+        outAlphaScale=material.surface_gates.y*
+            (material.surface_diffuse_min.w+nv*material.surface_diffuse_range.w);
+        vec3 wr=lr.x*r0+lr.y*r1+lr.z*r2;wr=vec3(wr.x,wr.z,-wr.y);
+        outCubeDirection=vec3(dot(frame.right.xyz,wr),-dot(frame.up.xyz,wr),dot(frame.forward.xyz,wr));
+        outEnvironmentPower=positivePower(nv,material.surface_specular_range.w);
+        return;
+    }
+    // Static preview fallback without an active race CView.
     vec3 a=cross(r1,r2), b=cross(r2,r0), c=cross(r0,r1);
     float det=dot(r0,a);
     vec3 n=vec3(inNormal.x,inNormal.y,-inNormal.z);
@@ -103,22 +141,6 @@ void main()
     float horizon=max(0.0,1.0-abs(refl.y)*5.0);
     float band=max(0.0,1.0-abs(refl.x-0.35)*5.0)*horizon;
     vec3 environment=mix(vec3(0.055,0.045,0.035),vec3(0.20,0.27,0.38),sky)+0.18*horizon+0.25*band;
-    bool captured=(frame.options.z & 32u)!=0u;
-    outCubeDirection=vec3(0);outEnvironmentPower=0;
-    if(captured) {
-        vec3 rawEye=vec3(frame.eye.x,-frame.eye.z,frame.eye.y)-instance.rows[3].xyz;
-        vec3 localEye=vec3(dot(r0,rawEye),dot(r1,rawEye),dot(r2,rawEye));
-        localEye=dot(localEye,localEye)>0.0 ? normalize(localEye)*2.7799999713897705 : vec3(0);
-        vec3 lv=localEye-slot;lv=dot(lv,lv)>0.0?normalize(lv):vec3(0);
-        vec3 ln=vec3(inNormal.x,inNormal.z,inNormal.y);
-        float nv=max(.01,dot(lv,ln));vec3 lr=2.0*nv*ln-lv;
-        // Original car.efx shares this vdotn across material and cube terms.
-        materialView=nv;
-        vec3 wr=lr.x*r0+lr.y*r1+lr.z*r2;wr=vec3(wr.x,wr.z,-wr.y);
-        outCubeDirection=vec3(dot(frame.right.xyz,wr),-dot(frame.up.xyz,wr),dot(frame.forward.xyz,wr));
-        outEnvironmentPower=positivePower(nv,material.surface_specular_range.w);
-        environment=vec3(0);
-    }
     float sv=positivePower(materialView,material.surface_specular_min.w);
     float alpha=material.surface_gates.y*(material.surface_diffuse_min.w+materialView*material.surface_diffuse_range.w);
     outAlphaScale=alpha;

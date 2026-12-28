@@ -2059,6 +2059,28 @@ void test_residency_drives_the_culler() {
                "the zone list plus the 2600 band");
     check_eq_u64(report.stats.instances_visible, 4,
                  "the zone sees four instances");
+    const auto encounter=[&](const nfsu::TrackCullReport& r) {
+        std::vector<std::uint32_t> numbers;
+        for(const auto& item:r.visible)numbers.push_back(objects.sections.at(item.section_index).number);
+        return numbers;
+    };
+    // The summary remains indexed in backing order. Texture buckets use
+    // the actual instance stream, including the always-resident band first.
+    check_list(encounter(report),{2601,100,100,100},"reference zone encounter order");
+    nfsu::PreparedTrackCull prepared;
+    std::string error;
+    check(prepared.prepare(objects,error)&&prepared.cull(frustum,error,&options.residency),
+          "prepared zone walk");
+    check_list(encounter(prepared.result()),{2601,100,100,100},"prepared zone encounter order");
+    auto changed=options.residency;
+    changed.zone_sections={110,100};
+    check(prepared.cull(frustum,error,&changed),"reordered camera zone");
+    check_list(encounter(prepared.result()),{2601,110,110,100,100,100},"authored order within the zone");
+    changed.zone_sections={100,110};
+    check(prepared.cull(frustum,error,&changed),"zone with same membership");
+    check_list(encounter(prepared.result()),{2601,100,100,100,110,110},"equal membership still changes order");
+    check(prepared.cull(frustum,error),"unfiltered camera after zone");
+    check_list(encounter(prepared.result()),{100,100,100,110,110,2601},"unfiltered camera keeps backing order");
 
     // The cross-check the recovered culler makes available: under the same
     // residency, the tree walk and the flat instance test must select the

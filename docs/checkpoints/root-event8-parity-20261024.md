@@ -158,11 +158,11 @@ Runtime source remains the SDK r52 freeze. Only the stability test fixture
 and this checkpoint changed for r4. This is local verification, not an
 independent review or a full original-trajectory acceptance.
 
-Command: `cmake -S . -B build -G Ninja "-DNFSU_RETAIL_ROOT=E:/Games/nfs/Need For Speed - Underground/Need For Speed Underground"`
+Command: `cmake -S . -B build -G Ninja "-DNFSU_RETAIL_ROOT=X:/Games/nfs/Need For Speed - Underground/Need For Speed Underground"`
 
 Result: exit0; root-final-r52-r4-build-configure.log
 
-Command: `cmake -S . -B build-release -G Ninja "-DNFSU_RETAIL_ROOT=E:/Games/nfs/Need For Speed - Underground/Need For Speed Underground" -DCMAKE_BUILD_TYPE=Release`
+Command: `cmake -S . -B build-release -G Ninja "-DNFSU_RETAIL_ROOT=X:/Games/nfs/Need For Speed - Underground/Need For Speed Underground" -DCMAKE_BUILD_TYPE=Release`
 
 Result: exit0; root-final-r52-r4-build-release-configure.log
 

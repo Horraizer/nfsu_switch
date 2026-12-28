@@ -1,3 +1,7 @@
+# Only the gameplay NACP uses the build tag as its display version.
+if(TITLE STREQUAL "nfsu_switch_race")
+    string(SUBSTRING "${BUILD_TAG}" 0 15 DISPLAY_VERSION)
+endif()
 include(${CMAKE_CURRENT_LIST_DIR}/switch_deko_romfs_check.cmake)
 file(SHA256 "${REPLAY}" digest)
 if(NOT digest STREQUAL "6e9ce2689ba9a33e4c2d8e61795e7bdb677b6aac45e2812b0a57fd7f30fca66f")

@@ -36,8 +36,9 @@ public:
     };
     std::uint32_t track_number() const noexcept { return track_number_; }
     bool set_event(std::uint32_t event, std::string& error,unsigned race_index=0);
-    bool set_difficulty(unsigned difficulty,std::string& error);
+    bool set_difficulty(unsigned difficulty,std::string& error,bool new_game_plus=false);
     bool set_crash_camera(unsigned intensity,std::string& error);
+    void set_manual_transmission(bool enabled) noexcept {manual_transmission_=enabled;}
     bool set_initial_camera_pov(int pov,std::string& error);
     bool set_start_clock(unsigned release_frame,unsigned go_frame,std::string& error,
                          unsigned road_scene_slots=0,unsigned scene_end_frame=0);
@@ -54,7 +55,7 @@ public:
     // above. The name itself is validated against the retail car type table
     // when start() reads it; a caller that wants the refusal early resolves
     // it through load_car_assets first.
-    bool set_car(const std::string& car_type_name, std::string& error);
+    bool set_car(const std::string& car_type_name, std::string& error,bool m3_gtr=false);
     bool set_intro_grid(const VehiclePose&,const VehicleHull&,
                         const std::vector<RaceRivalSetup>&,const std::array<int,3>& contexts,std::string& error,
                         unsigned player_grid=1);
@@ -68,6 +69,8 @@ public:
     bool simulate_frame(const GamepadFrame& pad,double real_seconds,std::string& error,
                         RaceSimulationProfile* profile=nullptr,TimingService* timer=nullptr);
     bool commit(std::string& error);
+    // One-way for the entire run. A partial replay cannot be reported as complete.
+    void omit_replay_hashes() noexcept { replay_hashes_=false; step_line_.clear(); }
     bool skip_start_cinematic();
     bool arm_finish_probe(std::string& error);
     RaceSession& session() { return *session_; }
@@ -85,8 +88,16 @@ public:
     void set_recovery_trace(bool value) {intro_ai_.set_recovery_trace(value);}
     std::string difficulty_line() const {return intro_ai_.difficulty_line();}
     bool drag_human_snapshot(IntroDragSnapshot& out)const{return intro_ai_.drag_human_snapshot(out);}
-    bool human_road_cursor(AiRoadCursor& road)const noexcept{return intro_ai_.human_road_cursor(road);}
-    const AiRoadContext* human_road_context()const noexcept{return intro_ai_.human_road_context();}
+    bool human_road_cursor(AiRoadCursor& road)const noexcept {
+        if(!solo_driver_)return intro_ai_.human_road_cursor(road);
+        const auto& context=solo_driver_->context();
+        if(!context.selected)return false;
+        road=context.road;
+        return true;
+    }
+    const AiRoadContext* human_road_context()const noexcept {
+        return solo_driver_?&solo_driver_->context():intro_ai_.human_road_context();
+    }
     std::uint64_t persistent_bytes() const { return course_.world.memory.resident_bytes; }
     std::size_t resident_count() const { return resident_.size(); }
 private:
@@ -100,6 +111,7 @@ private:
     std::unique_ptr<RaceSession> session_;
     bool apply_start_clock(unsigned,unsigned,std::string&,unsigned,unsigned);
     std::set<std::size_t> resident_, prepared_;
+    bool replay_hashes_ = true;
     Sha256 sequence_, steps_;
     std::string step_line_;
     std::uint64_t loads_ = 0, releases_ = 0, bytes_read_ = 0;
@@ -114,7 +126,9 @@ private:
     float authored_countdown_=0,authored_cinematic_=0;
     bool explicit_performance_ = false;
     bool free_drive_ = false;
+    bool new_game_plus_ = false;
     std::optional<QuickRaceOptions> quick_race_;
+    bool m3_gtr_=false;
     bool traffic_configured_ = false;
     std::optional<std::uint32_t> initial_world_random_;
     VehicleUpgradeLevels levels_;
@@ -134,6 +148,7 @@ private:
     std::unique_ptr<HumanRaceRoad> solo_driver_;
     RaceCrashRoad crash_road_;
     unsigned crash_intensity_=0;
+    bool manual_transmission_=false;
     int initial_camera_pov_=0;
     DriveControls drag_controls_;
     std::vector<RaceTrafficSetup> traffic_;

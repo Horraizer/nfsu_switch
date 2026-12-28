@@ -17,6 +17,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -119,6 +120,8 @@ struct StockFrameInputs {
     StockFrameInput wheel_geometry;
     StockFrameInput wheel_textures;
     StockFrameInput vinyls;
+    // Nonempty only for indexed, per-selection wheel and vinyl reads.
+    std::filesystem::path archive_root;
     // The shared EXHAUST family pair, an opt-in extra no stock or tuned
     // caller reads: an authored configuration can install an exhaust part
     // whose only solid lives in Cars/EXHAUST/GEOMETRY.BIN (the FE_SKYLINE
@@ -229,6 +232,7 @@ StockFrameSkin tuned_240sx_skin();
 // What the frame is made of, kept so that a caller can report on it. It is
 // not copyable: it holds several megabytes, and nothing needs a second one.
 struct StockFrameGeometryCache;
+namespace car_stream {struct ArchiveCache;}
 struct StockFrame {
     StockFrame() = default;
     StockFrame(const StockFrame&) = delete;
@@ -244,6 +248,7 @@ struct StockFrame {
     CarPartDatabase parts;
     CarTypeTable car_types;
     TexturePack car_pack;
+    std::vector<unsigned char> selected_vinyls;
     TexturePack vinyl_pack;
     // GLOBALB.BUN, then Cars/TEXTURES.BIN, then wheel textures if tuned.
     std::vector<TexturePackSet> shared_sets;
@@ -297,14 +302,18 @@ bool prepare_stock_frame(
     std::string& error);
 
 // Immutable parsed geometry for repeated frontend part previews. The source
-//lease must keep the exact inputs alive; race preparation never uses this cache.
+// lease must keep the inputs alive. A grid refreshes the body between rivals.
 struct StockFrameGeometryCache {
     const StockFrameInputs* source = nullptr;
+    CarPartDatabase parts;
+    CarTypeTable types;
+    std::shared_ptr<car_stream::ArchiveCache> archives;
     GeometryReport car;
     std::vector<GeometryReport> shared;
     std::vector<std::string> issues;
 };
-bool build_stock_frame_geometry_cache(const StockFrameInputs&,StockFrameGeometryCache&,std::string& error);
+bool build_stock_frame_geometry_cache(const StockFrameInputs&,StockFrameGeometryCache&,std::string& error,
+                                      bool retain_body=false);
 
 // Frontend palettes share the model and decoded sources of the first swatch.
 struct StockFramePaintCache {

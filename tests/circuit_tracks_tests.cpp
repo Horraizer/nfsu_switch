@@ -46,7 +46,8 @@ struct CircuitTrackCase {
 
 const CircuitTrackCase kCases[] = {
     {19, 1001, 3, 0, 130, 17, 16012320, 31689480, {}, true, 3},
-    {59, 1002, 4, 1, 109, 16, 15193120, 28443586, {}, false, 0},
+    // Includes the five additional sections crossed by the Stadium spline.
+    {59, 1002, 4, 1, 114, 16, 15462944, 29561228, {}, false, 0},
     {89, 1004, 3, 0, 81, 17, 13948288, 25841518, {}, false, 0},
     {122, 1006, 3, 0, 96, 17, 15332640, 28897350, {}, false, 0},
     {99, 1007, 6, 0, 96, 17, 14961216, 31091964, {0x74CFB820U}, false, 0},

@@ -97,7 +97,13 @@ Event0SetupResult load_event0_setup(const std::filesystem::path& front,
 // retain their authored presets and difficulty contexts. Drift is separate.
 Event0SetupResult parse_race_grid_setup(Event0SetupImage front, Event0SetupImage global,
     Event0SetupImage track, unsigned number, const std::string& car, unsigned difficulty,unsigned race_index=0);
+// Optional, published only on success. Preset resolution uses these exact
+// authenticated images. The track bundle is released by the loader.
+struct RaceGridImages {
+    std::vector<unsigned char> front,globals;
+};
 Event0SetupResult load_race_grid_setup(const std::filesystem::path& front,
     const std::filesystem::path& global, const std::filesystem::path& track,
-    unsigned number, const std::string& car, unsigned difficulty,unsigned race_index=0);
+    unsigned number, const std::string& car, unsigned difficulty,unsigned race_index=0,
+    RaceGridImages* images=nullptr);
 } // namespace nfsu

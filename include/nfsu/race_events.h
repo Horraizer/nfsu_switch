@@ -156,6 +156,7 @@ struct QuickRaceOptions {
     unsigned traffic=1,opponents=3,laps=2,difficulty=1;
     bool catch_up=true;
     std::uint32_t seed=0x12345678U;
+    bool m3_gtr=false; // Local human only. Never inherited by a randomly chosen Supra.
 };
 constexpr unsigned kQuickRaceModeCount=6;
 constexpr std::uint32_t quick_race_track_mask(QuickRaceMode mode) noexcept {

@@ -96,6 +96,7 @@ void verify_trade_garage(const std::filesystem::path& root,const std::filesystem
             ++frames;
             if(!departure&&std::abs(travel()-parked)>.0001F)departure=frames;
         }while(visible.car_transitioning()&&frames<900);
+        check(frames<=48,"prepared trade preview should settle within 0.8 seconds at 60 Hz");
         check(!visible.car_transitioning()&&visible.selected_car_type()==target.car,
               "native car travel must complete at the selected visible car");
         check(departure&&(i!=0||departure<=3),

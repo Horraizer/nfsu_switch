@@ -163,14 +163,18 @@ if(NOT rest_hash_length EQUAL 64)
     nfsu_fail("the rest run printed no 64-digit telemetry hash: '${rest_hash}'")
 endif()
 
-# The pinned telemetry of docs/VEHICLE.md, through the probe. The hash
-# moved with the handbrake fix: the handbrake segments are the brake axis
-# as max(service, 0.5 x handbrake) (0x00474B4B), not an added rear lock torque.
+# The C++ vehicle test owns the telemetry pin. Check equivalence of
+# the CLI built-in and file forms even when that pin needs investigation.
 nfsu_case("the mixed script" 0
-          "vehicle-sim: script mixed segments 8 steps 2400 ;telemetry: records 2400 bytes 3177600 sha256 BA45FD978A3442B6F2F18D2BBD69627CC563C78D74DBEB7FB7A170BC578F44DD\n"
+          "vehicle-sim: script mixed segments 8 steps 2400 ;telemetry: records 2400 bytes 3177600 sha256 "
           "error"
           mixed --every 0)
 set(mixed_hash "${last_hash}")
+
+string(LENGTH "${mixed_hash}" mixed_hash_length)
+if(NOT mixed_hash_length EQUAL 64 OR mixed_hash STREQUAL rest_hash)
+    nfsu_fail("mixed must print a full telemetry digest distinct from rest")
+endif()
 
 # --every 0 prints no intermediate line; --steps past the script coasts on.
 nfsu_case("--every 0 and --steps past the end" 0

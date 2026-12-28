@@ -84,8 +84,16 @@ class DragPadInput {
     }
 public:
     DragPadInput() = default;
-    explicit DragPadInput(PedalMode mode) : pedal_mode_(mode) {}
-    void poll(const PadState& pad,bool discard=false,InputMap map=map_default) noexcept {
+    explicit DragPadInput(PedalMode mode,bool lanes=true) : pedal_mode_(mode) {
+        // Road races need shift edges, but must steer from the latest sample.
+        if(!lanes)queue_=nfsu::DriveButtonQueue(
+            nfsu::gamepad_button_bit(nfsu::GamepadButton::shoulder_right)|
+            nfsu::gamepad_button_bit(nfsu::GamepadButton::face_east));
+    }
+    void poll(const PadState& pad,bool discard=false,InputMap map=map_default,
+              std::uint64_t observed_us=0,std::uint64_t display_frame=0) noexcept {
+        latest_.sample_clock_available=display_frame!=0;
+        latest_.sample_time_us=observed_us;latest_.display_frame=display_frame;
         ++polls_;
         auto& latest=latest_.pads[0];
         latest=map(padGetStyleSet(&pad),padGetButtons(&pad),padGetStickPos(&pad,0),padGetStickPos(&pad,1));
@@ -130,6 +138,10 @@ public:
         // The history call may be slightly newer than padUpdate. Do not append
         // padUpdate's older button mask and manufacture an extra release/press.
     }
+    void poll_live(const PadState& pad,bool discard,std::uint64_t observed_us,std::uint64_t display_frame) noexcept {
+        poll(pad,discard,map_default,observed_us,display_frame);
+    }
+    const nfsu::GamepadState& current_pad() const noexcept {return latest_.pads[0];}
     nfsu::GamepadFrame take(std::uint64_t tick,bool neutral=false) noexcept {
         auto frame=queue_.take(latest_);
         apply_xbox_pedals(frame.pads[0],pedal_source_,neutral);

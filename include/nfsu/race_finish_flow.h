@@ -56,4 +56,21 @@ private:
     std::array<Phase,4> phases_{};RaceWorldFrameClock clock_;
     std::size_t previous_=0,restarts_=0;
 };
+// One offline run owns this hold. Loading artwork may delay presentation,
+// but it cannot grant another simulation step after the hold has elapsed.
+class OfflineRaceFinish {
+public:
+    bool over() const noexcept {return over_;}
+    bool driving(const RaceTimingState& timing) const noexcept {
+        return !over_&&timing.outcome==RaceOutcome::finished;
+    }
+    void observe(const RaceTimingState& timing,unsigned camera_event,double seconds) noexcept {
+        if(over_)return;
+        over_=hold_.observe(timing,1,{{camera_event,0,0,0}});
+        hold_.advance(seconds);
+    }
+private:
+    RaceFinishHold hold_;
+    bool over_=false;
+};
 }

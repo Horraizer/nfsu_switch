@@ -2,6 +2,73 @@
 // Runtime tests follow user input through the actual retail catalog.
 namespace {
 #include "career_palette_native.inc"
+void verify_unique_vinyl(const nfsu::CareerCatalog& catalog,const std::filesystem::path& base) {
+    using namespace nfsu;
+    const auto check=[](bool ok,const char* why){if(!ok)throw std::runtime_error(why);};
+    std::string error;
+    CareerProfile p;p.car="RSX";p.page=CareerPage::garage;p.customization_seen=true;
+    p.bank=100000;p.style_high_water=1000000;
+    for(const auto& e:catalog.events().records)if(e.number<=68)p.status[e.number]=kEventStatusWon;
+    const auto offer=catalog.unique_choices(p,68);
+    check(offer.size()>1&&offer.front().category==7,"Samantha vinyl choices");
+    const auto buy=[&](unsigned layer,std::uint32_t hash){
+        if(!catalog.buy_part(p,layer,hash,error))throw std::runtime_error(error);
+    };
+    unsigned count=0;
+    for(const auto& part:catalog.tuning().parts().records) {
+        if(part.slot!=31||part.byte_12!=0||part.upgrade_level!=1)continue;
+        if(catalog.tuning().find_part(p.car,31,part.part_name_hash)!=&part)continue;
+        buy(31+count,part.part_name_hash);
+        if(++count==4)break;
+    }
+    check(count==4,"four ordinary designs available");
+    const auto ordinary=p;
+    const auto only=[](const CareerProfile& car,unsigned slot,std::uint32_t hash){
+        for(unsigned i=31;i<=34;++i)if(car.ride.installed[i]!=(i==slot?hash:0U))return false;
+        return true;
+    };
+    const auto reward=[&](unsigned index){
+        p.page=CareerPage::unique_reward;p.pending_unique=68;
+        const auto before=p.ride;const auto bank=p.bank;
+        CareerGarage m;m.reset_unique(catalog,p);bool bought=false;
+        const auto enter=[&]{if(!m.accept(catalog,p,bought,error))throw std::runtime_error(error);};
+        enter();m.move(int(index));
+        const auto hash=offer[index].part->part_name_hash;
+        check(m.selected()==index&&only(m.preview(p),31,hash),"Samantha preview must hide all older vinyls");
+        enter();check(!m.back(catalog,p)&&!bought&&p.ride.installed==before.installed&&
+            p.ride.owned==before.owned&&p.pending_unique==68,"cancel leaves earlier designs untouched");
+        enter();enter();
+        check(bought&&only(p,31,hash)&&!p.pending_unique&&p.bank==bank,"Samantha fits just the chosen vinyl");
+        p.page=CareerPage::garage;
+    };
+    reward(0);
+    const auto first=offer[0].part->part_name_hash;
+    const auto second=offer[1].part->part_name_hash;
+    buy(34,first);
+    check(only(p,34,first),"moving a unique design keeps it exclusive");
+    reward(1);
+    const auto earned=p;
+    check(!catalog.buy_part(p,34,first,error)&&!catalog.buy_part(p,32,ordinary.ride.installed[32],error)&&
+        p.ride.installed==earned.ride.installed&&p.ride.owned==earned.ride.owned&&p.bank==earned.bank,
+        "shop cannot stack another design over a unique without removal");
+    buy(31,0);buy(34,ordinary.ride.installed[34]);
+    check(!catalog.buy_part(p,31,second,error)&&only(p,34,ordinary.ride.installed[34]),
+        "shop cannot add a unique over an ordinary layer without removal");
+    buy(34,0);buy(34,first);
+    check(only(p,34,first)&&p.bank==earned.bank,"earlier vinyl stays owned and free to reinstall");
+    auto legacy=earned;
+    legacy.ride.installed[34]=first;
+    legacy.ride.installed[33]=ordinary.ride.installed[33];
+    auto key=base;key+="-vinyl";
+    CareerProfile loaded;
+    if(!save_career(key,catalog,ordinary,error)||!load_career(key,catalog,loaded,error))throw std::runtime_error(error);
+    check(loaded.ride.installed==ordinary.ride.installed,"ordinary stack survives reload");
+    if(!save_career(key,catalog,legacy,error)||!load_career(key,catalog,loaded,error))throw std::runtime_error(error);
+    check(only(loaded,31,second)&&loaded.ride.owned==legacy.ride.owned&&loaded.bank==legacy.bank,
+        "old layered saves keep Samantha's slot and the entire inventory");
+    for(const auto* suffix:{".0",".1"}){auto file=key;file+=suffix;std::filesystem::remove(file);}
+    std::cout<<"PASS RSX ordinary layers, Samantha selection, replacement, inventory, legacy save\n";
+}
 void verify_original_garage(const std::filesystem::path& root,const nfsu::CareerCatalog& catalog) {
     using namespace nfsu;
     const auto check=[](bool ok,const char* why){if(!ok)throw std::runtime_error(why);};
@@ -67,6 +134,28 @@ void verify_original_garage(const std::filesystem::path& root,const nfsu::Career
     check(menu.entries()[menu.selected()].value==9,"right edge cannot wrap or lose cursor");
     for(unsigned i=0;i<20;++i)menu.move_color(-1,0);
     check(menu.entries()[menu.selected()].value==0,"left edge retains visible selection");
+    // The notice uses the same font and follows the help in the recorded
+    // frame. Match the actual footer glyphs without pinning the atlas layout.
+    const auto footer=[&](const char* expected) {
+        FrontendUiFrame frame,reference;
+        art.record_career(1280,720,catalog,p,0,"",frame,&menu);
+        art.record_career(1280,720,catalog,p,0,expected,reference,&menu);
+        const auto size=frame.vertices.size();
+        check(reference.vertices.size()>size&&reference.vertices.size()<=2*size,"footer reference glyphs");
+        const auto count=reference.vertices.size()-size;
+        for(std::size_t i=0;i<count;++i) {
+            const auto& a=frame.vertices[size-count+i];
+            const auto& b=reference.vertices[size+i];
+            check(a.u==b.u&&a.v==b.v,"paint footer matches active controls");
+        }
+    };
+    const char* palette="D-pad: Color   L/R: Finish   A: Select   B: Back";
+    footer(palette);
+    enter();check(menu.confirming()&&!purchased,"paint confirmation opens");
+    footer("Left / Right: Select   A: Accept   B: Cancel");
+    menu.move_color(1,0);enter();
+    check(!menu.confirming()&&!purchased&&p.ride.installed==durable&&p.bank==bank,"paint Cancel returns to palette");
+    footer(palette);
     // Finish availability is the original campaign reward gate, not a UI guess.
     for(unsigned event=0;event<256;++event)if(find_race_event(catalog.events(),event))p.status[event]=kEventStatusWon;
     p.style_high_water=1000000;
@@ -213,7 +302,16 @@ void verify_original_garage(const std::filesystem::path& root,const nfsu::Career
         p.style_high_water=1000000;
         check(catalog.buy_part(p,34,design->part_name_hash,error),error.c_str());
         const auto old_colors=p.ride.installed[54];
-        check(catalog.buy_part(p,33,design->part_name_hash,error),error.c_str());
+        category(5);menu.move(1);enter();enter();enter();
+        check(menu.page()==GaragePage::parts&&menu.slot()==33,"second layer enters side design picker");
+        const auto move_item=std::find_if(menu.entries().begin(),menu.entries().end(),
+            [&](const auto& entry){return entry.part==design->part_name_hash;});
+        check(move_item!=menu.entries().end(),"owned design in second layer picker");
+        menu.move(int(move_item-menu.entries().begin())-int(menu.selected()));
+        const auto before_move=menu.preview_signature(p);
+        check(!menu.preview(p).ride.installed[34]&&p.ride.installed[34],"move preview hides only the preview source");
+        enter();enter();
+        check(purchased&&before_move!=menu.preview_signature(p),"moving a design invalidates other resident previews");
         check(!p.ride.installed[34]&&p.ride.installed[33]==design->part_name_hash&&p.ride.installed[54]==old_colors,
             "native duplicate-design installation moves only the matching other layer");
         category(5);enter();

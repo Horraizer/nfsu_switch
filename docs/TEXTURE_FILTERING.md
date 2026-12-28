@@ -26,7 +26,7 @@ there are no additional images, mip levels or runtime shader uploads.
 ## Recovered source and approximation
 
 The read-only retail root used was
-`E:/Games/nfs/Need For Speed - Underground/Need For Speed Underground`.
+`X:/Games/nfs/Need For Speed - Underground/Need For Speed Underground`.
 The provenance identities are:
 
 | File | Bytes | SHA-256 |
@@ -61,7 +61,7 @@ are not claimed to be reproduced by this change.
 From the actual workspace, with the real GCC runtime on PATH:
 
 ```text
-python tools/texture_filter_evidence.py "E:/Games/nfs/Need For Speed - Underground/Need For Speed Underground" out/filter-pair --race build-release/nfsu_race.exe --frames 180,600,6000 --motion --expected tests/texture_filter_expected.txt
+python tools/texture_filter_evidence.py "X:/Games/nfs/Need For Speed - Underground/Need For Speed Underground" out/filter-pair --race build-release/nfsu_race.exe --frames 180,600,6000 --motion --expected tests/texture_filter_expected.txt
 ```
 
 Use a fresh output directory. The tool refuses a retail output location,

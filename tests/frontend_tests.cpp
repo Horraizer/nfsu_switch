@@ -129,7 +129,19 @@ int main(int argc,char** argv) {
                 check(rewards.reward_index()==1,"second reward is a separate queue entry");rewards.update(back);
                 check(rewards.page()==PostRacePage::reward&&rewards.reward_index()==0,"Back preserves reward queue order");rewards.update(back);
                 check(rewards.page()==PostRacePage::style,"Back from first reward returns to style");
-                PostRaceMenu ongoing(true,true,1);ongoing.tournament(true,true);ongoing.animate();
+                using View=PostRaceResultView;
+                using Outcome=TournamentRoundOutcome;
+                PostRaceMenu ongoing(true,true,1);ongoing.tournament(Outcome::next_race,true);ongoing.animate();
+                ongoing.update(back);
+                check(ongoing.result_view()==View::race&&ongoing.cue()==PostRaceCue::none,"Back stops at the heat result");
+                ongoing.update(accept);
+                check(ongoing.result_view()==View::points&&!ongoing.fading()&&!ongoing.revision(),"49AB60 swaps fields without replaying Init");
+                ongoing.update(back);
+                check(ongoing.result_view()==View::race&&ongoing.cue()==PostRaceCue::back,"Back from heat points restores time");
+                ongoing.update(accept);ongoing.update(accept);
+                check(ongoing.fading()&&ongoing.result_view()==View::points,"intermediate round skips final standings");
+                ongoing.advance(.17);ongoing.update(back);
+                check(ongoing.page()==PostRacePage::results&&ongoing.result_view()==View::points,"return from style restores heat points");
                 ongoing.update(accept);ongoing.advance(.17);
                 ongoing.update(accept);ongoing.update(accept);
                 check(ongoing.page()==PostRacePage::menu,"winning result, style and reward pages reach the action menu");
@@ -138,9 +150,23 @@ int main(int argc,char** argv) {
                 ongoing.update(accept);
                 check(ongoing.confirmation()==PostRaceAction::next_race&&!ongoing.confirmed(),"Next Race has its own native confirmation");
                 ongoing.update(left);check(ongoing.update(accept)==PostRaceAction::next_race,"next race is not quit or restart");
-                PostRaceMenu lost(false,false,0);lost.tournament(true,false);
+                PostRaceMenu lost(false,false,0);lost.tournament(Outcome::next_race,false);
                 check(lost.selected()==0,"a round loss preserves the existing tournament menu selection");
-                PostRaceMenu final(false,false,0);final.tournament(false,true);
+                PostRaceMenu dnf(true,false,0);dnf.tournament(Outcome::retry_or_quit,false);
+                dnf.update(accept);dnf.update(accept);
+                check(!dnf.next_race()&&dnf.page()==PostRacePage::menu,"an intermediate DNF has no final ranking or Next Race");
+                for(auto outcome:{Outcome::won,Outcome::lost}) {
+                    PostRaceMenu end(true,false,1);end.tournament(outcome,false);end.animate();
+                    end.update(accept);end.update(accept);
+                    check(!end.fading()&&end.result_view()==View::standings,"49AF90 ranks the whole tournament on its last round");
+                    end.update(back);check(end.result_view()==View::points,"standings return to earned points");
+                    end.update(back);check(end.result_view()==View::race,"points return to time");
+                    end.update(accept);end.update(accept);end.update(accept);
+                    check(end.fading()&&end.result_view()==View::standings,"only the last view fades");
+                    end.advance(.17);end.update(back);
+                    check(end.page()==PostRacePage::results&&end.result_view()==View::standings,"return from reward restores standings");
+                }
+                PostRaceMenu final(false,false,0);final.tournament(Outcome::won,true);
                 check(final.selected()==0,"the final round selects Continue");
                 check(final.count()==4,"completed tournament has no next race action");
                 final.update({true});final.update({true});final.update(accept);final.update(left);
@@ -1134,6 +1160,22 @@ int main(int argc,char** argv) {
                 check(!welcome_ui.vertices.empty(),"shared startup load retains the welcome page");
                 gpu_art.record_pause(1280,720,pause,pause_ui);
                 check(!pause_ui.vertices.empty(),"retail MU_Pause_PC renders actual objects");
+                MultiplayerPanel room;
+                room.title="SPLIT SCREEN";room.subtitle="1 / 3    Quick Race";
+                room.controls="Left / Right: Change    X: Page    +: Start    B: Back";
+                room.notice="Y: Open your garage on either controller";
+                room.rows={{"Circuit","Market Street (Reverse)","Laps: 2","Traffic: Medium","Cars and Layout","Start Race"}};
+                FrontendUiFrame previous;
+                for(unsigned row=0;row<room.rows.size();++row) {
+                    room.selected=row;
+                    FrontendUiFrame frame;gpu_art.record_multiplayer(1280,720,room,frame);
+                    check(frame.additive.size()>110&&frame.vertices.size()==frame.additive.size()*4&&
+                          frame.additive.size()<kFrontendUiMaxQuads,"room rows, hints and title fit the frontend buffer");
+                    check(frame.vertices.size()!=previous.vertices.size()||
+                          std::memcmp(frame.vertices.data(),previous.vertices.data(),frame.vertices.size()*sizeof(TrackVertex)),
+                          "moving to each of the six multiplayer rows changes its highlight");
+                    previous=std::move(frame);
+                }
                 FrontendArt pause_animation;check(gpu_art.prepare_post_race(pause_animation,error),error.c_str());
                 FrontendUiFrame begin,later;pause.open();pause_animation.advance(0);pause_animation.record_pause(1280,720,pause,begin);
                 pause_animation.advance(.1F);pause_animation.record_pause(1280,720,pause,later);
@@ -1169,8 +1211,48 @@ int main(int argc,char** argv) {
             check(gpu_art.prepare_post_race(result_art,error),error.c_str());
             check(gpu_art.atlas().rgba==source_pixels,"preparing results preserves career atlas");
             check(result_art.atlas().rgba.size()<=8*1024*1024,"result overlay fits remaining race GPU budget");
+            {
+                // The heat winner is second overall. Check the actual FNG
+                // fields, including the two different orders and Back.
+                PostRaceMenu series(true,false,0);
+                series.tournament(TournamentRoundOutcome::lost,true);
+                const PostRaceValues heat={{"Pos1","1"},{"Name1","Alex"},{"CarModel_1","Miata"},{"Time1","3:08.13"},
+                    {"Pos2","2"},{"Name2","Kurt"},{"CarModel_2","RSX"},{"Lead2","+ 5.33"}};
+                auto data=heat;
+                data["PointEarned_1"]="Points Earned: 8";data["TotalPoints_1"]="Total Points: 12";
+                data["OverallName1"]="Kurt";data["OverallCarModel_1"]="RSX";data["OverallTotalPoints_1"]="Total Points: 18";
+                data["OverallName2"]="Alex";data["OverallCarModel_2"]="Miata";data["OverallTotalPoints_2"]="Total Points: 12";
+                const auto render=[&](const PostRaceValues& fields) {
+                    std::vector<unsigned char> pixels(1280*720*4,0);
+                    result_art.draw_post_race({pixels.data(),1280,720,1280*4},series,fields);
+                    return pixels;
+                };
+                auto missing=data;
+                missing.erase("Time1");missing.erase("Lead2");
+                const auto times=render(data);
+                check(times==render(heat)&&times!=render(missing),"heat shows times without points");
+                FrontendInput forward,previous;forward.accept=true;previous.back=true;
+                series.update(forward);
+                const auto points=render(data);
+                check(points==render(missing),"points hide times");
+                for(auto field:{"PointEarned_1","TotalPoints_1","Name1","CarModel_1"}) {
+                    auto less=data;less.erase(field);
+                    check(points!=render(less),"points show earned, total and heat identity");
+                }
+                series.update(forward);
+                const auto overall=render(data);
+                auto ranking=missing;
+                for(auto field:{"PointEarned_1","TotalPoints_1","Name1","CarModel_1"})ranking.erase(field);
+                check(overall==render(ranking),"standings hide heat data");
+                for(auto field:{"OverallName1","OverallCarModel_1","OverallTotalPoints_1"}) {
+                    auto less=data;less.erase(field);
+                    check(overall!=render(less),"standings render overall identity and total");
+                }
+                series.update(previous);check(points==render(data),"Back restores heat order");
+                series.update(previous);check(times==render(data),"Back restores heat times");
+            }
             PostRaceMenu results(true,true,1);
-            const PostRaceValues result_values={{"CareerStyleDisplayed","1500"},{"StyleStage","2"},{"Tournament","1"}};
+            const PostRaceValues result_values={{"CareerStyleDisplayed","1500"},{"StyleStage","2"}};
             for(unsigned page=0;page<5;++page) {
                 if(page==1)results.update({false,false,true,false});
                 if(page==2)results.update({false,false,true,false});

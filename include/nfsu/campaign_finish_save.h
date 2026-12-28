@@ -45,6 +45,7 @@ inline CareerProfile save_campaign_finish_case(const std::filesystem::path& base
     const auto bank=profile.bank;
     std::string error;
     if(test.event) {
+        profile.magazine_pending|=race.magazine_records;
         record_career_statistics(profile.statistics,career.statistics_track_mask(test.event,test.round),race);
         if(!apply_career_race_result(career,profile,1,places,style,error))throw std::runtime_error(error);
     }else if(!career.intro_won(profile,error))throw std::runtime_error(error);

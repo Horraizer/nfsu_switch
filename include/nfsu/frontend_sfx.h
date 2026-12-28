@@ -20,8 +20,8 @@ inline int magazine_briefing_variant(unsigned event) noexcept {
 enum class FrontendSound { up, down, select, back, left, right, dialog };
 // Original4CD3E0 event/speech-group table6FA738.49BA10 calls it only
 //after a career event victory, never for every ordinary finish or loss.
-inline int post_race_speech(unsigned event,bool won)noexcept {
-    if(!won)return -1;
+inline int post_race_speech(unsigned event,bool won,bool career=true)noexcept {
+    if(!career||!won)return -1;
     constexpr unsigned rows[][2]={{110,5},{109,12},{106,22},{107,45},{76,39},
         {19,49},{22,50},{42,51},{50,54},{63,55},{65,56},{67,57},{73,58},{108,94},{59,19}};
     for(const auto& row:rows)if(row[0]==event)return int(row[1]);
@@ -49,12 +49,15 @@ public:
     void play(FrontendSound cue);
     void reset();
     bool active();
-    void mix(std::int16_t* stereo, std::size_t frames);
+    bool pending(std::uint64_t played_frames);
+    void mix(std::int16_t* stereo, std::size_t frames,std::uint64_t output_end_frame=0);
 private:
     std::mutex mutex_;
     std::array<PcmClip,7> clips_;
     Mixer mixer_;
     std::size_t voice_ = 0;
+    std::uint64_t last_output_frame_=0;
     bool ready_ = false;
+    bool active_locked() const;
 };
 }

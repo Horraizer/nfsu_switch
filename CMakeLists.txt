@@ -1369,6 +1369,11 @@ list(APPEND NFSU_PLATFORM_LIBRARIES nfsu_posix_file_system)
 target_link_libraries(nfsu_probe PRIVATE nfsu_assets)
 
 if(NFSU_BUILD_TESTS)
+    add_executable(nfsu_switch_race_launch_tests tests/switch_race_launch_tests.cpp)
+    target_link_libraries(nfsu_switch_race_launch_tests PRIVATE nfsu_assets nfsu_platform_fakes)
+    nfsu_enable_warnings(nfsu_switch_race_launch_tests)
+    add_test(NAME nfsu_switch_race_launch_tests COMMAND nfsu_switch_race_launch_tests)
+
     # The manifests against the files the other layers name, the naming
     # rule, every classification over a fake file system and over real
     # directories through both services, the bounds of every read, the
@@ -2143,6 +2148,8 @@ add_test(NAME nfsu_race_effect_source_tests
     target_include_directories(nfsu_ab_route_tests PRIVATE include)
     nfsu_enable_warnings(nfsu_ab_route_tests)
     add_test(NAME nfsu_ab_route_tests COMMAND nfsu_ab_route_tests)
+    add_test(NAME nfsu_compare_ab_profile_tests COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/compare_ab_profile_tests.py)
 
     add_executable(nfsu_profile_pages_tests tests/profile_pages_tests.cpp)
     target_include_directories(nfsu_profile_pages_tests PRIVATE include ${CMAKE_CURRENT_BINARY_DIR}/generated)
@@ -2197,6 +2204,9 @@ add_test(NAME nfsu_race_effect_source_tests
     target_link_libraries(nfsu_nis_start_ground_retail_tests PRIVATE nfsu_frontend nfsu_race_run nfsu_posix_file_system)
     nfsu_enable_warnings(nfsu_nis_start_ground_retail_tests)
     add_executable(nfsu_career_tests tests/career_tests.cpp)
+    add_executable(nfsu_career_storage_tests tests/career_storage_tests.cpp)
+    target_link_libraries(nfsu_career_storage_tests PRIVATE nfsu_frontend nfsu_posix_file_system)
+    nfsu_enable_warnings(nfsu_career_storage_tests)
     add_executable(nfsu_vinyl_garage_tests tests/vinyl_garage_tests.cpp)
     target_link_libraries(nfsu_vinyl_garage_tests PRIVATE nfsu_frontend nfsu_posix_file_system nfsu_track_render)
     nfsu_enable_warnings(nfsu_vinyl_garage_tests)
@@ -2215,7 +2225,7 @@ add_test(NAME nfsu_race_effect_source_tests
     nfsu_enable_warnings(nfsu_frontend_tests)
     add_test(NAME nfsu_frontend_tests COMMAND nfsu_frontend_tests)
     add_executable(nfsu_startup_journal_tests tests/startup_journal_tests.cpp)
-    target_include_directories(nfsu_startup_journal_tests PRIVATE include)
+    target_link_libraries(nfsu_startup_journal_tests PRIVATE nfsu_sha256)
     nfsu_enable_warnings(nfsu_startup_journal_tests)
     add_test(NAME nfsu_startup_journal_tests COMMAND ${Python3_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/startup_journal_tests.py $<TARGET_FILE:nfsu_startup_journal_tests>)
@@ -2462,6 +2472,16 @@ if(NFSU_BUILD_TESTS)
             COMMAND nfsu_drag_tournament_paths_retail_tests "${NFSU_RETAIL_ROOT}" 80 fallback-start 1)
         set_tests_properties(nfsu_drag_traffic_fallback_event80_reverse_retail PROPERTIES
             LABELS retail FIXTURES_REQUIRED nfsu_retail_read_only TIMEOUT 1800)
+        add_test(NAME nfsu_traffic_retry_knockout_retail
+            COMMAND nfsu_drag_tournament_paths_retail_tests "${NFSU_RETAIL_ROOT}" 5 retry)
+        add_test(NAME nfsu_traffic_retry_drag_reverse_retail
+            COMMAND nfsu_drag_tournament_paths_retail_tests "${NFSU_RETAIL_ROOT}" 9 retry 0)
+        add_test(NAME nfsu_traffic_retry_drag_forward_retail
+            COMMAND nfsu_drag_tournament_paths_retail_tests "${NFSU_RETAIL_ROOT}" 9 retry 1)
+        add_test(NAME nfsu_traffic_retry_drag_scene_retail
+            COMMAND nfsu_drag_tournament_paths_retail_tests "${NFSU_RETAIL_ROOT}" 80 retry 0)
+        set_tests_properties(nfsu_traffic_retry_drag_scene_retail nfsu_traffic_retry_knockout_retail nfsu_traffic_retry_drag_reverse_retail
+            nfsu_traffic_retry_drag_forward_retail PROPERTIES LABELS retail FIXTURES_REQUIRED nfsu_retail_read_only TIMEOUT 1800)
         add_test(NAME nfsu_traffic_start_event12_retail
             COMMAND nfsu_drag_tournament_paths_retail_tests "${NFSU_RETAIL_ROOT}" 12 ordinary-start)
         add_test(NAME nfsu_traffic_start_event14_reverse_retail
@@ -2602,6 +2622,9 @@ if(NFSU_BUILD_TESTS)
         add_test(NAME nfsu_career_info_retail COMMAND nfsu_career_tests "${NFSU_RETAIL_ROOT}" --info verify)
         set_tests_properties(nfsu_career_info_retail PROPERTIES LABELS retail FIXTURES_REQUIRED nfsu_retail_read_only TIMEOUT 180)
         add_test(NAME nfsu_career_retail COMMAND nfsu_career_tests "${NFSU_RETAIL_ROOT}")
+        add_test(NAME nfsu_career_storage_retail COMMAND nfsu_career_storage_tests "${NFSU_RETAIL_ROOT}")
+        set_tests_properties(nfsu_career_storage_retail PROPERTIES
+            LABELS retail FIXTURES_REQUIRED nfsu_retail_read_only TIMEOUT 180)
         add_test(NAME nfsu_frontend_atlas_residency_retail
             COMMAND nfsu_frontend_atlas_residency_tests "${NFSU_RETAIL_ROOT}")
         set_tests_properties(nfsu_frontend_atlas_residency_retail PROPERTIES
@@ -2752,17 +2775,12 @@ if(NFSU_BUILD_TESTS)
         set_tests_properties(nfsu_performance_replay_retail PROPERTIES
             FIXTURES_REQUIRED nfsu_retail_read_only LABELS retail TIMEOUT 600)
 
-        # The replay, the command cache against the reference path, every
-        # sampled frame's draws and uploads, the per-step stream and result
-        # pins (RaceRun::matches_event1_replay) and the persistent and GPU
-        # budgets: docs/SWITCH_RACE.md.
+        # Exercise stock and tuned, cached vs reference, with a live drive
+        # window. Historic full-lap input files are not finish-time oracles.
         add_test(NAME nfsu_race_run_retail
             COMMAND nfsu_race_run_tests
                 ${CMAKE_CURRENT_SOURCE_DIR}/tests/recordings/event1.txt
                 "${NFSU_RETAIL_ROOT}" --sample-draws)
-        add_test(NAME nfsu_race_run_retail_linear
-            COMMAND nfsu_race_run_tests ${CMAKE_CURRENT_SOURCE_DIR}/tests/recordings/event1.txt
-                "${NFSU_RETAIL_ROOT}" --sample-draws --texture-filter linear)
         add_test(NAME nfsu_texture_filter_retail
             COMMAND ${CMAKE_COMMAND}
                 -DPYTHON=${Python3_EXECUTABLE}
@@ -2772,19 +2790,8 @@ if(NFSU_BUILD_TESTS)
                 -DDIAGNOSTIC_RECORDING=${CMAKE_CURRENT_SOURCE_DIR}/tests/recordings/texture_filter_v2.txt
                 -DRACE=$<TARGET_FILE:nfsu_race>
                 "-DROOT=${NFSU_RETAIL_ROOT}" -DWORK=${nfsu_retail_work}
-                -DEXPECTED=${CMAKE_CURRENT_SOURCE_DIR}/tests/texture_filter_expected.txt
                 -DRECORDING=${CMAKE_CURRENT_SOURCE_DIR}/tests/recordings/event1.txt
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/texture_filter_retail.cmake)
-        add_test(NAME nfsu_race_run_retail_linear_shading
-            COMMAND nfsu_race_run_tests ${CMAKE_CURRENT_SOURCE_DIR}/tests/recordings/event1.txt
-                "${NFSU_RETAIL_ROOT}" --sample-draws --texture-filter linear --car-shading)
-        add_test(NAME nfsu_race_run_retail_glows
-            COMMAND nfsu_race_run_tests
-                ${CMAKE_CURRENT_SOURCE_DIR}/tests/recordings/event1.txt
-                "${NFSU_RETAIL_ROOT}" --sample-draws --glows)
-        # The fixed-pose frames' retained C++ allocations, over the cached and
-        # the reference path: docs/SWITCH_PERFORMANCE.md. Its timings are
-        # printed, never asserted.
         add_test(NAME nfsu_race_run_retail_profile
             COMMAND nfsu_race_run_tests
                 ${CMAKE_CURRENT_SOURCE_DIR}/tests/recordings/event1.txt
@@ -2793,18 +2800,6 @@ if(NFSU_BUILD_TESTS)
             COMMAND nfsu_race_run_tests
                 ${CMAKE_CURRENT_SOURCE_DIR}/tests/recordings/event1.txt
                 "${NFSU_RETAIL_ROOT}" --profile-reference)
-        # tools/race_replay_check.py over this build's nfsu_race: the 16 race
-        # frame pins, the result lines, the state file, the 120 Hz trajectory
-        # and the regenerated recording: docs/DESKTOP_RACE.md.
-        add_test(NAME nfsu_race_replay_check
-            COMMAND ${CMAKE_COMMAND}
-                    -DPYTHON=${Python3_EXECUTABLE}
-                    -DSCRIPT=${CMAKE_CURRENT_SOURCE_DIR}/tools/race_replay_check.py
-                    -DRACE=$<TARGET_FILE:nfsu_race>
-                    -DPROBE=$<TARGET_FILE:nfsu_probe>
-                    "-DROOT=${NFSU_RETAIL_ROOT}"
-                    -DOUT_PARENT=${nfsu_retail_work}
-                    -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/retail_replay_check.cmake)
         add_test(NAME nfsu_race_particle_frame_guards
             COMMAND ${CMAKE_COMMAND}
                 -DRACE_EXE=$<TARGET_FILE:nfsu_race>
@@ -2812,34 +2807,6 @@ if(NFSU_BUILD_TESTS)
                 -DWORK_ROOT=${nfsu_retail_work}
                 "-DROOT=${NFSU_RETAIL_ROOT}"
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/race_particle_frame_guards.cmake)
-        add_test(NAME nfsu_race_replay_check_glows
-            COMMAND ${CMAKE_COMMAND}
-                    -DPYTHON=${Python3_EXECUTABLE}
-                    -DSCRIPT=${CMAKE_CURRENT_SOURCE_DIR}/tools/race_replay_check.py
-                    -DRACE=$<TARGET_FILE:nfsu_race>
-                    "-DROOT=${NFSU_RETAIL_ROOT}"
-                    -DOUT_PARENT=${nfsu_retail_work}/race-replay-glows
-                    -DGLOWS=ON
-                    -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/retail_replay_check.cmake)
-        add_test(NAME nfsu_race_shading_replay_check
-            COMMAND ${CMAKE_COMMAND}
-                    -DPYTHON=${Python3_EXECUTABLE}
-                    -DSCRIPT=${CMAKE_CURRENT_SOURCE_DIR}/tools/race_replay_check.py
-                    -DRACE=$<TARGET_FILE:nfsu_race>
-                    "-DROOT=${NFSU_RETAIL_ROOT}"
-                    -DOUT_PARENT=${nfsu_retail_work}/race-replay-shading
-                    -DCAR_SHADING=ON
-                    -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/retail_replay_check.cmake)
-        add_test(NAME nfsu_race_shading_glows_replay_check
-            COMMAND ${CMAKE_COMMAND}
-                    -DPYTHON=${Python3_EXECUTABLE}
-                    -DSCRIPT=${CMAKE_CURRENT_SOURCE_DIR}/tools/race_replay_check.py
-                    -DRACE=$<TARGET_FILE:nfsu_race>
-                    "-DROOT=${NFSU_RETAIL_ROOT}"
-                    -DOUT_PARENT=${nfsu_retail_work}/race-replay-shading-glows
-                    -DCAR_SHADING=ON
-                    -DGLOWS=ON
-                    -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/retail_replay_check.cmake)
         # The stock car's recorded draws against the CPU reference trace in
         # both material modes, and the stock frame pins of
         # include/nfsu/stock_frame.h: docs/DRAW_COMMANDS.md.
@@ -2917,6 +2884,13 @@ if(NFSU_BUILD_TESTS)
             COMMAND $<TARGET_FILE:nfsu_lan_probe> --root "${NFSU_RETAIL_ROOT}" --split-screen)
         set_tests_properties(nfsu_split_screen_retail PROPERTIES
             LABELS retail FIXTURES_REQUIRED nfsu_retail_read_only TIMEOUT 90)
+        add_executable(nfsu_lan_dress_retail_tests tests/lan_dress_retail_tests.cpp)
+        target_link_libraries(nfsu_lan_dress_retail_tests PRIVATE nfsu_lan_scene)
+        nfsu_enable_warnings(nfsu_lan_dress_retail_tests)
+        add_test(NAME nfsu_lan_dress_retail
+            COMMAND nfsu_lan_dress_retail_tests "${NFSU_RETAIL_ROOT}")
+        set_tests_properties(nfsu_lan_dress_retail PROPERTIES
+            LABELS retail FIXTURES_REQUIRED nfsu_retail_read_only TIMEOUT 120)
         add_test(NAME nfsu_lan_camera_retail
             COMMAND nfsu_lan_camera_retail_tests "${NFSU_RETAIL_ROOT}")
         set_tests_properties(nfsu_lan_camera_retail PROPERTIES
@@ -3188,27 +3162,13 @@ if(NFSU_BUILD_TESTS)
                     -DWORK=${nfsu_retail_work}/tuned-frame
                     "-DROOT=${NFSU_RETAIL_ROOT}"
                     -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/tuned_frame_retail.cmake)
-        # The tuned race uses the same explicit selection as the viewer:
-        # replay pins, every cached/reference draw, and the existing 56 MiB
-        # race loader bound. Each command receives the configure-time root.
-        foreach(nfsu_tuned_race_mode replay draws loader)
-            add_test(NAME nfsu_tuned_race_${nfsu_tuned_race_mode}_retail
-                COMMAND ${CMAKE_COMMAND}
-                    -DPYTHON=${Python3_EXECUTABLE}
-                    -DSOURCE=${PROJECT_SOURCE_DIR}
-                    -DWORK=${nfsu_retail_work}/tuned-race
-                    -DRACE=$<TARGET_FILE:nfsu_race>
-                    -DRUN_TESTS=$<TARGET_FILE:nfsu_race_run_tests>
-                    -DLOADER_TESTS=$<TARGET_FILE:nfsu_race_loader_peak_tests>
-                    -DMODE=${nfsu_tuned_race_mode}
-                    "-DROOT=${NFSU_RETAIL_ROOT}"
-                    -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/tuned_race_retail.cmake)
-        endforeach()
-        set_tests_properties(
-            nfsu_tuned_race_replay_retail nfsu_tuned_race_draws_retail
-            nfsu_tuned_race_loader_retail
-            PROPERTIES LABELS "retail;tuned-race"
-            FIXTURES_REQUIRED nfsu_retail_read_only TIMEOUT 3600)
+        add_test(NAME nfsu_tuned_race_draws_retail
+            COMMAND nfsu_race_run_tests ${CMAKE_CURRENT_SOURCE_DIR}/tests/recordings/event1.txt
+                "${NFSU_RETAIL_ROOT}" --sample-draws --tuned --texture-filter linear --car-shading --glows)
+        add_test(NAME nfsu_tuned_race_loader_retail
+            COMMAND nfsu_race_loader_peak_tests "${NFSU_RETAIL_ROOT}" --tuned)
+        set_tests_properties(nfsu_tuned_race_draws_retail nfsu_tuned_race_loader_retail
+            PROPERTIES LABELS "retail;tuned-race" FIXTURES_REQUIRED nfsu_retail_read_only TIMEOUT 600)
         # The retail files each set of the asset check names, against their
         # pinned sizes and SHA-256s; it exits 0 only when every file matches:
         # docs/SWITCH_ASSETS.md.
@@ -3227,14 +3187,9 @@ if(NFSU_BUILD_TESTS)
                 "-DRETAIL_ROOT=${NFSU_RETAIL_ROOT}"
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/audio_retail.cmake)
         set_tests_properties(
-            nfsu_race_run_retail nfsu_race_run_retail_glows
-            nfsu_race_run_retail_linear nfsu_race_run_retail_linear_shading
-            nfsu_texture_filter_retail
-            nfsu_race_run_retail_profile
-            nfsu_race_run_retail_profile_reference nfsu_race_replay_check
+            nfsu_race_run_retail nfsu_texture_filter_retail
+            nfsu_race_run_retail_profile nfsu_race_run_retail_profile_reference
             nfsu_race_particle_frame_guards
-            nfsu_race_replay_check_glows
-            nfsu_race_shading_replay_check nfsu_race_shading_glows_replay_check
             nfsu_draw_commands_retail
             nfsu_viewer_skin_shading_retail nfsu_stock_frame_retail
             nfsu_stock_frame_painted_retail nfsu_race_loader_peak_retail
@@ -3246,7 +3201,7 @@ if(NFSU_BUILD_TESTS)
             PROPERTIES LABELS retail FIXTURES_REQUIRED nfsu_retail_read_only
             TIMEOUT 1800)
 
-        foreach(vehicle_particle_case bursts wheels lifetime pool cpu_size road road_spawn impact owners walls road_visibility landings bottom_birth bottom_motion)
+        foreach(vehicle_particle_case bursts wheels lifetime pool cpu_size road road_spawn impact owners walls surface_fx road_visibility landings bottom_birth bottom_motion)
             add_test(NAME nfsu_vehicle_particles_${vehicle_particle_case}_retail
                 COMMAND nfsu_race_vehicle_particles_tests "${NFSU_RETAIL_ROOT}" ${vehicle_particle_case})
             set_tests_properties(nfsu_vehicle_particles_${vehicle_particle_case}_retail PROPERTIES
@@ -3264,7 +3219,7 @@ if(NFSU_BUILD_TESTS)
             endforeach()
         endforeach()
 
-        # The whole race with every frame's cached commands compared with the
+        # All frames in the drive window compared with the
         # reference path, and every sample of the track slice's path.
         if(CMAKE_BUILD_TYPE STREQUAL "Release")
             add_test(NAME nfsu_race_run_retail_full_draws

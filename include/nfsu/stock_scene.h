@@ -200,7 +200,7 @@ struct StockSceneReport {
     bool degenerate_wheel_plane = false;
     // Every marker the collector accepts, in its order.
     std::vector<StockMarker> markers;
-    std::array<std::optional<std::array<float,2>>,15> damage_markers{};
+    std::array<std::optional<std::array<float,3>>,15> damage_markers{};
     std::size_t installed = 0;       // slots with a record
     std::size_t overridden = 0;      // installed by an explicit override
     std::size_t with_model = 0;      // of those, slots 0..29

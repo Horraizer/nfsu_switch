@@ -1,10 +1,28 @@
 #pragma once
 #include "nfsu/lan_protocol.h"
+#include "nfsu/drive_button_queue.h"
 #include <cstdint>
 #include <memory>
 #include <string>
 
 namespace nfsu {
+// Host and guest can each publish multiple samples between solver steps.
+// Preserve reset press/release order. All other controls, including trigger
+// pressure, stay at their latest values. The game owns reset eligibility.
+class LanResetInput {
+    DriveButtonQueue edges_{gamepad_button_bit(GamepadButton::select)};
+public:
+    LanResetInput() {
+        GamepadFrame neutral;neutral.pads[0].connected=true;
+        edges_.reset(neutral);edges_.take(neutral);
+    }
+    void observe(const GamepadState& pad) noexcept {
+        GamepadFrame frame;frame.pads[0]=pad;edges_.observe(frame);
+    }
+    GamepadState take(const GamepadState& pad) noexcept {
+        GamepadFrame frame;frame.pads[0]=pad;return edges_.take(frame).pads[0];
+    }
+};
 struct LanAddress {
     std::uint32_t ipv4=0; // Opaque network-byte-order address, never serialized.
     std::uint16_t port=0;
@@ -43,6 +61,7 @@ public:
     bool send_input(const GamepadState&,std::string&,std::uint32_t* sequence=nullptr);
     bool publish(const LanRaceFrame&,std::string&);
     GamepadState remote_input(std::uint64_t now)const noexcept;
+    GamepadState take_remote_input(std::uint64_t now) noexcept;
     // Drain all accepted host steps after poll. Each acknowledgement belongs
     // to that exact snapshot, rather than the newest packet in the batch.
     bool take_snapshot(LanRaceFrame&,std::uint32_t* input_ack=nullptr);
@@ -81,6 +100,7 @@ private:
     std::unique_ptr<Snapshot[]> snapshots_;
     std::size_t snapshot_first_=0,snapshot_count_=0;
     GamepadState remote_;
+    LanResetInput reset_input_;
 };
 // After poll reports peer closure, consume a valid snapshot that it accepted
 // before that bye. A datagram after bye is never accepted by the closed link.

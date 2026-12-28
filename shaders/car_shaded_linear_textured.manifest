@@ -59,6 +59,9 @@ member block=Material name=surface_environment_min type=vec4 offset=144
 member block=Material name=surface_environment_range type=vec4 offset=160
 member block=Material name=surface_gates type=vec4 offset=176
 
+block name=FrontendLight binding=3 stages=vertex size=160
+member block=FrontendLight name=harmonic type=vec4[10] offset=0
+
 # The resolved texture: RenderTexture's decoded top level, sampled at the
 # nearest texel with the coordinate wrapped (wrap_texel).
 texture name=baseTexture binding=0 stage=fragment type=sampler2D filter=linear wrap=repeat

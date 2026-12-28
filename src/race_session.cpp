@@ -45,6 +45,7 @@ bool RaceSession::set_traffic(const std::filesystem::path& root,const std::vecto
     world_track_caches_.resize(4+std::max(std::size_t(6),setup.size()));
     contact_traffic_epochs_.resize(setup.size());
     near_pass_cache_.resize(3+setup.size());
+    if(local_multiplayer())rivals_[0]->near_pass_cache_.resize(near_pass_cache_.size());
     if(!prepare_world_motion(root,error))return false;
     const auto previous_seed=contact_seed_;
     contact_seed_=0x60000000U;
@@ -56,10 +57,12 @@ bool RaceSession::set_traffic(const std::filesystem::path& root,const std::vecto
         return false;
     }
     world_random_=random;
+    next->set_local_players(human_rival_);
     props_=std::move(props);traffic_=std::move(next);return true;
 }
 
-bool RaceSession::recycle_traffic_before_controllers(const AiRoadCursor* human_road,std::string& error) {
+bool RaceSession::recycle_traffic_before_controllers(const AiRoadCursor* human_road,std::string& error,
+                                                     const AiRoadCursor* second_road) {
     if(!traffic_||external_contact_owner_)return true;
     std::array<const VehicleState*,4> racers{{&car()}};
     std::array<const RaceContactBox*,4> shapes{{&contact_box_}};
@@ -69,11 +72,13 @@ bool RaceSession::recycle_traffic_before_controllers(const AiRoadCursor* human_r
         shapes[i+1]=&rivals_[i]->contact_box_;
         ghosts[i+1]=timing_.racers[i+1].permanent_ghost;
     }
-    // Traffic drivers can move at countdown release, but the scatter
-    // manager stays disabled until the start NIS is destroyed at 423611.
-    const bool relocation_held=race_car_held(timing_)||road_scene_seconds_<road_scene_end_;
+    // 423611/47F4C0: the manager starts on scene teardown. The cars
+    // themselves can already be driving during the countdown.
+    const bool relocation_held=race_car_held(timing_)||road_scene_seconds_<road_scene_end_||
+        (traffic_scene_tail_&&!start_scene_finished(traffic_scene_tail_));
     return traffic_->recycle_before_controllers(racers,shapes,ghosts,timing_.step,timing_.now_ticks,
-        next_world_frame_seconds(),relocation_held,progress().wrong_way,human_road,error);
+        next_world_frame_seconds(),relocation_held,progress().wrong_way,human_road,error,
+        human_rival_&&rivals_[0]->progress().wrong_way,second_road);
 }
 
 bool RaceSession::place_road_grid_car(const VehiclePose& pose,std::string& error) {
@@ -285,10 +290,9 @@ bool RaceSession::set_human_rival(const RaceRivalSetup& setup,std::string& error
     if(!set_rivals_impl({setup},error,RacePresentation::player,nullptr))return false;
     auto& guest=*rivals_[0];
     if(local_camera) {
-        if(spec_.drift_mode) {
-            set_player_name("PLAYER 1");
-            guest.set_player_name(setup.name);
-        }
+        set_player_name("PLAYER 1");
+        guest.set_player_name(setup.name);
+        guest.near_pass_cache_.resize(near_pass_cache_.size());
         guest.drag_shift_scale_=drag_shift_scale_;
         if(!guest.set_camera_table(*local_camera,error))return false;
         if(!chase_.set_shared_screen(true)||!guest.chase_.set_shared_screen(true)) {
@@ -307,7 +311,8 @@ bool RaceSession::set_local_crash_cameras(const CrashCameraRoadSource& first,con
         rivals_.front()->set_crash_camera(&second,kCrashCameraDefaultIntensity,track,error);
 }
 bool RaceSession::advance_humans(const std::array<GamepadFrame,2>& input,std::string& error,
-                                const std::array<RaceRivalPlans,2>* drag_plans,RaceSimulationProfile* profile,TimingService* timer) {
+                                const std::array<RaceRivalPlans,2>* drag_plans,RaceSimulationProfile* profile,TimingService* timer,
+                                const std::array<std::optional<AiRoadCursor>,2>& prior_roads) {
     if(!human_rival_||rivals_.size()!=1||planned_rivals_) {
         error="two-human world is not configured";return false;
     }
@@ -324,13 +329,19 @@ bool RaceSession::advance_humans(const std::array<GamepadFrame,2>& input,std::st
         frame.time_us=timing_.step*1000000/60;
         frame.sample_clock_available=false;
     }
-    for(unsigned i=0;i<2;++i)if(timing_.racers.size()>i&&timing_.racers[i].status!=RacerStatus::not_finished) {
-        pads[i].pads[0]={};pads[i].pads[0].connected=true;
-        pads[i].pads[0].buttons=gamepad_button_bit(GamepadButton::trigger_left);
+    for(unsigned i=0;i<2;++i) {
+        const bool terminal=i<timing_.racers.size()&&timing_.racers[i].status!=RacerStatus::not_finished;
+        if(!terminal&&!pads[i].pads[0].forced_stop)continue;
+        // Release real controls (including reverse assist and NOS). The
+        // service brake is imposed after pedal and idle regulation below.
+        for(auto& pad:pads[i].pads)pad={};
+        pads[i].pads[0].connected=true;
+        pads[i].pads[0].forced_stop=true;
     }
     if(traffic_) {
         update_start_stage();
-        if(!start_cinematic()&&!recycle_traffic_before_controllers(nullptr,error))return false;
+        if(!start_cinematic()&&!recycle_traffic_before_controllers(prior_roads[0]?&*prior_roads[0]:nullptr,error,
+                                                                  prior_roads[1]?&*prior_roads[1]:nullptr))return false;
     }
     return advance_impl(&pads[0],nullptr,error,-1,drag_plans?&(*drag_plans)[0]:nullptr,
                         profile,timer,&pads[1],nullptr,drag_plans?&(*drag_plans)[1]:nullptr);
@@ -383,6 +394,7 @@ void RaceSession::select_rival_physics(unsigned selector) {
 void RaceSession::select_rival_physics(unsigned selector,std::int32_t world_clock,
                                       std::uint32_t* world_random) {
     if(physical_selector_==selector)return;
+    if(selector==1)vehicle_.import_wheel_phase(animation_.wheel_phase);
     vehicle_.select_rival_physics(selector,world_clock);
     physical_selector_=selector;
     if(selector==1&&world_random)vehicle_.initialize_gearbox_offsets(*world_random);
@@ -675,8 +687,26 @@ bool RaceCameraWorld::ground(const AiDriverPoint& point,float& z)const {
     z=query_track_ground(world_,{point[0],point[1],point[2]},ground_cache_,hit)?hit.point[2]:0.F;
     return true;
 }
+bool RaceSession::set_loading_elapsed_us(std::uint64_t elapsed_us) {
+    // 80021888..800218FC / 422FE9: both the two-second minimum and the
+    // readiness of the stream and loading picture gate the camera. The
+    // driver replays those world steps under the loading picture. Never
+    // jump the clock or advance traffic and scenery separately.
+    if(!started_||lan_player_||human_rival_||timing_.step||timing_.stage!=RaceStage::none||
+       road_scene_end_<=0||elapsed_us>60000000)return false;
+    const auto ticks=std::int32_t((elapsed_us*kRaceTicksPerSecond+500000)/1000000);
+    const auto begin=kRaceWorldStartTicks+std::max(2*kRaceTicksPerSecond,ticks);
+    const auto shift=[begin](RaceSession& s) {
+        s.cinematic_end_ticks_+=begin-s.cinematic_start_ticks_;
+        s.cinematic_start_ticks_=begin;
+    };
+    shift(*this);
+    for(auto& rival:rivals_)shift(*rival);
+    return true;
+}
 bool RaceSession::skip_start_cinematic() {
     if(!start_cinematic() || !set_race_stage(timing_,RaceStage::countdown,timing_events_))return false;
+    if(traffic_)traffic_->restore_grid_movers();
     // Advance the authored scene to its release frame. The race clock and
     // physics keep their current time, and GO still requires the countdown.
     cinematic_skip_ticks_=std::max(0,cinematic_end_ticks_-timing_.now_ticks);
@@ -692,6 +722,7 @@ void RaceSession::update_start_stage() {
         timing_.now_ticks>=cinematic_end_ticks_;
     if(start_cinematic()&&released) {
         set_race_stage(timing_,RaceStage::countdown,timing_events_);
+        if(traffic_)traffic_->restore_grid_movers();
         road_scene_release_pending_=road_scene_slots_!=0;
     }
 }
@@ -721,7 +752,6 @@ bool RaceSession::start(std::string& error,const VehiclePose* pose,float countdo
     prop_contacts_={};
     if (started_) { error = "race session is one-shot"; return false; }
     crash_windows_damaged_=false;
-    if (!controls_.configure(drag_?default_drag_controls_config():default_drive_controls_config(),spec_.nitrous.installed,error)) return false;
     if (spec_.nitrous.installed &&
         !nitrous_resource_.initialize(spec_.nitrous.capacity_seconds,spec_.nitrous.count)) {
         error="installed nitrous resource refused";return false;
@@ -731,6 +761,9 @@ bool RaceSession::start(std::string& error,const VehiclePose* pose,float countdo
     if (!course_.has_route || !vehicle_.valid() || (!road_grid_placed_&&!vehicle_.start(pose?*pose:course_.start))) {
         error = "race course/vehicle: " + vehicle_.error(); return false;
     }
+    // Keep NOS separate from downshift for any manually shifted vehicle.
+    const bool stick_gears=drag_||car().gearbox==VehicleGearbox::manual;
+    if (!controls_.configure(stick_gears?default_drag_controls_config():default_drive_controls_config(),spec_.nitrous.installed,error)) return false;
     if(!std::isfinite(countdown_step) || countdown_step<=0 || double(countdown_step)*180>=std::numeric_limits<unsigned>::max()) {
         error="invalid grid countdown interval";return false;
     }
@@ -745,7 +778,23 @@ bool RaceSession::start(std::string& error,const VehiclePose* pose,float countdo
     // 422FE9 keeps the world live for two seconds before the road NIS.
     cinematic_start_ticks_=kRaceWorldStartTicks+(road_scene_end_>0?2*kRaceTicksPerSecond:0);
     cinematic_end_ticks_=cinematic_start_ticks_+std::int32_t(std::ceil(cinematic_seconds*kRaceTicksPerSecond));
-    if(!vehicle_.prepare_grid(static_cast<unsigned>(std::ceil(countdown_step*3*60)))) {
+    const auto steps=static_cast<unsigned>(std::ceil(countdown_step*3*60));
+    const auto prepare_body=[&](VehicleTrackSession& body) {
+        // A zero-release scene without car tracks holds the authored grid.
+        // Fit its four wheel heights once, then let the live countdown run.
+        // Settling it in gear first displaces the car and biases wheelspin.
+        if(road_scene_end_>0&&!road_scene_slots_&&cinematic_seconds==0) {
+            auto position=body.state().position;
+            PlayerRigidMatrix axes;
+            std::array<VehicleTrackCast,kVehicleWheelCount> casts;
+            if(body.fit_road_pose(body.state().owner_motion.heading,position,axes,casts,true)) {
+                body.place_start_car(position,axes,false);
+                return body.prepare_grid(0);
+            }
+        }
+        return body.prepare_grid(steps);
+    };
+    if(!prepare_body(vehicle_)) {
         error="grid physical preparation: "+vehicle_.error();return false;
     }
     if(!road_grid_placed_&&physical_selector()==1&&world_random_)
@@ -767,6 +816,7 @@ bool RaceSession::start(std::string& error,const VehiclePose* pose,float countdo
     if(human_rival_)timing_config_.humans=2;
     timing_config_.countdown_step_seconds=countdown_step;
     timing_config_.time_limit_ticks=time_limit_ticks_;
+    split_notices_={};
     if (!start_race_timing(course_.route, timing_config_, timing_, error)) return false;
     if(road_scene_end_==0)
         set_race_stage(timing_, cinematic_seconds>0?RaceStage::prerace:RaceStage::countdown, timing_events_);
@@ -879,6 +929,9 @@ bool RaceSession::advance_impl(const GamepadFrame* pad,const VehicleInput* direc
     if (!started_ || (timing_.outcome != RaceOutcome::running&&!finished_ai&&!finished_human&&!finished_lan)) {
         error = "race session is not running"; return false;
     }
+    // 420E3D runs 426930 before 421137 publishes the next view+4AC.
+    const bool previous_wrong_way=progress().wrong_way;
+    const bool guest_wrong_way=local_multiplayer()&&rivals_[0]->progress().wrong_way;
     crash_camera_.begin_frame(float(real_frame_seconds_));
     if(crash_camera_.consume_damage_reset()) { crash_windows_damaged_=false;vehicle_.clear_panel_damage(); }
     frame_seconds_=external_frame_seconds_>0?external_frame_seconds_:
@@ -1032,26 +1085,33 @@ bool RaceSession::advance_impl(const GamepadFrame* pad,const VehicleInput* direc
     if(pad) {controls_.update(*pad);++work_.pad_updates;}
     else ++work_.direct_updates;
     const DriveFrameState& frame = controls_.frame_state();
-    service_brake_=direct?direct->brake:(frame.brake_from_button?frame.brake_digital:frame.brake_analog);
+    const bool forced_stop=lan_player_&&pad&&pad->pads[0].forced_stop;
+    service_brake_=forced_stop?1:direct?direct->brake:(frame.brake_from_button?frame.brake_digital:frame.brake_analog);
     animation_.braking=service_brake_>0 || (direct?direct->handbrake:frame.handbrake);
     std::array<RaceTimingInput,4> timing_inputs{};
     auto& timing_input=timing_inputs[0];
     stage(&RaceSimulationProfile::drivers);
-    //The world continues traffic motion during racer staging/countdown.
-    //Holding grid cars must not postpone traffic admission/movement until GO.
-    if(!external_contact_owner_) {
-        if(traffic_&&timing_.stage!=RaceStage::prerace) {
-            std::array<const VehicleState*,4> racers{{&car()}};
-            for(unsigned i=0;i<rivals_.size();++i)racers[i+1]=&rivals_[i]->car();
-            const auto begin=profile?timer->now_us():0;
-            std::array<bool,4> ghosts{};
-            for(unsigned i=0;i<racers.size();++i)
-                ghosts[i]=racers[i]&&timing_.racers.at(i).permanent_ghost;
-            std::array<const RaceContactBox*,4> shapes{{&contact_box_}};
-            for(unsigned i=0;i<rivals_.size();++i)shapes[i+1]=&rivals_[i]->contact_box_;
-            if(!traffic_->prepare_frame(racers,timing_.step,error,timing_.now_ticks,world_dt,ghosts,shapes,held_grid)){started_=false;return false;}
-            if(profile)profile->traffic_motion=(timer->now_us()-begin)/1000.0;
-        }
+    // 47F0A7/47F187 and 47F7B3/47F869 park and release the traffic
+    // movers separately from the manager. A fresh countdown has live
+    // traffic. On a same-race retry the hold extends through the countdown.
+    const bool move_traffic=traffic_&&!external_contact_owner_&&timing_.stage!=RaceStage::prerace&&
+        !(restart_traffic_held_&&held_grid);
+    if(move_traffic) {
+        std::array<const VehicleState*,4> racers{{&car()}};
+        for(unsigned i=0;i<rivals_.size();++i)racers[i+1]=&rivals_[i]->car();
+        const auto begin=profile?timer->now_us():0;
+        std::array<bool,4> ghosts{};
+        for(unsigned i=0;i<racers.size();++i)
+            ghosts[i]=racers[i]&&timing_.racers.at(i).permanent_ghost;
+        std::array<const RaceContactBox*,4> shapes{{&contact_box_}};
+        for(unsigned i=0;i<rivals_.size();++i)shapes[i+1]=&rivals_[i]->contact_box_;
+        // Traffic becomes visible to other drivers at countdown, while
+        // the racers are still held on the grid. A skipped intro also
+        // enters countdown directly.
+        const bool traffic_released=timing_.stage==RaceStage::countdown||timing_.stage==RaceStage::racing;
+        if(!traffic_->prepare_frame(racers,timing_.step,error,timing_.now_ticks,world_dt,ghosts,shapes,
+                                    held_grid,traffic_released)){started_=false;return false;}
+        if(profile)profile->traffic_motion=(timer->now_us()-begin)/1000.0;
     }
     const auto advance_rival=[&](std::size_t i) {
         auto& r=*rivals_[i];r.external_frame_seconds_=frame_seconds_;
@@ -1067,14 +1127,13 @@ bool RaceSession::advance_impl(const GamepadFrame* pad,const VehicleInput* direc
                 if(!held_grid)++work_.rival_driver_updates;
             } else if(human_rival_) {
                 r.external_human_drafting_=float(rival_controls[i].drafting);
+                r.external_human_wall_contact_=drag_&&driver_wall_contact(unsigned(i+1)).recent_strong;
                 ok=r.advance_impl(remote_pad,nullptr,error,-1,remote_drag);
             }
             else ok=r.advance(rival_drivers_[i]->sample(r),error);
             if(!ok){error="rival "+std::to_string(i)+": "+error;started_=false;return false;}
         }
         if(r.timing().outcome==RaceOutcome::running || r.timing().step==timing_.step+1) {
-            timing_inputs[i+1].events=r.vehicle_.events().data();
-            timing_inputs[i+1].event_count=r.vehicle_.events().size();
             timing_inputs[i+1].speed=float(speed(r.car()));
         }
         return true;
@@ -1118,9 +1177,13 @@ bool RaceSession::advance_impl(const GamepadFrame* pad,const VehicleInput* direc
             held.throttle=drive_neutral_throttle(float(held.throttle),float(inputs_[kDriveStepsPerFrame-1].throttle),
                 float(car().engine_rpm),spec_.handling.idle_rpm,world_dt);
         if(!direct) {
-            held.nitrous_active=nitrous_engine_.active;
+            held.nitrous_active=!forced_stop&&nitrous_engine_.active;
             held.nitrous_clock=nitrous_clock_;
             held.nitrous_activation_seconds=nitrous_engine_.activation_seconds;
+        }
+        if(forced_stop) {
+            held.throttle=0;held.brake=1;held.shift=VehicleShift::none;
+            held.direction_request=VehicleDirectionRequest::automatic;
         }
         if(recovered) {
             if(!steer_input(held,1,error)) {started_=false;return false;}
@@ -1140,7 +1203,8 @@ bool RaceSession::advance_impl(const GamepadFrame* pad,const VehicleInput* direc
             in.category=p.driver_category;in.route_distance=p.route_distance;
             in.rear_drive_fraction=spec_.handling.rear_drive_fraction;
             in.physical_selector=physical_selector();
-            in.recent_wall_contact=driver_wall_contact(0).recent_strong;
+            in.recent_wall_contact=external_contact_owner_?external_human_wall_contact_:
+                driver_wall_contact(0).recent_strong;
             for(unsigned k=0;k<4;++k){in.contact[k]=s.wheels[k].contact;in.wheel_slip[k]=s.published_wheel_slip[k][0];}
             if(!ai_driver_drag_step(in,world_dt,drag_driver_)) {error="drag human steering refused";return false;}
             //4603D0: real pedals/shift/nitrous, AI road steering. Do not pass
@@ -1168,6 +1232,8 @@ bool RaceSession::advance_impl(const GamepadFrame* pad,const VehicleInput* direc
             for(unsigned k=0;k<4;++k){in.contact[k]=c.wheels[k].contact;in.wheel_slip[k]=c.published_wheel_slip[k][0];}
             if(!ai_driver_ordinary_step(in,world_dt,finish_driver_)){error="finish driver refused";return false;}
             held={};held.race_active=true;held.throttle=finish_driver_.pedals.throttle;held.brake=finish_driver_.pedals.brake;
+            service_brake_=held.brake;
+            animation_.braking=service_brake_>0;
             held.road_steering=true;held.road_angle_word_valid=true;held.road_angle_word=finish_driver_.steering.word;
             held.road_angle=double(static_cast<std::int16_t>(held.road_angle_word))*(6.28318530717958647692/65536);
             held.road_target=held.road_angle;first.shift=VehicleShift::none;
@@ -1240,19 +1306,8 @@ bool RaceSession::advance_impl(const GamepadFrame* pad,const VehicleInput* direc
             if (recovered && track_telemetry_[sample].reset != VehicleTrackReset::none) {
                 steering_state_={}; steering_result_={};
             }
-            for (std::size_t w = 0; w < kVehicleWheelCount; ++w) {
-                double phase = animation_.wheel_phase[w] +
-                    car().wheels[w].spin * solver_dt;
-                while (phase > 3.14159265358979323846)
-                    phase -= 6.28318530717958647692;
-                while (phase < -3.14159265358979323846)
-                    phase += 6.28318530717958647692;
-                animation_.wheel_phase[w] = phase;
-            }
         }
         if(physical_selector()==1)for(unsigned k=solver_slices;k<kDriveStepsPerFrame;++k){inputs_[k]=inputs_[solver_slices-1];track_telemetry_[k]=track_telemetry_[solver_slices-1];}
-        timing_input.events = vehicle_.events().data();
-        timing_input.event_count = vehicle_.events().size();
         timing_input.speed = static_cast<float>(speed(car()));
         const float induction=*std::max_element(spec_.induction.begin(),spec_.induction.end());
         const auto& engine=car().engine;
@@ -1312,7 +1367,7 @@ bool RaceSession::advance_impl(const GamepadFrame* pad,const VehicleInput* direc
     physical[physical_count++]={0,float(car().position.x)+contact_bounds_.radius};
     for(unsigned i=0;i<rivals_.size();++i)
         physical[physical_count++]={i+1,float(rivals_[i]->car().position.x)+rivals_[i]->contact_bounds_.radius};
-    if(traffic_&&!external_contact_owner_&&timing_.stage!=RaceStage::prerace)for(unsigned i=0;i<traffic_->actors().size();++i) {
+    if(move_traffic)for(unsigned i=0;i<traffic_->actors().size();++i) {
         const auto& t=traffic_->actors()[i];if(t.active)
             physical[physical_count++]={i+4,float(t.car.position.x)+t.bounds.radius};
     }
@@ -1363,11 +1418,11 @@ bool RaceSession::advance_impl(const GamepadFrame* pad,const VehicleInput* direc
     }
     if(traffic_&&!external_contact_owner_)traffic_->finish_frame();
     if(profile)profile_start=timer->now_us();
-    const bool traffic_start_contacts=held_grid&&road_scene_end_>0&&traffic_&&
+    const bool traffic_start_contacts=move_traffic&&held_grid&&road_scene_end_>0&&
         !traffic_->actors().empty()&&!start_cinematic();
     if(!external_contact_owner_&&(!held_grid||traffic_start_contacts)) {
         // Traffic bodies can collide while the racing drivers still hold
-        // the brake. Only the NIS motion phase parks those bodies.
+        // the brake, provided the traffic movers have been released.
         if(!resolve_world_contacts(previous_poses,previous_resets,error,profile,timer,nullptr,
                                    traffic_start_contacts))return false;
     }
@@ -1376,6 +1431,10 @@ bool RaceSession::advance_impl(const GamepadFrame* pad,const VehicleInput* direc
         //pre-world velocity. Nested rival advances do not publish early.
         const auto publish_acceleration=[&](RaceSession& actor,unsigned i) {
             actor.track_telemetry_.back().model.bottom_out_impulse=actor.car().bottom_out_impulse;
+            // 478B1A publishes the physical angle after the final solve.
+            if(!held_grid&&actor.physical_selector()==1)
+                for(std::size_t w=0;w<kVehicleWheelCount;++w)
+                    actor.animation_.wheel_phase[w]=actor.car().wheels[w].phase;
             const bool reset=actor.telemetry().resets!=previous_resets[i];
             actor.vehicle_.publish_world_acceleration(reset?actor.car().velocity:
                 previous_poses[i].velocity,world_dt);
@@ -1398,6 +1457,10 @@ bool RaceSession::advance_impl(const GamepadFrame* pad,const VehicleInput* direc
         };
         publish_distance(*this);
         for(auto& rival:rivals_)publish_distance(*rival);
+        // 420B40 recycles traffic before this frame's human controllers.
+        // Publish the completed lanes for the next pass, never the next input.
+        if(traffic_&&drag_&&plans)traffic_->set_drag_lanes(
+            plans->human_drag_lane,remote_drag?remote_drag->human_drag_lane:-1);
         //420E51 updates animation movers after contact/426930 publication;
         //4281E0 then admits train release for the NEXT world frame.
         if(!advance_world_motion(world_dt,plans?plans->human_drag_lane:-1,error,
@@ -1405,16 +1468,66 @@ bool RaceSession::advance_impl(const GamepadFrame* pad,const VehicleInput* direc
             started_=false;return false;
         }
     }
+    // 421137 runs the view after both shared contact branches. A contact
+    // can republish support, heading and speed. Bind event storage only
+    // after inserting the final direction transition, which may reallocate.
+    const auto bind_progress=[&](RaceSession& actor,unsigned i) {
+        if(!external_contact_owner_)actor.vehicle_.publish_world_direction();
+        const auto& events=actor.vehicle_.events();
+        timing_inputs[i].events=events.data();
+        timing_inputs[i].event_count=events.size();
+    };
+    if(!held_grid) {
+        bind_progress(*this,0);
+        for(std::size_t i=0;i<rivals_.size();++i) {
+            auto& r=*rivals_[i];
+            if(r.timing().outcome==RaceOutcome::running || r.timing().step==timing_.step+1)
+                bind_progress(r,unsigned(i+1));
+        }
+    }
     stage(&RaceSimulationProfile::contacts);
     timing_events_.clear();
     if(!finish_probe_events_.empty())
         timing_inputs[0]={finish_probe_events_.data(),finish_probe_events_.size(),55.F};
     auto frame_timing=timing_config_;frame_timing.ticks_per_step=std::int32_t(world_dt*4000.F+.5F);
-    if(lap_knockout_)update_standings();
+    unsigned retirements=0;
+    if(drag_)for(unsigned i=0;i<timing_.racers.size();++i) {
+        if(timing_.racers[i].status!=RacerStatus::not_finished)continue;
+        const auto& state=i?rival(i-1).car():car();
+        timing_inputs[i].drag_totalled=state.drag_totalled;
+        timing_inputs[i].drag_blown=state.engine.blown;
+        if(state.drag_totalled||state.engine.blown)++retirements;
+    }
+    if(lap_knockout_||retirements>1)update_standings();
+    // Both the two-human world and its nested guest have lan_player_ set.
+    // Only the owner has rivals and assigns the shared finish places.
+    const auto* previous_standings=!lap_knockout_&&!rivals_.empty()?&standings_:nullptr;
     if (!step_race_timing(course_.route, frame_timing, timing_, timing_inputs.data(),
-                          timing_events_, error,lap_knockout_?standings_.order.data():nullptr)) { started_ = false; return false; }
+                          timing_events_, error,lap_knockout_?standings_.order.data():nullptr,
+                          previous_standings)) { started_ = false; return false; }
+    // The guest's nested timing step preceded the shared contact pass.
+    // Mirror the world's final view state in its own HUD clock.
+    for(std::size_t i=0;i<rivals_.size();++i) {
+        auto& nested=rivals_[i]->timing_.racers[0];
+        const auto& world=timing_.racers[i+1];
+        nested.wrong_way=world.wrong_way;
+        nested.wrong_way_since=world.wrong_way_since;
+        nested.wrong_way_steps=world.wrong_way_steps;
+        if(human_rival_&&drag_&&world.status!=RacerStatus::not_finished) {
+            // A shared contact can retire the guest after its own step.
+            // The world alone decides the result and the final NOS tick.
+            auto& guest=*rivals_[i];
+            nested.status=world.status;nested.position=world.position;
+            nested.finish_valid=world.finish_valid;nested.finish_ticks=world.finish_ticks;
+            nested.finish_step=world.finish_step;
+            guest.timing_.outcome=RaceOutcome::finished;
+            guest.nitrous_resource_.stop(guest.nitrous_clock_);
+            guest.nitrous_engine_.active=false;
+        }
+    }
     finish_probe_events_.clear();
     if(held_grid && !race_car_held(timing_)) {
+        if(traffic_)traffic_->restore_grid_movers();
         if(!vehicle_.release_grid_engine(drag_,drag_category_,drag_shift_scale_)) {
             started_=false;error="grid force preparation refused";return false;
         }
@@ -1427,28 +1540,13 @@ bool RaceSession::advance_impl(const GamepadFrame* pad,const VehicleInput* direc
         }
     }
     update_standings();
-    if(drag_&&timing_.go_valid) {
-        //435570: totalled reason7 takes precedence over engine reason6.
-        // Both receive the last unoccupied place, without a timed finish.
-        for(unsigned i=0;i<timing_.racers.size();++i) {
-            auto& row=timing_.racers[i];
-            const auto& failed_car=i?rival(i-1).car():car();
-            if((!failed_car.drag_totalled&&!failed_car.engine.blown)||row.status!=RacerStatus::not_finished)continue;
-            int place=int(timing_.racers.size());
-            for(;place>0;--place) {
-                bool occupied=false;
-                for(const auto& r:timing_.racers)occupied=occupied||r.position==place;
-                if(!occupied)break;
-            }
-            row.status=failed_car.drag_totalled?RacerStatus::totalled:RacerStatus::blown_engine;row.position=place;
-            row.finish_valid=false;row.finish_step=timing_.step;
-        }
-        const bool ended=timing_.racers[0].status!=RacerStatus::not_finished;
-        if(ended&&(!human_rival_||timing_.racers[1].status!=RacerStatus::not_finished))
-            timing_.outcome=RaceOutcome::finished;
+    if(!drag_&&!spec_.drift_mode) {
+        for(unsigned i=0;i<(human_rival_?2U:1U);++i)
+            split_notices_[i].update(gap_map_,gap_actors_,standings_,i,timing_);
     }
     if ((race_car_held(timing_)&&timing_.stage!=RaceStage::countdown) ||
-        timing_.outcome!=RaceOutcome::running) {
+        timing_.outcome!=RaceOutcome::running ||
+        (lan_player_&&timing_.racers[0].status!=RacerStatus::not_finished)) {
         nitrous_resource_.stop(nitrous_clock_);nitrous_engine_.active=false;
     }
     if(road_scene_slots_&&(start_cinematic()||road_scene_release_pending_)) {
@@ -1472,6 +1570,7 @@ bool RaceSession::advance_impl(const GamepadFrame* pad,const VehicleInput* direc
                     actor.vehicle_.publish_start_car_speeds(!release);
                     return true;
                 }
+                actor.vehicle_.import_wheel_phase(actor.animation_.wheel_phase);
                 actor.vehicle_.place_start_car(pose.position,pose.axes,!release,steering);
                 ++actor.cinematic_placements_;
                 return true;
@@ -1499,17 +1598,18 @@ bool RaceSession::advance_impl(const GamepadFrame* pad,const VehicleInput* direc
     // ends from this clock, even when A skipped directly to release.
     if(timing_.stage!=RaceStage::none&&road_scene_seconds_<road_scene_end_)
         road_scene_seconds_+=world_dt;
-    if(!(shared_local_camera_&&spec_.drift_mode&&external_contact_owner_))update_style();
-    if(human_rival_&&spec_.drift_mode)rivals_[0]->update_style(&pair_frame_,1);
+    // Both local drivers score once, after the shared order and contacts settle.
+    if(!(shared_local_camera_&&external_contact_owner_))update_style();
+    if(local_multiplayer())rivals_[0]->update_style(this,1);
     visual_frames_+=frame_seconds_/kDriveFrameSeconds;
     // Both local views consume the pose and acceleration after the shared
     // contact pass, including impacts applied while advancing the other car.
     if(!external_contact_owner_||!shared_local_camera_) {
         if(!update_race_camera(telemetry().resets!=previous_resets[0],plans&&
-            timing_.outcome==RaceOutcome::finished&&crash_camera_.event()!=0,error))return false;
+            timing_.outcome==RaceOutcome::finished&&crash_camera_.event()!=0,previous_wrong_way,error))return false;
         if(human_rival_&&shared_local_camera_) {
             auto& guest=*rivals_[0];
-            if(!guest.update_race_camera(guest.telemetry().resets!=previous_resets[1],false,error))return false;
+            if(!guest.update_race_camera(guest.telemetry().resets!=previous_resets[1],false,guest_wrong_way,error))return false;
         }
     }
     record_dirty_=true;
@@ -1517,7 +1617,7 @@ bool RaceSession::advance_impl(const GamepadFrame* pad,const VehicleInput* direc
     return true;
 }
 
-bool RaceSession::update_race_camera(bool reset,bool finishing,std::string& error) {
+bool RaceSession::update_race_camera(bool reset,bool finishing,bool previous_wrong_way,std::string& error) {
     if(presentation_==RacePresentation::player&&controls_.frame_state().camera)
         chase_.next_pov(spec_.drift_mode);
     if((crash_source_||shared_local_camera_)&&timing_.stage==RaceStage::racing)
@@ -1532,8 +1632,8 @@ bool RaceSession::update_race_camera(bool reset,bool finishing,std::string& erro
         // 42DA40 permits the follow-up while the world is still driving.
         // A terminal session with no post-finish driver must release the view.
         ChaseCameraView cinematic;
-        if(crash_camera_.update(timing_.step_ticks,timing_.step-1,allowed,car(),spec_.handling,float(animation_.wheel_phase[0]),
-            progress().coordinate.fraction*100.F,*crash_source_,camera_world_,view_,cinematic,finishing)) {
+        if(crash_camera_.update(timing_.step_ticks,timing_.step-1,allowed,car(),spec_.handling,car().wheels[0].phase,
+            progress().coordinate.fraction*100.F,*crash_source_,camera_world_,view_,cinematic,finishing,previous_wrong_way)) {
             cinematic.pov=chase_.pov();
             view_=cinematic;
             cinematic_active=true;
@@ -1776,7 +1876,10 @@ bool RaceSession::resolve_world_contacts(const std::array<RaceContactPose,4>& pr
         for(std::size_t cursor=0;cursor<scan.size();++cursor) {
             const unsigned a=scan[cursor];
             const auto& body=bodies[a];
-            if(body.prop&&body.prop->expired)continue;
+            // 420487 and 4205B5/420602 test the initiator's active flag.
+            // Proxies start asleep (596891). They remain targets and an
+            // impact can wake them for a rescan in this step (597C9D).
+            if(body.prop&&(body.prop->expired||!body.prop->awake))continue;
             others.clear();
             {
                 if(!body.object) {
@@ -1996,6 +2099,7 @@ bool RaceSession::resolve_world_contacts(const std::array<RaceContactPose,4>& pr
             ContactRecord* record;std::size_t polygon;
             RaceSession* world;
             bool fixed_world[2]{};
+            float local_interval[2]{};
         };
         RefreshOwner refresh{{a<4?&actors[a]->vehicle_:nullptr,b<4?&actors[b]->vehicle_:nullptr},
             {published_a,b<body_limit?*bodies[b].state:VehicleState{}},traffic_.get(),{a,b},&error,contact_component_interval_,
@@ -2004,6 +2108,11 @@ bool RaceSession::resolve_world_contacts(const std::array<RaceContactPose,4>& pr
         refresh.fixed_world[1]=b<body_limit&&bodies[b].object;
         for(unsigned k=0;k<2;++k) {
             const auto index=k?b:a;
+            // Seed once per participant, including object and car contacts.
+            // The first refresh can zero the interval at a suspension stop.
+            // A second refresh for this same contact must see that update.
+            if(shared_local_camera_ && index<2)
+                refresh.local_interval[k]=refresh.session[k]->last_component_interval();
             if(index<body_limit&&bodies[index].object) {
                 context.body_names[k]=bodies[index].object->type;
                 context.physical_selectors[k]=0;
@@ -2013,7 +2122,11 @@ bool RaceSession::resolve_world_contacts(const std::array<RaceContactPose,4>& pr
         context.refresh=[](void* opaque,unsigned slot,VehicleState& sampled) {
             auto& owner=*static_cast<RefreshOwner*>(opaque);
             if(owner.fixed_world[slot])return true;
-            if(owner.session[slot])return owner.session[slot]->refresh_contact(sampled,&owner.published[slot],owner.interval);
+            if(owner.session[slot]) {
+                auto& interval=owner.world->shared_local_camera_ && owner.ids[slot]<2 ?
+                    owner.local_interval[slot] : owner.interval;
+                return owner.session[slot]->refresh_contact(sampled,&owner.published[slot],interval);
+            }
             if(owner.prop[slot]) {
                 auto& prop=*owner.prop[slot];
                 prop.contact_count=0;
@@ -2091,18 +2204,19 @@ bool RaceSession::resolve_world_contacts(const std::array<RaceContactPose,4>& pr
             }
             if(ok&&contact.applied) {
                 ++pair_impulses_;
-                if(moving==0) {
+                if(moving==0||(moving==1&&local_multiplayer())) {
+                    auto& driver=*actors[moving];
                     const auto& before=refresh.published[moving==a?0:1];
-                    if(crash_source_) {
+                    if(driver.crash_source_) {
                         const auto& j=contact.impulse;
                         const float magnitude=std::min(50.F,float(vehicle_sqrt((j[0]*j[0]+j[1]*j[1])+j[2]*j[2])));
                         // 4663A0 only admits two kind0 cars for the roadside shot.
-                        crash_camera_.contact(magnitude,before.collision_state==0&&car().collision_state==1,tick,
-                            false,before,progress().coordinate.fraction*100.F,*crash_source_,camera_world_);
+                        driver.crash_camera_.contact(magnitude,before.collision_state==0&&driver.car().collision_state==1,tick,
+                            false,before,driver.progress().coordinate.fraction*100.F,*driver.crash_source_,driver.camera_world_);
                     }
                     if(contacts.count<contacts.pairs.size()) {
                         auto& observation=contacts.pairs[contacts.count++];
-                        observation={0,0x40000000U|(fixed-object_begin),contact,++audio_order,4};
+                        observation={moving,0x40000000U|(fixed-object_begin),contact,++audio_order,4};
                         observation.slide_mps=context.record.tangent_speed;
                         if(moving==b) {
                             for(auto& v:observation.contact.impulse)v=-v;
@@ -2178,12 +2292,15 @@ bool RaceSession::resolve_world_contacts(const std::array<RaceContactPose,4>& pr
                 if(a==0||b==0)notify_camera(*this,a==0?published_a:published_b);
                 if(shared_local_camera_&&(a==1||b==1))
                     notify_camera(*rivals_.front(),a==1?published_a:published_b);
-                if(style_.ready()&&!spec_.drift_mode&&timing_.stage==RaceStage::racing&&
-                   timing_.outcome==RaceOutcome::running&&
-                   ((a==0&&b>=4)||(b==0&&a>=4))&&context.record.magnitude_sum>=5&&
+                const auto driver_id=a>=4?b:a;
+                if(!spec_.drift_mode&&timing_.stage==RaceStage::racing&&timing_.outcome==RaceOutcome::running&&
+                   (driver_id==0||(local_multiplayer()&&driver_id==1))&&(a>=4||b>=4)&&context.record.magnitude_sum>=5&&
                    double(static_cast<std::int32_t>(tick-context.record.creation_tick))*double(.00025F)<=double(.10000000149011612F)) {
-                    style_.trigger(15,std::min(context.record.magnitude_sum/40.F,1.F),timing_.now_ticks);
-                    near_miss_.impact(timing_.now_ticks);style_.break_chain(22);
+                    auto& owner=driver_id?*rivals_[0]:*this;
+                    if(owner.style_.ready()) {
+                        owner.style_.trigger(15,std::min(context.record.magnitude_sum/40.F,1.F),timing_.now_ticks);
+                        owner.near_miss_.impact(timing_.now_ticks);owner.style_.break_chain(22);
+                    }
                 }
                 ++pair_impulses_;
                 if(a>=4)RaceTraffic::contact(traffic_->contact_actors()[a-4],b,contact.impulse,timing_.step,&context.record);
@@ -2271,7 +2388,7 @@ bool RaceSession::resolve_world_contacts(const std::array<RaceContactPose,4>& pr
 bool RaceSession::prepare_style(const std::filesystem::path& root,std::string& error,unsigned event,
                                 bool virtual_opponents) {
     if(started_){error="style must be prepared before start";return false;}
-    if(!style_.load(root,error,spec_.drift_mode))return false;
+    if(!style_.load(root,error,spec_.drift_mode,is_time_trial()))return false;
     if(spec_.drift_mode) {
         float area=0,grip=0;
         if(!ai_setup_performance(spec_.handling,area,grip)||!drift_reference_speed(spec_.handling,drift_reference_speed_)) {
@@ -2283,8 +2400,10 @@ bool RaceSession::prepare_style(const std::filesystem::path& root,std::string& e
     style_shortcuts_.assign(course_.track.zones.size(),false);
     return true;
 }
-void RaceSession::update_style(const RacePairFrame* shared_contacts,unsigned actor) {
+void RaceSession::update_style(const RaceSession* shared_world,unsigned actor) {
     if(!style_.ready())return;
+    const auto& world=shared_world?*shared_world:*this;
+    const auto& contacts=world.pair_frame_;
     if(timing_.stage==RaceStage::countdown) {
         style_.update(timing_.now_ticks,float(frame_seconds_));
         return;
@@ -2295,8 +2414,14 @@ void RaceSession::update_style(const RacePairFrame* shared_contacts,unsigned act
     s.now=timing_.now_ticks;s.seconds=float(frame_seconds_);
     s.racing=true;s.finished=timing_.outcome==RaceOutcome::finished;
     s.race_seconds=float(timing_.now_ticks-timing_.race_start_ticks)*.00025F;
-    s.racers=unsigned(rivals_.size()+1);s.position=player_position();
-    s.new_checkpoint=timing_.racers[0].new_checkpoint;s.new_lap=timing_.racers[0].new_lap;
+    s.racers=unsigned(world.rivals_.size()+1);
+    s.position=shared_world?world.standings().position(actor):player_position();
+    const auto& racer=world.timing_.racers[actor];
+    s.new_checkpoint=racer.new_checkpoint;s.new_lap=racer.new_lap;
+    s.valid_finish=racer.finish_valid&&racer.status==RacerStatus::normal_completion;
+    if(world.is_time_trial())
+        s.trial_ticks_left=racer.finish_valid?world.time_limit_ticks()-racer.finish_ticks:0;
+    if(world.local_multiplayer())s.finished=racer.status!=RacerStatus::not_finished;
     s.speed=c.owner_speeds.magnitude;s.forward_speed=c.owner_speeds.forward;
     s.support=c.published_support;s.up_z=float(1-2*(q.x*q.x+q.y*q.y));
     const auto heading=track_angle(float(1-2*(q.y*q.y+q.z*q.z)),float(2*(q.x*q.y+q.w*q.z)));
@@ -2305,6 +2430,11 @@ void RaceSession::update_style(const RacePairFrame* shared_contacts,unsigned act
     s.heading_degrees=heading*(360.F/65536);s.yaw_rate=float(c.angular_velocity.z);
     // The existing solver publishes impulses in original t*m/s units. Contact
     // admission is the port hull/SAT adapter, not the original contact list.
+    // Car pairs retain broad-phase order. A prop or track index in the
+    // second slot is not a driver ID, even if its number happens to match.
+    const auto involves=[actor](const RacePairObservation& p) {
+        return p.first==actor||(p.other_kind==0&&p.second==actor);
+    };
     const auto strong=[](double x,double y,double z){return x*x+y*y+z*z>100;};
     for(const auto& t:track_telemetry_) {
         if(t.reset!=VehicleTrackReset::none)s.impact=true;
@@ -2314,9 +2444,10 @@ void RaceSession::update_style(const RacePairFrame* shared_contacts,unsigned act
             if((j.x*j.x+j.y*j.y>j.z*j.z || s.up_z<=.8F || !s.support) && strong(j.x,j.y,j.z))s.impact=true;
         }
     }
-    for(std::size_t i=0;i<pair_frame_.count;++i) {
-        const auto& p=pair_frame_.pairs[i];const auto& j=p.contact.impulse;
-        if(p.first==0 && p.contact.applied && strong(j[0],j[1],j[2]))s.impact=true;
+    for(std::size_t i=0;i<contacts.count;++i) {
+        const auto& p=contacts.pairs[i];const auto& j=p.contact.impulse;
+        if(involves(p)&&
+           p.contact.applied && strong(j[0],j[1],j[2]))s.impact=true;
     }
     if(!s.support) {
         const auto ground=TrackVehicleGround(course_.world).cast(c.position,{0,0,-1},100);
@@ -2331,6 +2462,7 @@ void RaceSession::update_style(const RacePairFrame* shared_contacts,unsigned act
         s.shortcut=!style_shortcuts_[i];style_shortcuts_[i]=true;break;
     }
     if(spec_.drift_mode) {
+        if(drift_.finished())return;
         DriftDrivingSample d;d.now=s.now;d.seconds=s.seconds;d.finished=s.finished;
         if(shared_local_camera_)d.finished=timing_.racers[0].status!=RacerStatus::not_finished;
         d.motion.speed=s.speed;d.motion.yaw=s.yaw_rate;d.motion.grade=drift_class_;
@@ -2353,18 +2485,20 @@ void RaceSession::update_style(const RacePairFrame* shared_contacts,unsigned act
                 d.impact_strength=strength;d.wall_impact=true;
             }
         }
-        const auto& contacts=shared_contacts?*shared_contacts:pair_frame_;
         for(std::size_t i=0;i<contacts.count;++i) {
             const auto& pair=contacts.pairs[i];const auto& j=pair.contact.impulse;
             const float strength=float(std::sqrt(j[0]*j[0]+j[1]*j[1]+j[2]*j[2]));
-            if((pair.first==actor||(shared_local_camera_&&pair.other_kind==0&&pair.second==actor))&&
+            if(involves(pair)&&
                pair.contact.applied&&strength>=5) {
                 d.impact_strength=strength;d.wall_impact=pair.other_kind!=0;
             }
         }
         drift_.update(style_,d);
         if(drift_.reset_requested())vehicle_.request_reset();
-        drift_competition_.update(course_.track,course_.route.reverse,point,progress().max_lap,style_.item(0).total);
+        // The terminal point is already past the line. Publish the banked
+        // player chain once without admitting a new lap of virtual zones.
+        if(d.finished)drift_competition_.publish_player(style_.item(0).total);
+        else drift_competition_.update(course_.track,course_.route.reverse,point,progress().max_lap,style_.item(0).total);
         return;
     }
     s.drafting=drafting_;
@@ -2375,20 +2509,22 @@ void RaceSession::update_style(const RacePairFrame* shared_contacts,unsigned act
     const auto add_pass=[&](unsigned id,const VehicleState& other,const VehicleSpec& spec,const RaceContactBox& box,std::uint64_t epoch) {
         const double dx=c.position.x-other.position.x,dy=c.position.y-other.position.y,dz=c.position.z-other.position.z;
         if(dx*dx+dy*dy+dz*dz>400)return;
-        const auto identity=(epoch<<8)|id;
+        // The guest tracks actor zero in slot zero of its own cache.
+        const unsigned key=id? id:1;
+        const auto identity=(epoch<<8)|key;
         const double vx=c.velocity.x-other.velocity.x,vy=c.velocity.y-other.velocity.y,vz=c.velocity.z-other.velocity.z;
         const float relative=float(std::sqrt(vx*vx+vy*vy+vz*vz));
         if(s.speed<=20.116228103637695F||(!near_miss_.tracks(identity)&&relative<=40.23245620727539F))return;
-        RaceHullQuery query;if(!query_race_hulls(c,spec_,contact_box_,other,spec,box,query,&near_pass_cache_[id-1]))return;
-        bool contact=false;for(const auto& pair:world_contact_pairs_)if(pair.cars()&&pair.record.active&&
-            ((pair.a==0&&pair.b==id)||(pair.b==0&&pair.a==id))){contact=true;break;}
+        RaceHullQuery query;if(!query_race_hulls(c,spec_,contact_box_,other,spec,box,query,&near_pass_cache_[key-1]))return;
+        bool contact=false;for(const auto& pair:world.world_contact_pairs_)if(pair.cars()&&pair.record.active&&
+            ((pair.a==actor&&pair.b==id)||(pair.b==actor&&pair.a==id))){contact=true;break;}
         passes[pass_count++]={identity,float(query.distance),relative,contact};
     };
+    if(shared_world&&!world.actor_ghost(0))add_pass(0,world.car(),world.spec_,world.contact_box_,0);
     for(unsigned i=0;i<rivals_.size();++i)if(!actor_ghost(i+1))add_pass(i+1,rivals_[i]->car(),rivals_[i]->spec_,rivals_[i]->contact_box_,0);
-    if(traffic_)for(unsigned i=0;i<traffic_->contact_actors().size();++i){const auto& t=traffic_->contact_actors()[i];
-        if(t.active)add_pass(4+i,t.car,t.setup.spec,t.box,contact_traffic_epochs_[i]);}
-    near_miss_.update(style_,s.now,s.speed,passes.data(),pass_count);
-    style_driving_.update(style_,s);
+    if(world.traffic_)for(unsigned i=0;i<world.traffic_->contact_actors().size();++i){const auto& t=world.traffic_->contact_actors()[i];
+        if(t.active)add_pass(4+i,t.car,t.setup.spec,t.box,world.contact_traffic_epochs_[i]);}
+    style_driving_.update_with_passes(style_,s,near_miss_,passes.data(),pass_count);
 }
 
 const std::vector<std::uint8_t>& RaceSession::record() const {
@@ -3224,7 +3360,10 @@ GamepadFrame RaceRouteDriver::sample(const RaceSession& session) {
                 // saturated and the car donuts in place.
                 ++recovering_;
                 const double face = (fx*dx + fy*dy)/std::max(distance,1.0);
-                if ((face > 0.5 && recovering_ > 20) || recovering_ > 90) {
+                // At six ticks per sample the first twenty samples already
+                // give reverse two seconds. If the rear has hit a wall,
+                // holding reverse for another seven seconds cannot turn us.
+                if (((face > 0.5 || v < 0.5) && recovering_ > 20) || recovering_ > 90) {
                     recovering_ = 0; stuck_ = 0;
                 } else {
                     // In reverse, lock opposite to the side the target sits

@@ -1,10 +1,15 @@
 #include "nfsu/career.h"
+#include "career_vinyl.h"
+#include "career_fitment.h"
 #include "nfsu/career_ride.h"
 #include "nfsu/car_assets.h"
 #include "nfsu/texture.h"
 #include "nfsu/sha256.h"
 #include "nfsu/ai_powertrain.h"
 #include "nfsu/frontend_preset.h"
+#include "nfsu/m3_gtr.h"
+#include "nfsu/m3_handling.h"
+#include "nfsu/race_setup.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -34,9 +39,9 @@ bool refuse(std::string& error,const char* why){error=why;return false;}
 }
 #include "career_info.inc"
 std::array<unsigned,4> CareerTournament::totals()const noexcept {
-    constexpr unsigned points[]={0,8,6,4,2};std::array<unsigned,4> result{};
+    std::array<unsigned,4> result{};
     for(unsigned r=0;r<std::min(round,unsigned(places.size()));++r)for(unsigned actor=0;actor<4;++actor)
-        if(places[r][actor]>=1&&places[r][actor]<=4)result[actor]+=points[places[r][actor]];
+        result[actor]+=points_for_place(places[r][actor]);
     return result;
 }
 std::array<unsigned,4> CareerTournament::order()const noexcept {
@@ -68,7 +73,16 @@ bool CareerCatalog::load(const std::filesystem::path& root,std::string& error) {
             return refuse(error,"career retail identity mismatch");
         const auto info_tracks=parse_track_info_table(global.data(),global.size());
         if(!info_tracks.ok())return refuse(error,"career statistics track table unavailable");
-        for(const auto& track:info_tracks.records)next.statistics_track_masks_[track.number]=track.mode_mask;
+        for(const auto& track:info_tracks.records) {
+            next.statistics_track_masks_[track.number]=track.mode_mask;
+            // 4AA10B: forward and reverse use different TrackInfo records.
+            const auto* raw=global.data()+track.offset;
+            auto& records=next.magazine_records_[track.number];
+            for(unsigned reverse=0;reverse<2;++reverse) {
+                std::memcpy(&records[reverse].milliseconds,raw+0x80-4*reverse,4);
+                records[reverse].drift_points=int(u32(raw+0x88-4*reverse));
+            }
+        }
         RaceChunkPayload ranks;
         if(!find_race_chunk(image.data(),image.size(),0x34a03,ranks,issues)||ranks.end-ranks.begin!=6400)
             return refuse(error,"original ranking table bounds");
@@ -161,6 +175,7 @@ bool CareerCatalog::load(const std::filesystem::path& root,std::string& error) {
             0x74c345eeU,0x3f59e16eU,0xe855761aU,0x2ce41d89U,0x269a1649U,0xfcfe55f5U,
             0x49250a46U,0x0e67ada1U,0x994ac061U,0xfdc2f7d9U,0x35d89f9cU,0x78eff98fU,0x32429d3dU})
             next.info_labels_[hash]=text(hash);
+        next.completion_message_=text(0xb0e803e8U); // 4EAEA2, GenericOKDialogMedium
         next.event_loss_message_=text(0x91f8c75dU); // 49E740
         // Native 49E400 / 6FBA08: event cover text in magazine-key order.
         constexpr unsigned event_cover_messages[]={0x50e70065U,0x98f01a84U,0x71372a28U,
@@ -259,6 +274,18 @@ bool CareerCatalog::load(const std::filesystem::path& root,std::string& error) {
                 next.bonus_cars_.push_back(std::move(bonus));
             }
         }
+        // Keep the optional addon out of the retail car and reward tables.
+        // Only Quick Race and a separately validated NG+ profile can select it.
+        if(m3_pack_available(root)) {
+            next.m3_garage_=m3_garage(root);
+            StockParts stock;
+            if(!select_stock_parts(next.tuning_.parts(),kM3Carrier,stock,error))return false;
+            CareerBonusCar bonus;
+            bonus.car=kM3Carrier;bonus.preset=kM3Preset;bonus.label="BMW M3 GTR";
+            for(std::size_t i=0;i<stock.slots.size();++i)bonus.parts.records[i]=stock.slots[i].record;
+            bonus.performance.fill(3);
+            next.bonus_cars_.push_back(std::move(bonus));
+        }
         if(!next.magazines_.load(global,error))return false;
         for(const auto& reward:next.tuning_.style_rewards()) {
             auto message=text(0x32f16f00U);const auto at=message.find("%s");
@@ -312,11 +339,20 @@ bool CareerCatalog::load(const std::filesystem::path& root,std::string& error) {
     }catch(const std::exception& e){error=e.what();return false;}
 }
 bool CareerCatalog::performance_ratings(const CareerProfile& p,std::array<float,3>& out)const {
-    const auto found=std::find_if(rating_records_.begin(),rating_records_.end(),[&](const auto& r){return r.first==p.car;});
+    const auto& name=p.driving_m3()?std::string(kM3Carrier):p.car;
+    const auto found=std::find_if(rating_records_.begin(),rating_records_.end(),[&](const auto& r){return r.first==name;});
     if(found==rating_records_.end())return false;
     const auto levels=career_performance_levels(*this,p);
     std::array<unsigned char,kVehicleRecordSize> applied{};std::vector<VehicleTuningIssue> issues;
     if(!apply_vehicle_tuning(found->second.data(),found->second.size(),levels,applied.data(),applied.size(),issues))return false;
+    if(p.using_m3()) {
+        // Use the same tuned carrier and BMW handling as grid placement.
+        // Retain the donor's non-handling fields (including nitrous).
+        VehicleSpec spec;std::string error;
+        if(!make_race_vehicle_spec(found->second.data(),found->second.size(),levels,spec,error)||
+           !apply_m3_handling(spec,error))return false;
+        encode_vehicle_handling(spec.handling,applied.data(),applied.size());
+    }
     CareerRatingBounds bounds;bounds.low=rating_low_;bounds.high=rating_high_;
     return career_stock_ratings(applied.data(),bounds,out,levels.nitrous);
 }
@@ -324,10 +360,11 @@ const char* quick_race_mode_name(QuickRaceMode mode) noexcept {
     constexpr const char* names[]={"CIRCUIT","SPRINT","DRAG","DRIFT","LAP KNOCKOUT","FREE RUN"};
     return names[unsigned(mode)];
 }
-std::vector<QuickRaceRow> quick_race_rows(QuickRaceMode mode,RaceType backing,bool bonus) {
+std::vector<QuickRaceRow> quick_race_rows(QuickRaceMode mode,RaceType backing,bool bonus,bool m3_body) {
     using Row=QuickRaceRow;
     std::vector<Row> rows{Row::track,Row::car};
     if(!bonus)rows.insert(rows.end(),{Row::customize,Row::performance,Row::unique});
+    else if(m3_body)rows.push_back(Row::customize);
     if(quick_race_type(mode,backing)!=RaceType::drift)rows.push_back(Row::traffic);
     if(mode!=QuickRaceMode::free_run) {
         rows.push_back(Row::difficulty);
@@ -432,7 +469,12 @@ std::vector<std::string> CareerCatalog::style_messages(std::uint32_t before,std:
         result.push_back(style_messages_.at(i));
     return result;
 }
+bool CareerCatalog::ng_m3_available(const CareerProfile& p)const {
+    return !free_drive_&&p.carried_unlocks&&p.bonus_preset.empty()&&bonus_car(kM3Preset);
+}
 bool CareerCatalog::valid(const CareerProfile& p,std::string& error)const {
+    if(!valid_m3_body(p.m3_body)||(p.m3_body!=kM3Auto&&!p.carried_unlocks&&!free_drive_))return refuse(error,"invalid BMW body");
+    if(p.ng_m3&&!ng_m3_available(p))return refuse(error,"BMW loaner requires NG+ and the addon");
     if(p.ride.turbo_brand< -1||p.ride.turbo_brand>4)return refuse(error,"invalid saved turbo brand");
     if(!p.bonus_preset.empty()) {
         const auto* bonus=bonus_car(p.bonus_preset);
@@ -451,6 +493,8 @@ bool CareerCatalog::valid(const CareerProfile& p,std::string& error)const {
     if((p.page==CareerPage::magazines||p.page==CareerPage::magazine_album)&&p.magazine_covers.empty())return refuse(error,"empty magazine viewer");
     std::array<bool,27> magazine_indices{};
     for(const auto& cover:p.magazine_covers){
+        if(!valid_m3_body(cover.m3_body))return refuse(error,"invalid BMW cover body");
+        if(cover.ng_m3&&!ng_m3_available(p))return refuse(error,"BMW photo requires NG+ and the addon");
         if(cover.index>=27||magazine_indices[cover.index]||cover.car.empty())return refuse(error,"invalid magazine snapshot");
         magazine_indices[cover.index]=true;
         if(std::none_of(cars_.begin(),cars_.end(),[&](const auto& car){return car.name==cover.car;}))return refuse(error,"unknown magazine car");
@@ -480,13 +524,23 @@ bool CareerCatalog::valid(const CareerProfile& p,std::string& error)const {
         }else if(places!=std::array<unsigned,4>{})return refuse(error,"unplayed tournament has a result");
     }
     for(unsigned i=0;i<p.status.size();++i)if(p.status[i]>5 || (p.status[i]&&!find_race_event(events_,i)))return refuse(error,"invalid career event status");
+    if(p.carried_unlocks) {
+        const auto& earned=*p.carried_unlocks;
+        if(p.car.empty()||p.page==CareerPage::intro||p.status[0]!=kEventStatusWon||
+           earned[kCareerLastEvent]!=kEventStatusWon)return refuse(error,"invalid NG+ origin");
+        for(unsigned i=0;i<earned.size();++i) {
+            if(earned[i]&&(earned[i]!=kEventStatusWon||!find_race_event(events_,i)))
+                return refuse(error,"invalid NG+ unlock event");
+            if(p.status[i]==kEventStatusWon&&earned[i]!=kEventStatusWon)return refuse(error,"NG+ win missing from unlocks");
+        }
+    }
     if(!p.car.empty()&&!car_available(p,p.car))return refuse(error,"unknown or locked owned car");
     if(p.style_high_water<p.style_points)return refuse(error,"career style earned state below current points");
     bool customized=false;
     for(unsigned field=0;field<p.ride.performance.size();++field) {
         if(p.ride.unique[field]) {
             customized=true;
-            if(!tuning_.category_available(unsigned(CareerTuningCatalog::performance_category(field)),4,p.status))
+            if(!tuning_.category_available(unsigned(CareerTuningCatalog::performance_category(field)),4,p.unlock_status()))
                 return refuse(error,"career unique item not earned");
         }
         const auto level=p.ride.performance[field];
@@ -504,9 +558,7 @@ bool CareerCatalog::valid(const CareerProfile& p,std::string& error)const {
             customized=true;
             if(gap || std::find(p.ride.owned[category].begin(),p.ride.owned[category].begin()+n,key)!=p.ride.owned[category].begin()+n)
                 return refuse(error,"career ownership list invalid");
-            bool known=category>=16&&key<=3;
-            if(category<16)for(const auto& part:tuning_.parts().records)
-                if(CareerTuningCatalog::slot_category(part.slot)==int(category)&&tuning_.ownership_key(part)==key){known=true;break;}
+            const bool known=category>=16?key<=3:tuning_.known_visual_key(category,key);
             if(!known)return refuse(error,"career ownership key unknown");
         }
     }
@@ -514,7 +566,7 @@ bool CareerCatalog::valid(const CareerProfile& p,std::string& error)const {
         customized=true;const auto* part=tuning_.find_part(p.car,slot,hash);
         if(!part)return refuse(error,"career installed part incompatible");
         const auto category=CareerTuningCatalog::slot_category(part->slot);
-        const bool repaint=category==0&&paint_job_owned(p)&&tuning_.part_available(*part,p.status,p.style_high_water);
+        const bool repaint=category==0&&paint_job_owned(p)&&tuning_.part_available(*part,p.unlock_status(),p.style_high_water);
         if(category>=0&&part->upgrade_level&&!repaint&&!owns(p,unsigned(category),tuning_.ownership_key(*part)))return refuse(error,"career installed part not owned");
     }
     if(customized && p.car.empty())return refuse(error,"career customization lacks owned car");
@@ -597,16 +649,18 @@ bool CareerCatalog::finish_event(CareerProfile& p,unsigned event,bool won,std::s
         return refuse(error,"tournament requires every round");
     const auto eligible=available(p);
     if(std::find(eligible.begin(),eligible.end(),event)==eligible.end())return refuse(error,"career event unavailable");
+    const bool already_earned=p.already_earned(event);
     if(won) {
         const auto reward=media_[event].reward[p.difficulty];
         if(reward>std::numeric_limits<std::uint32_t>::max()-p.bank)return refuse(error,"career reward overflow");
         // Original5A0DC0 updates the saved reward context on a win.
-        p.bank+=reward;p.status[event]=kEventStatusWon;p.new_parts_event=event;
+        p.bank+=reward;p.status[event]=kEventStatusWon;p.new_parts_event=already_earned?0:event;
+        if(p.carried_unlocks)(*p.carried_unlocks)[event]=kEventStatusWon;
         for(auto key:media_[event].magazine_rewards){
             unsigned index=0;while(index<27&&CareerMagazineCatalog::key(index)!=key)++index;
             if(index==27)return refuse(error,"event magazine identity unavailable");
             if(std::none_of(p.magazine_covers.begin(),p.magazine_covers.end(),[&](const auto& cover){return cover.index==index;})){
-                CareerMagazine cover;cover.index=index;cover.seed=p.magazine_random;cover.car=p.car;cover.installed=p.ride.installed;
+                CareerMagazine cover;cover.index=index;cover.seed=p.magazine_random;cover.car=p.car;cover.ng_m3=p.ng_m3;if(p.ng_m3)cover.m3_body=p.m3_body;cover.installed=p.ride.installed;
                 cover.performance=p.ride.performance;cover.unique=p.ride.unique;CareerMagazineRecipe recipe;
                 if(!magazines_.make(key,p.magazine_random,recipe,error))return false;
                 p.magazine_covers.push_back(std::move(cover));
@@ -618,18 +672,63 @@ bool CareerCatalog::finish_event(CareerProfile& p,unsigned event,bool won,std::s
     if(won&&!media_[event].after.empty()){p.movie_event=event;p.movie_phase=2;}
     p.tournament={};p.page=CareerPage::menu;
     select_available_event(p);
-    if(won&&!media_[event].unique_categories.empty()) {
+    if(won&&!unique_choices(p,event).empty()) {
         p.pending_unique=event;p.page=CareerPage::unique_reward;
     }
     if(won&&!refresh_magazines(p,true,error))return false;
     if(won&&p.page==CareerPage::menu&&std::any_of(p.magazine_covers.begin(),p.magazine_covers.end(),[](const auto& c){return !c.seen;}))p.page=CareerPage::magazines;
     error.clear();return true;
 }
+// The carried event flag unlocks the shop. Only actual ownership consumes
+// a choice in the new run. Use the same set at the finish and in the garage.
+std::vector<CareerUniqueChoice> CareerCatalog::unique_choices(const CareerProfile& p,unsigned event)const {
+    std::vector<CareerUniqueChoice> choices;
+    const auto* info=media(event);
+    if(!info)return choices;
+    for(auto category:info->unique_categories) {
+        if(category>=16) {
+            for(unsigned field=0;field<p.ride.unique.size();++field)
+                if(unsigned(CareerTuningCatalog::performance_category(field))==category&&!p.ride.unique[field])
+                    choices.push_back({category,nullptr});
+            continue;
+        }
+        const auto slot=category==12?8U:category==3?17U:category==7?31U:category==8?11U:category==15?6U:120U;
+        if(slot==120)continue;
+        const auto& inventory=p.ride.owned[category];
+        const bool room=std::find(inventory.begin(),inventory.end(),0U)!=inventory.end();
+        for(const auto& part:tuning_.parts().records) {
+            if(unsigned(part.slot)!=slot||part.upgrade_level!=4||tuning_.find_part(p.car,slot,part.part_name_hash)!=&part)continue;
+            // 4C7970/4C7C46/4C7D75 requires the matching outer tire and
+            // largest rim per family. All retail level-4 rims top out at
+            // the stock level-4 fit. The retail test checks every family.
+            if(slot==17&&!tuning_.wheel_fits(p.car,part))continue;
+            if(!garage_spoiler_fits(p.car,part))continue;
+            if(slot==31) {
+                // PC 4C7750 hashes the ten names at 6FADF0. Other type-15
+                // vinyls belong to style rewards, not Samantha's menu.
+                static const std::uint32_t vinyls[]={
+                    bin_hash("CUSTOM1"),bin_hash("CUSTOM3"),bin_hash("CUSTOM4"),bin_hash("CUSTOM8"),
+                    bin_hash("CUSTOM12"),bin_hash("CUSTOM13"),bin_hash("CUSTOM15"),bin_hash("CUSTOM16"),
+                    bin_hash("CUSTOM18"),bin_hash("CUSTOM19")};
+                if(part.byte_12!=15||std::find(std::begin(vinyls),std::end(vinyls),part.part_name_hash)==std::end(vinyls))continue;
+            }
+            const auto key=tuning_.ownership_key(part);
+            if(!key)continue;
+            const bool owned=owns(p,category,key);
+            if((owned&&p.carried_unlocks)||(!owned&&!room))continue;
+            choices.push_back({category,&part});
+        }
+    }
+    return choices;
+}
 bool CareerCatalog::award_unique(CareerProfile& p,unsigned category,std::uint32_t hash,std::string& error)const {
     if(!valid(p,error))return false;
     if(!p.pending_unique||p.page!=CareerPage::unique_reward)return refuse(error,"unique award unavailable");
-    const auto& choices=media_[p.pending_unique].unique_categories;
-    if(std::find(choices.begin(),choices.end(),category)==choices.end())return refuse(error,"unique award category not offered");
+    const auto choices=unique_choices(p,p.pending_unique);
+    const auto selected=std::find_if(choices.begin(),choices.end(),[&](const auto& choice){
+        return choice.category==category&&(choice.part?choice.part->part_name_hash:0U)==hash;
+    });
+    if(selected==choices.end())return refuse(error,"unique award not offered");
     auto next=p;
     if(category>=16) {
         unsigned field=0;while(field<9&&unsigned(CareerTuningCatalog::performance_category(field))!=category)++field;
@@ -638,17 +737,16 @@ bool CareerCatalog::award_unique(CareerProfile& p,unsigned category,std::uint32_
         next.ride.unique[field]=true;
     }else {
         //4C8720/5A2620 grants one selected visual item for its actual slot.
-        const auto slot=category==12?8U:category==3?17U:category==7?31U:category==8?11U:category==15?6U:120U;
-        const auto* part=tuning_.find_part(p.car,slot,hash);
-        if(!part||part->upgrade_level!=4||CareerTuningCatalog::slot_category(part->slot)!=int(category))
-            return refuse(error,"unique visual part incompatible");
+        const auto* part=selected->part;
+        const auto slot=part->slot;
         auto& inventory=next.ride.owned[category];const auto key=tuning_.ownership_key(*part);
         if(!owns(next,category,key)) {
             const auto free=std::find(inventory.begin(),inventory.end(),0U);
             if(free==inventory.end())return refuse(error,"unique inventory full");
             *free=key;
         }
-        next.ride.installed[slot]=hash;
+        if(slot==31)career_vinyl::fit(next.ride,slot,hash,true);
+        else next.ride.installed[slot]=hash;
     }
     next.pending_unique=0;next.page=CareerPage::menu;
     if(std::any_of(next.magazine_covers.begin(),next.magazine_covers.end(),[](const auto& cover){return !cover.seen;}))next.page=CareerPage::magazines;
@@ -682,7 +780,16 @@ bool CareerCatalog::buy_part(CareerProfile& p,unsigned target_slot,std::uint32_t
         next.ride.installed[target_slot]=0;
     }else {
         const auto* part=tuning_.find_part(p.car,target_slot,part_hash);
-        if(!part)return refuse(error,"selected part incompatible with owned car");
+        if(!part||!garage_spoiler_fits(p.car,*part))return refuse(error,"selected part incompatible with owned car");
+        if(target_slot>=31&&target_slot<=34) {
+            // Only the explicit removal dialog may discard other shop designs.
+            for(unsigned i=31;i<=34;++i) {
+                const auto other=p.ride.installed[i];
+                if(i==target_slot||!other||other==part_hash)continue;
+                if(part->byte_12==15||career_vinyl::exclusive(*this,p,i))
+                    return refuse(error,"remove conflicting vinyl first");
+            }
+        }
         if(target_slot>=37&&target_slot<=41) {
             constexpr unsigned physical[]={12,11,16,15,17};const auto slot=physical[target_slot-37];
             const auto* component=tuning_.find_part(p.car,slot,p.ride.installed[slot]);
@@ -698,10 +805,10 @@ bool CareerCatalog::buy_part(CareerProfile& p,unsigned target_slot,std::uint32_t
         }
         const auto category=unsigned(CareerTuningCatalog::slot_category(part->slot));
         const auto key=tuning_.ownership_key(*part);
-        if(part->slot==58&&!tuning_.part_available(*part,p.status,p.style_high_water,&p.performance_sponsors))return refuse(error,"selected sponsor is locked");
+        if(part->slot==58&&!tuning_.part_available(*part,p.unlock_status(),p.style_high_water,&p.performance_sponsors))return refuse(error,"selected sponsor is locked");
         const bool owned=part->upgrade_level==0 || owns(p,category,key);
         if(!owned) {
-            if(!tuning_.part_available(*part,p.status,p.style_high_water,&p.performance_sponsors))return refuse(error,"selected part is locked");
+            if(!tuning_.part_available(*part,p.unlock_status(),p.style_high_water,&p.performance_sponsors))return refuse(error,"selected part is locked");
             if(!key)return refuse(error,"selected part ownership identity unavailable");
             const auto price=part_price(p,*part);
             if(price>p.bank)return refuse(error,"insufficient career funds");
@@ -715,12 +822,8 @@ bool CareerCatalog::buy_part(CareerProfile& p,unsigned target_slot,std::uint32_t
             }
             next.bank-=price;
         }
-        next.ride.installed[target_slot]=part_hash;
-        // Original4E56B0 moves a design instead of duplicating it on layers.
-        // The other layer's color slots are retained by the original handler.
-        if(target_slot>=31&&target_slot<=34)
-            for(unsigned layer=31;layer<=34;++layer)
-                if(layer!=target_slot&&next.ride.installed[layer]==part_hash)next.ride.installed[layer]=0;
+        if(target_slot>=31&&target_slot<=34)career_vinyl::fit(next.ride,target_slot,part_hash,part->byte_12==15);
+        else next.ride.installed[target_slot]=part_hash;
     }
     if(!valid(next,error))return false;
     if(!free_drive_&&!refresh_magazines(next,false,error))return false;
@@ -739,7 +842,7 @@ bool CareerCatalog::buy_performance_package(CareerProfile& p,unsigned field,unsi
     if((level&&!package)||(!level&&number))return refuse(error,"performance package variant unavailable");
     const auto category=unsigned(CareerTuningCatalog::performance_category(field));
     if(level && !owns(p,category,level)) {
-        if(!tuning_.category_available(category,level,p.status))return refuse(error,"selected performance package is locked");
+        if(!tuning_.category_available(category,level,p.unlock_status()))return refuse(error,"selected performance package is locked");
         const auto price=tuning_.price(category,level);
         if(price>p.bank)return refuse(error,"insufficient career funds");
         if(p.ride.performance[field]+1!=level)return refuse(error,"install the previous performance level first");
@@ -771,14 +874,34 @@ bool CareerCatalog::enter_magazine_album(CareerProfile& p,std::string& error)con
         return refuse(error,"magazine rewards must be presented first");
     p.page=CareerPage::magazine_album;error.clear();return true;
 }
-CareerFinishRewards CareerCatalog::finish_rewards(const CareerProfile& p,bool event_won)const {
+std::uint32_t CareerCatalog::record_magazine_mask(unsigned event,unsigned round,unsigned difficulty,
+        int best_ticks,int laps,int drift_score)const {
+    if(!event||difficulty!=2||free_drive_||laps<=0)return 0;
+    const auto* entry=find_race_event(events_,event);
+    if(!entry||round>=entry->races.size())return 0;
+    const auto& slot=entry->races[round];
+    const auto it=magazine_records_.find(slot.track);
+    if(it==magazine_records_.end()||unsigned(slot.direction)>1)return 0;
+    const auto& target=it->second[slot.direction];
+    // 4ACD20 copies the player's best finish split, completed laps and
+    // drift points. 51BA00 compares integer points per lap to a 4-lap par.
+    if(slot.track>=1300&&slot.track<1400)
+        return slot.track>1300&&drift_score/laps>target.drift_points/4?1U<<10:0;
+    // 51B8D0 selects the magazine by track ID, even in a time trial.
+    if(best_ticks<=0||!(float(best_ticks)*.25F<target.milliseconds))return 0;
+    if(slot.track>1200)return 1U<<8;
+    if(slot.track>1100)return 1U<<11;
+    return slot.track>1000?1U<<9:0;
+}
+CareerFinishRewards CareerCatalog::finish_rewards(const CareerProfile& p,bool event_won,std::uint32_t records)const {
     CareerFinishRewards result;
     if(!event_won||free_drive_||p.page!=CareerPage::briefing)return result;
     const auto* event=media(p.selected_event);
     if(!event)return result;
     // Native 496240: terminal victory and unique or magazine reward.
-    result.collect=!event->unique_categories.empty()||!event->magazine_rewards.empty();
-    const auto pending=magazine_task_mask(p);
+    result.unique=!unique_choices(p,p.selected_event).empty();
+    result.collect=result.unique||(!p.already_earned(p.selected_event)&&!event->magazine_rewards.empty());
+    const auto pending=magazine_task_mask(p)|records;
     for(unsigned task=0;task<magazine_task_messages_.size();++task) {
         if(!(pending&(1U<<task)))continue;
         const auto seen=std::any_of(p.magazine_covers.begin(),p.magazine_covers.end(),
@@ -819,7 +942,7 @@ bool CareerCatalog::refresh_magazines(CareerProfile& p,bool capture,std::string&
     if(capture)for(unsigned task=0;task<16;++task)if(p.magazine_pending&(1U<<task)){
         const auto index=task+11;
         if(std::any_of(p.magazine_covers.begin(),p.magazine_covers.end(),[&](const auto& cover){return cover.index==index;}))continue;
-        CareerMagazine cover;cover.index=index;cover.seed=p.magazine_random;cover.car=p.car;cover.installed=p.ride.installed;
+        CareerMagazine cover;cover.index=index;cover.seed=p.magazine_random;cover.car=p.car;cover.ng_m3=p.ng_m3;if(p.ng_m3)cover.m3_body=p.m3_body;cover.installed=p.ride.installed;
         cover.performance=p.ride.performance;cover.unique=p.ride.unique;CareerMagazineRecipe recipe;
         if(!magazines_.make(CareerMagazineCatalog::key(index),p.magazine_random,recipe,error))return false;
         p.magazine_covers.push_back(std::move(cover));

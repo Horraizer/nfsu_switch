@@ -187,23 +187,35 @@ bool CollisionScheduler::start_impact(CollisionVoice& voice) {
         else if(p.subtype==3){family_land_=(family_land_+1)%3;variant=family_land_;}
         else if(p.subtype==4){family_three_=(family_three_+1)%3;variant=9+family_three_;}
         p.variant=variant;p.jitter=int(random_word()%301)-150;p.started=true;
-        previous_direction_=p.direction;previous_point_=p.point;
+        const unsigned listener=(p.id&kSecondListenerBit)!=0;
+        previous_direction_[listener]=p.direction;previous_point_[listener]=p.point;
         voice.sample=30+variant;voice.pitch_q16=pitch(voice.base_pitch+p.jitter);return true;
     }
     return false;
 }
 void CollisionScheduler::clear() noexcept {
     car_four_=car_three_=0;previous_direction_={};previous_point_={};
-    pairs_ = {}; family_four_ = family_land_ = family_three_ = 0;
+    // Reinitialize one slot at a time. Pair has nonzero defaults (subtype).
+    for(auto& pair:pairs_)pair=Pair{};
+    family_four_ = family_land_ = family_three_ = 0;
     have_tick_ = false; last_tick_ = last_physics_step_ = 0;
 }
 
 CollisionAudioFrame CollisionScheduler::update(std::uint64_t tick, std::uint64_t physics_step,
-    const CollisionContact* contacts, std::size_t count, const CollisionGraph& g, bool reset,int category_gain,const CollisionSpatialFrame* spatial,bool defer_impact_start) {
+    const CollisionContact* contacts, std::size_t count, const CollisionGraph& g, bool reset,int category_gain,const CollisionSpatialFrame* spatial,bool defer_impact_start,
+    const CollisionSpatialFrame* secondary,bool second_reset) {
     CollisionAudioFrame out;
     if(category_gain<0||category_gain>32768||(spatial&&(spatial->impact_global_gain<0||spatial->impact_global_gain>32768)))return out;
     if (have_tick_ && tick == last_tick_) return out;
-    if (reset || (have_tick_ && (tick < last_tick_ || physics_step < last_physics_step_))) clear();
+    const CollisionReset resets{reset,second_reset};
+    const bool all_reset=reset&&(!secondary||second_reset);
+    if (all_reset || (have_tick_ && (tick < last_tick_ || physics_step < last_physics_step_))) clear();
+    else if(reset||second_reset) {
+        for(auto& pair:pairs_)if(pair.used&&resets.affects(pair.id))pair={};
+        const unsigned listener=second_reset?1U:0U;
+        previous_direction_[listener]={};
+        previous_point_[listener]={};
+    }
     // Countdown and held physics do not advance contact episodes or graph
     // controls. Remember the race tick so a repeated reset is also idempotent.
     const bool held = have_tick_ && physics_step == last_physics_step_;
@@ -213,10 +225,11 @@ CollisionAudioFrame CollisionScheduler::update(std::uint64_t tick, std::uint64_t
     count = std::min(count,kCollisionContactFrameLimit);
     if (!contacts) count = 0;
     // A reset snapshot discards pre-reset contacts from the same tick.
-    if (reset) count = 0;
+    if (all_reset) count = 0;
     const std::uint64_t newest = physics_step;
     for (std::size_t i = 0; i < count; ++i) {
         const auto& c = contacts[i];
+        if(resets.affects(c.pair))continue;
         if ((c.other_kind != 0 && c.other_kind != 3 && c.other_kind != 4) || !c.step || c.step > newest) continue;
         Pair* pair = nullptr;
         for (auto& p : pairs_) if (p.used && p.id == c.pair) { pair = &p; break; }
@@ -271,22 +284,24 @@ CollisionAudioFrame CollisionScheduler::update(std::uint64_t tick, std::uint64_t
             }
             }
             if(defer_impact_start&&!pair->started&&!pair->rejected&&c.other_kind!=0&&pair->output_tick!=tick) {
-                CollisionAdmissionRecord current;current.id=pair->id;current.actor=1;current.subtype=pair->subtype;
+                const unsigned listener=(pair->id&kSecondListenerBit)!=0;
+                CollisionAdmissionRecord current;current.id=pair->id;current.actor=1+listener;current.subtype=pair->subtype;
                 current.direction=pair->direction;current.point=pair->point;current.rejected=pair->rejected;
                 std::array<CollisionAdmissionRecord,256+kRaceRivalCapacity+kRaceTrafficCapacity> attached{};std::size_t used=0;
                 for(const auto& other:pairs_)if(other.used&&newest<other.last_step+52) {
-                    auto& record=attached[used++];record.id=other.id;record.actor=1;record.subtype=other.subtype;
+                    auto& record=attached[used++];record.id=other.id;record.actor=1+unsigned((other.id&kSecondListenerBit)!=0);record.subtype=other.subtype;
                     record.direction=other.attached_direction;record.started=other.started;
                 }
-                if(!collision_world_admitted(current,previous_direction_,previous_point_,attached.data(),used))pair->rejected=true;
+                if(!collision_world_admitted(current,previous_direction_[listener],previous_point_[listener],attached.data(),used))pair->rejected=true;
             }
             // Refusal latches the impact only. The independent scrape graph
             // below continues exactly as it did before admission was connected.
             if(defer_impact_start&&pair->rejected)continue;
             const int ix = collision_intensity(pair->sum,pair->subtype);
             constexpr int gain[]{32767,22500,22000,20000,32767,22000,20000};
-            CollisionAudioPosition position;const bool positional=spatial&&pair->point_valid;
-            if(positional&&!position.tick(pair->point,spatial->actor,spatial->eye,spatial->forward))continue;
+            const auto* view=secondary&&(pair->id&kSecondListenerBit)?secondary:spatial;
+            CollisionAudioPosition position;const bool positional=view&&pair->point_valid;
+            if(positional&&!position.tick(pair->point,view->actor,view->eye,view->forward))continue;
             //531350/530740: spatial, category7,5365E0 global, then bank.
             //531080's separate scrape path omits the impact-global stage.
             const int located=int((std::int64_t(gain[pair->subtype])*(positional?position.gain:32768))>>15);
@@ -298,7 +313,7 @@ CollisionAudioFrame CollisionScheduler::update(std::uint64_t tick, std::uint64_t
             voice.episode=pair->episode;voice.base_pitch=4096+g.impact_pitch[ix];voice.audio_order=c.audio_order;
             if(spatial&&pair->point_valid) {
                 float actor_distance=0,eye_distance=0;
-                for(unsigned j=0;j<3;++j){const float x=pair->point[j]-spatial->actor[j],y=pair->point[j]-spatial->eye[j];actor_distance+=x*x;eye_distance+=y*y;}
+                for(unsigned j=0;j<3;++j){const float x=pair->point[j]-view->actor[j],y=pair->point[j]-view->eye[j];actor_distance+=x*x;eye_distance+=y*y;}
                 voice.admission_distance=std::min(std::sqrt(actor_distance),std::sqrt(eye_distance));
             }
             voice.positional=positional;voice.pan=std::uint16_t(position.pan);
@@ -341,8 +356,9 @@ CollisionAudioFrame CollisionScheduler::update(std::uint64_t tick, std::uint64_t
         const int pitch_mod = ramp(p.pitch_value,p.pitch_delta,p.pitch_last,p.pitch_target,261);
         const int gain_mod = ramp(p.gain_value,p.gain_delta,p.gain_last,p.gain_target,370);
         const int ix = collision_scrape_intensity(p.slide);
-        CollisionAudioPosition position;const bool positional=spatial&&p.point_valid;
-        if(positional&&!position.tick(p.point,spatial->actor,spatial->eye,spatial->forward))continue;
+        const auto* view=secondary&&(p.id&kSecondListenerBit)?secondary:spatial;
+        CollisionAudioPosition position;const bool positional=view&&p.point_valid;
+        if(positional&&!position.tick(p.point,view->actor,view->eye,view->forward))continue;
         const int located=int((INT64_C(20000)*(positional?position.gain:32768))>>15);
         const int configured=int((std::int64_t(located)*category_gain)>>15);
         const int base = nearest(float(double(std::max(0,int(g.scrape_gain[ix])))*configured/32768));

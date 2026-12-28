@@ -447,6 +447,46 @@ int main() {
               "vertical spline publication uses native zero-horizontal normal instead of rejecting selector4");
     }
     {
+        // Banked line on a bridge: a new path's first node is inside the
+        // turn and lower than the wheels still running on the outer edge.
+        VehicleSupportFace deck{};
+        deck.low={10,30};deck.high={80,65};deck.plane={0,0,1,32};
+        deck.corners={{{10,30,32},{80,30,32},{80,65,32},{10,65,32}}};
+        course.support_faces.push_back(deck);
+        const auto follow=[&](float initial,float incoming,float expected,const char* label) {
+            auto pose=course.start;
+            pose.ground={32,48,initial};pose.heading=0;pose.speed=25;
+            VehicleTrackSession car(model,course);
+            check(car.configure_ai(1)&&car.start(pose),"stacked road setup");
+            car.select_rival_physics(4);
+            AiDriverPath path;path.count=6;
+            for(unsigned i=0;i<path.count;++i)path.points[i]={32+5.F*i,48,initial};
+            auto drive=input;drive.world_frame_seconds=1.F/60;
+            bool departed=false;
+            check(car.step_rival_path(path,25.F,0.F,true,drive,telemetry,departed),
+                  "initial stacked road publication");
+            const double before=car.state().position.z;
+            check(std::abs(before-initial)<1.0,"start on the requested road level");
+            for(auto& p:path.points)p[2]=incoming;
+            for(int frame=0;frame<5;++frame) {
+                check(car.step_rival_path(path,25.F,0.F,!frame,drive,telemetry,departed)&&
+                      std::abs(car.state().position.z-expected)<1.0,label);
+                if(expected==initial)
+                    check(std::abs(car.state().velocity.z)<.01,"same level has no vertical impulse");
+            }
+        };
+        follow(32,30.5F,32,"replanning across a bank cannot select the road below");
+        follow(10,10,10,"a car in the underpass stays below the deck");
+        follow(32,10,10,"a path at the lower surface can still select it");
+        // A diagonal bank can put only one hub below the upper surface's
+        // query threshold. Mixing the two levels can point the pose up.
+        auto& bank=course.support_faces.back();
+        bank.plane={-.07F,-.1F,1,32-.07F*32-.1F*48};
+        for(auto& v:bank.corners)v[2]=32+.07F*(v[0]-32)+.1F*(v[1]-48);
+        follow(32,31.08F,32.2F,"three bridge contacts cannot drag in an underpass wheel");
+        course.support_faces.clear();
+    }
+    {
         // 463E80 runs before either replacement mover imports the actor.
         // The road is flat, but the last published spline rises by 3 per 4.
         struct ExitCase {unsigned next_selector;bool restart;};
@@ -646,6 +686,27 @@ int main() {
           "reset removes stale prepared forces and wheel history");
     check(car.start(course.start)&&car.ai_physics().slices==0&&
           !car.owner_recovery_active(10000),"explicit restart clears AI state and recovery");
+    {
+        // 474BD3 -> 474D40 PC 1.4. +28 is the aero component, not the
+        // wheel engine. The two scale values coincide with 6FFE54 enabled.
+        auto fast=course.start;fast.speed=52;
+        VehicleTrackSession rival(model,course);
+        auto controls=input;controls.drafting=.25F;
+        check(rival.configure_ai(1)&&rival.start(fast)&&rival.set_ai_scale(1.25F)&&
+              rival.step_ai(controls,telemetry),"selector3 catch-up setup");
+        const auto latched=[&](float factor) {
+            const auto& p=rival.ai_physics();
+            return p.engine.boost==factor&&p.engine.grip==factor&&
+                   p.aero.speed_divisor==factor&&p.aero.drag_scale==.75F;
+        };
+        check(latched(1.25F),"catch-up reaches grip and aero independently of drafting");
+        auto state=rival.state();
+        check(rival.set_ai_scale(1.F)&&
+              rival.step_ai_body(state,controls,telemetry,0,nullptr,true,false,1.F/120)&&
+              latched(1.25F),"contact refresh retains the last outer physical scale");
+        check(rival.step_ai_body(state,controls,telemetry,.004F,nullptr,false,true)&&
+              latched(1.F),"resumed outer update clears all catch-up fields together");
+    }
     {
         auto fast=course.start;fast.speed=32;
         VehicleTrackSession landing(model,course);

@@ -459,7 +459,7 @@ std::vector<VehicleTrackScenario> proving_ground_scenarios() {
 
                  32.0, 0.0, 0.0, 0, {segment(720, 1.0, 0.0, 0.0)},
 
-                 "606CF4053F5719957B63F757A8B78A411B36BC594F2EF9D0DDD5A8450B105DFB"),
+                 "061A30E6856F167368A85F0AC86FCE683EA9F0A7F8A62BFFDCBB21BE5590AB9C"),
 
         scenario("slope", "full throttle from (152, 48) up the 8.5-degree ramp at px 192..232 "
 
@@ -467,7 +467,7 @@ std::vector<VehicleTrackScenario> proving_ground_scenarios() {
 
                  120.0, 0.0, 0.0, 0, {segment(780, 1.0, 0.0, 0.0)},
 
-                 "E124F9D34411E5BDED01400D884DFA03378F199CB682A721A0D49559C88E9F28"),
+                 "ADABB7342419C7A2929D4BCFE46E6FB579CA3335BD69AA0760FBB8CF8DE00121"),
 
         scenario("wall", "full throttle from (32, 80) at 45 degrees into the north wall at "
 
@@ -475,7 +475,7 @@ std::vector<VehicleTrackScenario> proving_ground_scenarios() {
 
                  0.0, 32.0, 0.0, kTurn45, {segment(480, 1.0, 0.0, 0.0)},
 
-                 "3E57CAD1C2962B938602A134394B93EB07C958D20B9827F23C0F52046CDB81AF"),
+                 "93DBAF4129BF84AF46CBFECA6DFB6ACC875DFE22FFD084D956127904A125A7F6"),
 
         scenario("wall-glance", "full throttle from (32, 88) at 15 degrees into the north "
 
@@ -483,7 +483,7 @@ std::vector<VehicleTrackScenario> proving_ground_scenarios() {
 
                  0.0, 40.0, 0.0, kTurn15, {segment(600, 1.0, 0.0, 0.0)},
 
-                 "F10C543374EEBA519020F3036BB5CB765887862F40A3884A8033F39CD380256A"),
+                 "7448102CFE275336F19DDA6907378BDCD6EFF8158F7512EAF6203D44824941D1"),
 
         scenario("wall-fast", "from (32, 88) at 35 m/s, 15 degrees into the north wall, "
 
@@ -491,13 +491,13 @@ std::vector<VehicleTrackScenario> proving_ground_scenarios() {
 
                  0.0, 40.0, 0.0, kTurn15, {segment(240, 1.0, 0.0, 0.0)},
 
-                 "AF1A29DACB2FD3555CA9B0351B8F50BF9BD47AA377D7A1875352C8C5313A9F50", 35.0),
+                 "B290D77FC3719807F68A86022A35711AA965C67EE79765B755AF68D3B2F7B5FB", 35.0),
 
         scenario("wall-square", "full throttle from (48, 80) straight at the north wall",
 
                  16.0, 32.0, 0.0, kTurn90, {segment(480, 1.0, 0.0, 0.0)},
 
-                 "3DFC3A3EC1FD84FB56923C86F6715FEA5CAD50EEC7E3FE39B845DA1A17960815"),
+                 "38F24507A65651B47F3BA3CAB1C851C3820B28E83BA2D5A6809262993943968A"),
 
         scenario("wall-oblique", "full throttle from (128, 48) along -y into the oblique wall "
 
@@ -505,13 +505,13 @@ std::vector<VehicleTrackScenario> proving_ground_scenarios() {
 
                  96.0, 0.0, 0.0, -kTurn90, {segment(480, 1.0, 0.0, 0.0)},
 
-                 "A66A940CF9AB197AEBB0F7A0974170AC7D8850E44AD37B302C0834412C79F90B"),
+                 "D8C438C62FFF87C8CCC983B193ED0B79C467C54C76F19B905775F74169C0EF10"),
 
         scenario("drop", "dropped from five metres above the start, no input", 0.0, 0.0, 5.0,
 
                  0, {segment(360, 0.0, 0.0, 0.0)},
 
-                 "A9CDFEDDB82EE7460377D995A6D161EFD3B775BF073C7C50A4D8CACBFF2C7F73"),
+                 "35C3B2DB3C9D7952F62FE5EE97BD4242A19C442DFBB6FA03B53AF6B748701508"),
 
         scenario("leave", "full throttle from (176, 20) along -y off the open edge at pz 0, "
 
@@ -519,7 +519,7 @@ std::vector<VehicleTrackScenario> proving_ground_scenarios() {
 
                  144.0, -28.0, 0.0, -kTurn90, {segment(600, 1.0, 0.0, 0.0)},
 
-                 "D7CD15EF89CA632CB193B2718AB03186D4A4A9CF77A6D75CD2E385274B0AB2B7"),
+                 "016BA5FD7F15C6028F66463306FD66207BC45E2AB1602ECDA983B2ADF5B96B58"),
 
         scenario("zone", "0.6 throttle at 8 m/s from (128, 60) along +y into the RESET zone at "
 
@@ -527,7 +527,7 @@ std::vector<VehicleTrackScenario> proving_ground_scenarios() {
 
                  96.0, 12.0, 0.0, kTurn90, {segment(600, 0.6, 0.0, 0.0)},
 
-                 "15E1D8ED106515C1DE58A30916C51F8EA49FCE4B6E82CDE94E36D67ED648580E", 8.0),
+                 "F73A9DC10DAAE88794819147761256B21F81F6F95D7CB2FA1E6C02F2D998AA08", 8.0),
 
         scenario("zone-point", "0.6 throttle at 8 m/s from (152, 60) along +y into the RESET_TO_POINT "
 
@@ -537,7 +537,7 @@ std::vector<VehicleTrackScenario> proving_ground_scenarios() {
 
                  {segment(480, 0.6, 0.0, 0.0), segment(240, 0.0, 0.0, 0.0)},
 
-                 "EAD83E5BD01062267C38681944E294A944D7BEDEA24A717C8CF873679226D16A", 8.0),
+                 "D4F6EB3B626405246FFC8E5FECCEE0CE7BE86E86C23154F9CB1341DBBF2C6377", 8.0),
 
         scenario("far", "at rest on the pad at (-4032, -3040), more than 5000 from the "
 
@@ -545,7 +545,7 @@ std::vector<VehicleTrackScenario> proving_ground_scenarios() {
 
                  -4064.0, -3088.0, 0.0, 0, {segment(240, 0.0, 0.0, 0.0)},
 
-                 "C0D148758CA3F340E0CE4FB80418BEF029417622B6E755D1152C8EDBA599606E"),
+                 "4AB4D53E20E0BF705CC52B09E5D0492B6F83FBAEC525F8800D13D7EBAF21DEB3"),
 
     };
 
@@ -569,7 +569,7 @@ std::vector<VehicleTrackScenario> circuit_scenarios() {
 
                  0.0, 0.0, 0, {segment(480, 1.0, 0.0, 0.0)},
 
-                 "5EB678B92163512210B2CEF1F83D9679D507FD55E317E92323B9B54C77636DA7"),
+                 "E60E7C1895C5B7E4506736C5BA2391F01755E446D37BE10B1196F8A606C6A9F7"),
 
         scenario("wall", "full throttle from the grid turned 60 degrees left, into the wall "
 
@@ -577,7 +577,7 @@ std::vector<VehicleTrackScenario> circuit_scenarios() {
 
                  0.0, 0.0, 0.0, kTurn60, {segment(480, 1.0, 0.0, 0.0)},
 
-                 "398D2C8BB150E5E1463A0133FC730FE19237671DD6EF6C968C5C1077C0B430CB"),
+                 "30A5C3E4C94DBCE5FB26B698357E3645616470F341F79CA76D44978515474DFC"),
 
         scenario("wall-square", "full throttle from the grid turned 90 degrees left, "
 
@@ -585,13 +585,13 @@ std::vector<VehicleTrackScenario> circuit_scenarios() {
 
                  0.0, 0.0, 0.0, kTurn90, {segment(360, 1.0, 0.0, 0.0)},
 
-                 "BE1363FF26B31F199DEEDFAE55607C334E2CB93A5F9BF65A390AFBA5A6061EC5"),
+                 "4E1FC2381C084E3CEAA9E9A89ED4967921D92D5A481FF5C80003EFC97AF4DEDB"),
 
         scenario("drop", "dropped from five metres above the grid, no input", 0.0, 0.0, 5.0, 0,
 
                  {segment(360, 0.0, 0.0, 0.0)},
 
-                 "45396D4BF2C8F5F55A93687E5981AB43F5735FB92074D73332C65B1F72005950"),
+                 "AB6F8071575B8BA8B66A15F2C63AF2D6131541DE3472009CC95D1377F731E3AE"),
 
         scenario("leave", "20 m left of the grid, over no collision cell, no input: it falls, "
 
@@ -599,7 +599,7 @@ std::vector<VehicleTrackScenario> circuit_scenarios() {
 
                  0.0, 20.0, 1.0, 0, {segment(360, 0.0, 0.0, 0.0)},
 
-                 "4A0623DFD31C2D06357CF085E9078258E2E77CA8BDF1599DE1DF96CD4DD3809A"),
+                 "9AA16B1EF93766DF132756BD884FEB15DC8EE3DB4F412A2B48496ED46186E2E7"),
 
     };
 

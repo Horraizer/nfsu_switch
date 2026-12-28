@@ -13,6 +13,7 @@
 #include <fstream>
 #include <ios>
 #include <limits>
+#include <memory>
 #include <new>
 #include <string>
 #include <vector>
@@ -69,7 +70,8 @@ public:
             return false;
         }
         errno = 0;
-        DIR* handle = opendir(native.c_str());
+        const auto close = [](DIR* directory) { closedir(directory); };
+        std::unique_ptr<DIR, decltype(close)> handle(opendir(native.c_str()), close);
         if (handle == nullptr) {
             const int error = errno;
             if (error == ENOENT) {
@@ -84,7 +86,7 @@ public:
         bool failed = false;
         for (;;) {
             errno = 0;
-            const dirent* entry = readdir(handle);
+            const dirent* entry = readdir(handle.get());
             if (entry == nullptr) {
                 // The end of the listing. POSIX leaves errno alone there, and
                 // devkitPro's newlib does too: its readdir_r turns the device
@@ -110,7 +112,6 @@ public:
             }
             names.push_back(name);
         }
-        closedir(handle);
         if (failed) {
             names.clear();
             return false;

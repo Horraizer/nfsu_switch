@@ -1,3 +1,5 @@
+#include "nfsu/race_preferences.h"
+#include <sstream>
 #include "nfsu/deko_overlay_upload.h"
 #include "nfsu/deko_scene_target.h"
 #include <iostream>
@@ -5,6 +7,32 @@
 
 int main() {
     using namespace nfsu;
+    RacePresentationOptions prefs;
+    std::istringstream legacy("4 1 0 0 1 1080 1 2");
+    if(!read_race_preferences(legacy,prefs)||prefs.manual_transmission||prefs.quality_mode||
+       prefs.camera_pov!=2||prefs.rows()!=7||!prefs.metric_speed||prefs.road_reflections)return 1;
+    prefs.adjust(6,true,false);
+    if(!prefs.manual_transmission||prefs.race_height!=1080)return 1;
+    if(deko_split_scene_height(prefs.race_height)!=720||prefs.race_height!=1080||
+       deko_split_scene_height(0)!=720||deko_split_scene_height(540)!=540||
+       deko_split_scene_height(720)!=720)return 1;
+    prefs.apply_platform(true);
+    if(prefs.rows()!=4||prefs.motion_blur||!prefs.low_car_reflections||
+       !prefs.road_reflections||prefs.race_height)return 1;
+    prefs.adjust(0,false,false);
+    std::stringstream saved;
+    write_race_preferences(saved,prefs);
+    RacePresentationOptions loaded;
+    if(!read_race_preferences(saved,loaded))return 1;
+    loaded.apply_platform(true);
+    if(!loaded.manual_transmission||!loaded.quality_mode||!loaded.motion_blur||
+       loaded.low_car_reflections||!loaded.diagnostic_logs||loaded.camera_pov!=2)return 1;
+    loaded.adjust(1,false,true);
+    if(loaded.manual_transmission||!loaded.quality_mode)return 1;
+    for(const char* invalid:{"5 1 0 1 1 0 1 2 1","5 1 0 1 1 0 1 2 2 1","5 1 0 1 1 0 1 2 0 1 extra"}) {
+        std::istringstream malformed(invalid);
+        if(read_race_preferences(malformed,loaded))return 1;
+    }
     // Reproduce the post-finish image/staging pressure observed on Switch.
     // Every source row must be copied exactly once with bounded live staging.
     for(const auto size : {std::pair<unsigned,unsigned>{2048,2368},{4096,4096},{73,131},{1,1}}) {

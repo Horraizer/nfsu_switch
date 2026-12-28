@@ -1,4 +1,4 @@
-#include "nfsu/race_events.h"
+#include "race_selection.h"
 
 #include "nfsu/texture.h"
 
@@ -25,8 +25,15 @@ bool load_supported_race(const std::filesystem::path& front,
     std::vector<unsigned char> bytes;
     const auto events=load_race_event_table(front,bytes);
     const auto tracks=load_track_info_table(global,bytes);
-    const auto* event=find_race_event(events,number);
-    if(!events.ok()||!tracks.ok()||!event||event->races.size()!=selected.count||event->type!=unsigned(selected.type)||
+    return resolve_supported_race(number,race_index,find_race_event(events,number),
+                                  find_track_info(tracks,selected.slot.track),race,error);
+}
+bool resolve_supported_race(std::uint32_t number,unsigned race_index,
+                            const RaceEventRecord* event,const TrackInfoRecord* info,
+                            SupportedRace& race,std::string& error) {
+    race={};error.clear();SupportedRaceSelection selected;
+    if(!supported_race_selection(number,race_index,selected)){error="unsupported event or tournament round";return false;}
+    if(!event||event->number!=number||event->races.size()!=selected.count||event->type!=unsigned(selected.type)||
        (selected.count>1&&event->kind!=kRaceEventKindTournament)) {error="supported event differs from its retail mode or round count";return false;}
     for(unsigned i=0;i<selected.count;++i) {
         SupportedRaceSelection expected;
@@ -36,8 +43,8 @@ bool load_supported_race(const std::filesystem::path& front,
             error="supported event differs from its retail race slots";return false;
         }
     }
-    const auto& slot=event->races[race_index];const auto* info=find_track_info(tracks,slot.track);
-    if(!info||info->region!=selected.region||info->lap_skip!=selected.lap_skip){error="supported event differs from its retail track";return false;}
+    const auto& slot=event->races[race_index];
+    if(!info||info->number!=slot.track||info->region!=selected.region||info->lap_skip!=selected.lap_skip){error="supported event differs from its retail track";return false;}
     race.event=number;race.type=event->type;race.race_index=race_index;race.race_count=selected.count;race.slot=slot;race.track=*info;
     return true;
 }

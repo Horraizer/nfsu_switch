@@ -17,7 +17,10 @@ void filter(float target, float dt, float& value, float& velocity) noexcept {
 
 void update_race_minimap_direction(MapPoint target,std::int32_t ticks,
                                    std::uint32_t resets,RaceMinimapState& state) noexcept {
-    if (!state.initialized || resets!=state.resets || ticks<state.world_ticks) {
+    // Hermite interpolation becomes extrapolation beyond its endpoint.
+    // A discontinuity in the displayed timeline starts a new map history.
+    if (!state.initialized || resets!=state.resets || ticks<state.world_ticks ||
+        std::int64_t(ticks)-state.world_ticks>=kRaceTicksPerSecond) {
         state={};state.initialized=true;state.direction=target;
     } else if (ticks!=state.world_ticks) {
         const float dt=float(double(std::int64_t(ticks)-state.world_ticks)*
@@ -52,7 +55,10 @@ bool append_race_minimap(const RaceSession& session,const RaceHudAtlas& atlas,
     const float scale=std::min(width/1280.0F,height/720.0F)*5/3;
     MinimapPresentation presentation;presentation.valid=presentation.camera_angle_valid=true;
     presentation.native_center={{86,240}};presentation.native_half_extent={{64,64}};
-    presentation.screen_transform={{scale,0,0,0,scale,0}};presentation.map_angle=angle;
+    // A portrait half is taller than the HUD design area. Keep the map
+    // beside the car instead of just under the top-left timer.
+    const float offset=session.local_multiplayer()&&width<height?height*.5F-240*scale:0.F;
+    presentation.screen_transform={{scale,0,0,0,scale,offset}};presentation.map_angle=angle;
     const auto& car=driver.car();const auto& q=car.orientation;
     MinimapActor player;player.id=local;player.raw_xy={{float(car.position.x),float(car.position.y)}};
     player.heading=chase_angle(1-2*(q.y*q.y+q.z*q.z),2*(q.x*q.y+q.w*q.z));

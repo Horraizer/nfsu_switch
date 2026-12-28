@@ -83,8 +83,59 @@ d=Machine(im,[(0x4c9240,0x4c94b0)]);pending=[11,14,0]
 d.wi(0x735e58,len(pending));d.uc.mem_write(0x6fae18,bytes(pending)+bytes(16-len(pending)));d.uc.mem_write(0x76777c,bytes(27))
 d.callbacks[0x4c96f0]=lambda cpu:cpu.finish();d.run(0x4c9240,(0x911ab364,),{x.UC_X86_REG_ECX:obj})
 assert d.ri(0x735e58)==0 and all(d.uc.mem_read(0x76777c+i,1)[0]==1 for i in pending)
+# PC 513C90: a single delivery autosaves before returning to Underground.
+# Batch and album photos restore their own lists without that callback.
+for delivery,multiple,target in [(1,0,'MU_UG_UndergroundMenu.fng'),(1,1,'MU_UG_MagazineGiveth.fng'),(0,0,'MU_UG_MagazineScreen.fng')]:
+    for key in ('PAD_ACCEPT','PAD_BACK'):
+        photo=Machine(im,[(0x513c90,0x513df8)])
+        photo.wi(0x73578c,0);photo.wi(0x735e5c,delivery);photo.wi(0x735e54,multiple)
+        photo.wi(0x735e58,delivery*(1+multiple))
+        saved=[];dest=[]
+        def save(cpu):
+            saved.append(cpu.ri(cpu.uc.reg_read(x.UC_X86_REG_ESP)+4));cpu.finish()
+        def switch(cpu):
+            dest.append(cpu.cstring(cpu.uc.reg_read(x.UC_X86_REG_EDI)));cpu.finish()
+        photo.callbacks[0x4c96f0]=save;photo.callbacks[0x4f6360]=switch
+        photo.run(0x513c90,(button(key),0,0,0),{x.UC_X86_REG_ECX:obj})
+        if delivery and not multiple:
+            assert not dest and saved==[0x14141414] and photo.ri(0x735e58)==0
+            photo.run(0x513c90,(saved[0],0,0,0),{x.UC_X86_REG_ECX:obj})
+        else:
+            assert not saved and photo.ri(0x735e58)==delivery*(1+multiple)
+        assert dest==[target],(key,dest,target)
+        print('PHOTO',key,target)
 rows=[struct.unpack('<I',im.read(0x6fa0b0+4*i,4))+struct.unpack('<I',im.read(0x6fa120+4*i,4)) for i in range(27)]
 fixture='// OriginalPC1.4 6FA0B0 description and6FA120 title keys.\nstatic constexpr unsigned kNativeMagazineText[][2]={\n'+''.join('    {0x%08XU,0x%08XU},\n'%row for row in rows)+'};\n'
+# PC 4AA10B receives the resolved TrackInfo and the player's result row.
+# Execute through the actual selectors, stopping before the statistics flush.
+bun=(root/'Global/GLOBALB.BUN').read_bytes()
+assert hashlib.sha256(bun).hexdigest()=='39df38fac2be7ca0f0d0a92e0113caaeda5b1c60e14436c612b3d0874afc8db9'
+r=Machine(im,[(0x4aa10b,0x4aa1a8),(0x51b8d0,0x51ba76)])
+r.callbacks[0x4aa1c0]=r.callbacks[0x4aa1a8]=lambda cpu:cpu.finish()
+for i in range(27):
+    r.wi(0x744ab0+8*i,button('MAGAZINE_'+('RACE_'+str(i+1) if i<11 else 'TASK_'+str(i-10))))
+    r.wi(0x744ab4+8*i,i)
+info=0x1010000;result=0x1020000
+fixture+='// Original 4AA10B record challenges. Event, round, difficulty, ticks, laps, points, task bits.\n'
+fixture+='static constexpr int kNativeMagazineRecords[][7]={\n'
+for event,stage,offset,reverse in [(1,0,2102144,0),(2,0,2103908,0),(3,0,2107436,0),
+                                   (4,0,2106680,1),(6,1,2102144,1),(7,0,2103908,1),(9,1,2106680,0)]:
+    r.uc.mem_write(info,bun[offset:offset+0xfc])
+    track=struct.unpack_from('<h',bun,offset+0x6c)[0]
+    laps=3 if track>=1300 else 1
+    ticks=int(r.rf(info+0x80-4*reverse)*4)
+    points=(r.ri(info+0x88-4*reverse)//4+1)*laps
+    for level,delta in [(2,0),(2,1),(1,1),(0,1)]:
+        time=ticks-delta if ticks else 0
+        score=points-1+delta if not ticks else 0
+        r.wi(0x75f240,level);r.wi(result+0x10,time);r.wi(result+0x78,laps);r.wi(result+0xc4,score)
+        r.uc.mem_write(0x7602a0,bytes(27*0x454))
+        r.run(0x4aa10b,(),{x.UC_X86_REG_EDX:info,x.UC_X86_REG_ESI:result,
+                           x.UC_X86_REG_EDI:track,x.UC_X86_REG_EBP:reverse})
+        mask=sum(1<<i for i in range(16) if r.uc.mem_read(0x7602a1+(i+11)*0x454,1)[0])
+        assert bool(mask)==(level==2 and delta==1),(event,stage,level,delta,mask)
+        fixture+='    {%d,%d,%d,%d,%d,%d,%d},\n'%(event,stage,level,time,laps,score,mask)
+fixture+='};\n'
 path=Path(__file__).resolve().parent.parent/'tests/career_magazine_menu_native.inc'
 if args.write_fixture:path.write_text(fixture,encoding='ascii')
 else:assert path.read_text(encoding='ascii')==fixture,'native magazine labels differ'

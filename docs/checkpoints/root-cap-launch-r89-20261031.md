@@ -117,14 +117,14 @@ commands below used C:/Strawberry/c/bin on PATH and the real Unicode worktree.
 The logs and JSON receipts retain earlier failed rounds separately.
 
 ```text
-cmake -S . -B build -G Ninja "-DNFSU_RETAIL_ROOT=E:/Games/nfs/Need For Speed - Underground/Need For Speed Underground"
+cmake -S . -B build -G Ninja "-DNFSU_RETAIL_ROOT=X:/Games/nfs/Need For Speed - Underground/Need For Speed Underground"
 exit 0
 cmake --build build -j 3
 exit 0
 ctest --test-dir build --output-on-failure -j 3
 100% tests passed, 0 tests failed out of 327
 
-cmake -S . -B build-release -G Ninja "-DNFSU_RETAIL_ROOT=E:/Games/nfs/Need For Speed - Underground/Need For Speed Underground" -DCMAKE_BUILD_TYPE=Release
+cmake -S . -B build-release -G Ninja "-DNFSU_RETAIL_ROOT=X:/Games/nfs/Need For Speed - Underground/Need For Speed Underground" -DCMAKE_BUILD_TYPE=Release
 exit 0
 cmake --build build-release -j 3
 exit 0

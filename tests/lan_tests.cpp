@@ -36,8 +36,33 @@ bool await_lan_closed(LanLink& link,std::uint64_t now,std::string& error){
 #include "lan_lobby_cases.inc"
 #include "lan_timeline_cases.inc"
 }
+#include "lan_physics_cases.inc"
 int main(){
     std::string error;std::vector<std::uint8_t> bytes;
+    {
+        LanMessage input,decoded;input.kind=LanMessageKind::snapshot;input.frame.statistics_valid=true;
+        auto& s=input.frame.sound;s.step=120;s.reset=100;s.lateral[1]=.75F;
+        for(auto& hit:s.hits) {
+            hit.step=110+s.count;hit.kind=3;hit.pair=42;hit.point={1,2,3};hit.impulse={4,5,6};++s.count;
+        }
+        s.hits[0].kind=0;s.hits[0].pair=0x80000000U;s.hits[1].kind=4;s.hits[1].pair=0xc0000001U;
+        check(lan_encode(input,bytes,error)&&bytes.size()<=kLanDatagramLimit&&
+              lan_decode(bytes.data(),bytes.size(),decoded,error)&&decoded.frame.sound.count==s.count&&
+              decoded.frame.sound.reset==100&&decoded.frame.sound.lateral[1]==.75F&&
+              decoded.frame.sound.hits.back().impulse[2]==6&&decoded.frame.sound.hits[1].pair==0xc0000001U,
+              "full guest contact history and statistics fit in a single snapshot");
+        if(bytes.size()>18) {
+            check(!lan_decode(bytes.data(),bytes.size()-1,decoded,error),"truncated guest history rejected");
+            bytes[18]^=1;
+            check(!lan_decode(bytes.data(),bytes.size(),decoded,error),"different LAN configuration rejected");
+        }
+        ++s.count;check(!lan_encode(input,bytes,error),"oversize guest contact history rejected");--s.count;
+        s.hits[0].step=121;check(!lan_encode(input,bytes,error),"future guest contact rejected");
+        s.hits[0].step=110;s.hits[0].kind=5;check(!lan_encode(input,bytes,error),"unknown sound kind rejected");
+        s.hits[0].kind=0;s.hits[0].point[0]=std::numeric_limits<float>::quiet_NaN();
+        check(!lan_encode(input,bytes,error),"nonfinite contact rejected");
+    }
+    GamepadFrame stale;
     check_lobby_cancellation(error);
     check_timeline_grid();
     check_timeline_pauses();
@@ -278,6 +303,22 @@ int main(){
         for(std::size_t cut=0;cut<bytes.size();++cut)check(!lan_decode(bytes.data(),cut,decoded,error),"every truncated prefix rejected");
         auto extra=bytes;extra.push_back(0);check(!lan_decode(extra.data(),extra.size(),decoded,error),"trailing payload rejected");
     }
+    {
+        LanMessage lap,decoded;
+        lap.kind=LanMessageKind::snapshot;lap.frame.world_ticks=260000;
+        auto& car=lap.frame.cars[1];
+        car.lap_shown_valid=true;car.lap_shown_since=250000;car.lap_shown_ticks=220000;
+        check(lan_encode(lap,bytes,error)&&bytes.size()<=kLanDatagramLimit&&
+              lan_decode(bytes.data(),bytes.size(),decoded,error)&&!decoded.frame.cars[0].lap_shown_valid&&
+              decoded.frame.cars[1].lap_shown_valid&&decoded.frame.cars[1].lap_shown_since==250000&&
+              decoded.frame.cars[1].lap_shown_ticks==220000,"lap hold belongs to its source driver");
+        auto old=bytes;old[18]=0x05;
+        check(!lan_decode(old.data(),old.size(),decoded,error),"reject pre-hold snapshot configuration");
+        car.lap_shown_since=lap.frame.world_ticks+1;
+        check(!lan_encode(lap,bytes,error),"reject a lap hold from the future");
+        car.lap_shown_since=0;car.lap_shown_ticks=-1;
+        check(!lan_encode(lap,bytes,error),"reject negative lap hold duration");
+    }
     LanMessage invalid;invalid.kind=LanMessageKind::snapshot;invalid.frame.cars[0].rpm=std::numeric_limits<float>::quiet_NaN();
     check(!lan_encode(invalid,bytes,error),"NaN snapshot rejected");
     {
@@ -291,6 +332,19 @@ int main(){
             decoded.input.has_trigger_pressure && decoded.input.trigger_pressure[0]==8192 &&
             decoded.input.trigger_pressure[1]==24576,"independent LAN pedal travel");
         const auto analog_size=bytes.size();
+        const auto reset=gamepad_button_bit(GamepadButton::select);
+        LanResetInput local;
+        auto held=decoded.input;held.buttons|=reset;
+        local.observe(held);local.observe(held);
+        auto release=decoded.input;release.axes[0]=23456;
+        local.observe(release);
+        for(unsigned step=0;step<8;++step){
+            const auto consumed=local.take(release);
+            check(bool(consumed.buttons&reset)==(step==0)&&consumed.axes[0]==23456&&
+                consumed.has_trigger_pressure&&consumed.trigger_pressure[1]==24576,"zero-step host reset preserves latest analog");
+        }
+        local.observe(held);local.observe({});local.observe(release);
+        check(!local.take(release).connected&&!(local.take(release).buttons&reset),"disconnect cancels pending reset");
         input.input.has_trigger_pressure=false;
         check(lan_encode(input,bytes,error) && lan_decode(bytes.data(),bytes.size(),decoded,error) &&
             bytes.size()==analog_size && !decoded.input.has_trigger_pressure,"legacy digital envelope clears pressure");
@@ -340,6 +394,8 @@ int main(){
         check(!host.has_remote_input()&&guest.send_input(pad(true,-12345).pads[0],error,&sent_sequence)&&sent_sequence!=0,"guest sends identified controls");
         now+=10000;check(receive_until(host,[&]{return host.has_remote_input();}),"host receives controls before virtual time advances");
         check(host.has_remote_input()&&host.remote_input(now).axes[0]==-12345&&host.remote_input(now).buttons==pad(true).pads[0].buttons,"remote controls delivered");
+        check(host.remote_input(now+250000).buttons==pad(true).pads[0].buttons,"last fresh input remains usable");
+        stale.pads[0]=host.take_remote_input(now+250001);
         check(host.remote_input(now+250001).buttons==gamepad_button_bit(GamepadButton::trigger_left),"stale controls brake instead of holding throttle");
         LanRaceFrame frame;frame.step=321;frame.cars[1].position[0]=123;
         check(host.publish(frame,error),"host publishes real UDP snapshot");
@@ -487,6 +543,21 @@ int main(){
                   relay.send(host_address,inputs[1],error)&&relay.send(host_address,inputs[0],error)&&
                   poll_until(host,[&]{return host.input_ack()==newest.sequence;}),"inputs delivered in reverse order");
             check(host.remote_input(now).axes[0]==-2222,"old input cannot overwrite newer controls");}
+        auto press=pad(false).pads[0];press.buttons=gamepad_button_bit(GamepadButton::select);
+        auto release=pad(true,3456).pads[0];
+        check(guest.send_input(press,error)&&guest.send_input(release,error),"guest reset pulse");
+        auto pulse=collect(LanMessageKind::input,2);
+        if(pulse.size()==2){
+            LanMessage newest;
+            check(lan_decode(pulse[1].data(),pulse[1].size(),newest,error)&&
+                  relay.send(host_address,pulse[0],error)&&relay.send(host_address,pulse[0],error)&&
+                  relay.send(host_address,pulse[1],error)&&poll_until(host,[&]{return host.input_ack()==newest.sequence;}),
+                  "guest reset pulse accepted before simulation");
+            const auto first_input=host.take_remote_input(now);
+            check(first_input.axes[0]==3456&&first_input.buttons==(press.buttons|release.buttons)&&
+                  host.take_remote_input(now).buttons==release.buttons&&host.take_remote_input(now).buttons==release.buttons,
+                  "ordered reset retained once with newest throttle and steering");
+        }else check(false,"reset datagram pair captured");
         LanRaceFrame first,second_frame;first.step=10;second_frame.step=20;
         check(host.publish(first,error)&&host.publish(second_frame,error),"two snapshot generations sent");
         auto frames=collect(LanMessageKind::snapshot,2);check(frames.size()==2,"relay captured both snapshots");
@@ -600,6 +671,7 @@ int main(){
     }
     VehicleTrackCourse course;check(build_vehicle_proving_ground(course,error),"two-human proving ground builds");
     RaceRivalSetup second;second.spec=stock_240sx_vehicle_spec();second.hull=stock_240sx_hull();second.pose=course.start;second.pose.ground.y+=12;second.name="HUMAN TWO";
+    RaceWorldContactProbe::two_humans(course,second,stale,error);
     for(const int pov:{0,1}) {
         const auto table=stock_240sx_chase_camera_table();
         RaceSession local(course);

@@ -55,8 +55,15 @@ class Romfs:
         if start+size>len(self.data):raise ValueError('invalid file data bounds')
         return offset,start,self.data[start:start+size]
 
-def check(nro,shaders,stages):
+def check(nro,shaders,stages,recordings):
     romfs=Romfs(nro)
+    # Every expected path must be reachable. Counts then reject stale,
+    # duplicate and unreachable entries left in a staging directory.
+    if len(romfs.dirs)!=2 or len(romfs.files)!=len(stages)+len(recordings):
+        raise ValueError('unexpected RomFS inventory')
+    for name,expected in recordings.items():
+        if not expected or romfs.entry(name)[2]!=expected:
+            raise ValueError('runtime recording content differs: '+name)
     for stage in stages:
         _,_,actual=romfs.entry('shaders/'+stage+'.dksh')
         expected=(shaders/(stage+'.dksh')).read_bytes()
@@ -76,21 +83,52 @@ def mount_contract(source):
 def main():
     parser=argparse.ArgumentParser();parser.add_argument('--nro',type=Path,required=True)
     parser.add_argument('--shaders',type=Path,required=True);parser.add_argument('--source',type=Path,required=True)
-    parser.add_argument('--renderer',type=Path,required=True);args=parser.parse_args()
+    parser.add_argument('--renderer',type=Path,required=True)
+    parser.add_argument('--stages',nargs='+',required=True)
+    parser.add_argument('--preflight',choices=['0','1'],required=True)
+    parser.add_argument('--replay',type=Path,required=True)
+    parser.add_argument('--performance-replay',type=Path,required=True)
+    args=parser.parse_args()
     source=args.source.read_text(encoding='ascii');mount_contract(source)
-    stages=sorted(set(re.findall(r'shader\("([a-z_]+\.(?:vert|frag))"',args.renderer.read_text(encoding='ascii'))))
-    if not {'frontend_car.vert','frontend_car.frag','frontend_ui.vert','frontend_ui.frag'}<=set(stages):
+    renderer=args.renderer.read_text(encoding='ascii')
+    probes={'frontend_probe.vert','frontend_probe.frag','frontend_probe_textured.frag'}
+    def consumers(text):
+        return set(re.findall(r'shader\("([a-z0-9_]+\.(?:vert|frag))"',text))
+    required=consumers(renderer)
+    if not (probes|{'frontend_car.vert','frontend_car.frag','frontend_ui.vert','frontend_ui.frag'})<=required:
         raise ValueError('missing frontend runtime shader consumers')
-    raw=args.nro.read_bytes();romfs=check(raw,args.shaders,stages)
-    print('PASS actual NRO runtime hash/path lookup and exact shader bytes:',', '.join(stages))
+    if args.preflight=='0':
+        start=renderer.rindex('#if defined(NFSU_FRONTEND_PREFLIGHT)',0,renderer.index('shader("frontend_probe.vert"'))
+        end=renderer.index('#endif',start)
+        if consumers(renderer[start:end])!=probes or consumers(renderer[:start]+renderer[end:])&probes:
+            raise ValueError('probe loads must be isolated to preflight')
+        required-=probes
+    stages=set(args.stages)
+    if len(stages)!=len(args.stages) or not required<=stages or (args.preflight=='0' and stages&probes):
+        raise ValueError('stage manifest differs from runtime requirements: '+str(required-stages))
+    recordings={'event1.txt':args.replay.read_bytes(),'performance1.txt':args.performance_replay.read_bytes()}
+    raw=args.nro.read_bytes();romfs=check(raw,args.shaders,stages,recordings)
+    print('PASS actual NRO runtime paths, both recordings and exact shaders:',', '.join(sorted(stages)))
     offset,start,_=romfs.entry('shaders/frontend_car.vert.dksh')
     controls={}
     rename=bytearray(raw);rename[romfs.start+romfs.header[7]+offset+32]=ord('x');controls['renamed file with unchanged shader bytes']=rename
     broken=bytearray(raw);bucket=romfs.hash(romfs.files[offset][0],'frontend_car.vert.dksh')%(romfs.header[6]//4)
     struct.pack_into('<I',broken,romfs.start+romfs.header[5]+4*bucket,INVALID);controls['unreachable hash entry with unchanged name/blob']=broken
     corrupt=bytearray(raw);corrupt[romfs.start+start+24]^=1;controls['wrong embedded shader bytes']=corrupt
+    offset,start,_=romfs.entry('event1.txt')
+    rename=bytearray(raw);rename[romfs.start+romfs.header[7]+offset+32]=ord('x')
+    controls['renamed recording with original bytes']=rename
+    offset,start,_=romfs.entry('performance1.txt')
+    broken=bytearray(raw);bucket=romfs.hash(0,'performance1.txt')%(romfs.header[6]//4)
+    struct.pack_into('<I',broken,romfs.start+romfs.header[5]+4*bucket,INVALID)
+    controls['unreachable performance recording']=broken
+    corrupt=bytearray(raw);corrupt[romfs.start+start]^=1
+    controls['wrong performance recording bytes']=corrupt
+    try:check(raw,args.shaders,stages-{'frontend_car.vert'},recordings)
+    except ValueError:print('PASS negative control rejected: stale extra file')
+    else:raise ValueError('unexpected extra shader was accepted')
     for name,negative in controls.items():
-        try:check(negative,args.shaders,stages)
+        try:check(negative,args.shaders,stages,recordings)
         except ValueError:print('PASS negative control rejected:',name)
         else:raise ValueError('negative control was accepted: '+name)
     old=source.replace('romfsInit()','oldMount()',1)

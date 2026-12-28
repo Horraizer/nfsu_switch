@@ -1,3 +1,5 @@
+#include "grid_car_bank.h"
+#include "car_stream.h"
 #include "nfsu/custom_vinyl.h"
 #include "nfsu/stock_frame.h"
 
@@ -6,12 +8,14 @@
 #include "nfsu/wheel_paint.h"
 
 #include <algorithm>
+#include <cmath>
 #include <exception>
 #include <fstream>
 #include <ios>
 #include <iterator>
 #include <limits>
 #include <new>
+#include <set>
 #include <sstream>
 #include <utility>
 
@@ -34,7 +38,7 @@ constexpr StockFrameFile kStockGeometryFiles[] = {StockFrameFile::brake_geometry
 // Reads one whole file. The messages are the ones the parsers' own loaders
 // use for the same failures.
 bool read_whole_file(const fs::path& path, std::vector<unsigned char>& bytes,
-                     std::string& error) {
+                     std::string& error, bool validate_only=false) {
     bytes.clear();
     std::ifstream stream(path, std::ios::in | std::ios::binary);
     if (!stream) {
@@ -54,6 +58,7 @@ bool read_whole_file(const fs::path& path, std::vector<unsigned char>& bytes,
                 std::to_string(kStockFrameMaxFileBytes);
         return false;
     }
+    if(validate_only)return true;
     stream.seekg(0, std::ios::beg);
     if (!stream) {
         error = "failed to read file size";
@@ -74,6 +79,32 @@ bool read_whole_file(const fs::path& path, std::vector<unsigned char>& bytes,
         return false;
     }
     return true;
+}
+
+bool selected_archive(const fs::path& root, const StockFrameInput& file, bool vinyl,
+                      const car_stream::Hashes& hashes, car_stream::Bytes& bytes, std::string& error,
+                      const StockFrameGeometryCache* cache) {
+    const auto path=root/file.path;
+    const auto status=car_stream::read(path,vinyl,hashes,bytes,cache?cache->archives.get():nullptr);
+    if (status==car_stream::Result::ok) return true;
+    if (status==car_stream::Result::unsupported && read_whole_file(path,bytes,error)) return true;
+    error=file.path+": "+(status==car_stream::Result::damaged?"invalid or short archive read":error);
+    return false;
+}
+
+car_stream::Hashes vinyl_hashes(const StockFrameSkin& skin) {
+    car_stream::Hashes hashes;
+    auto add=[&](const std::string& name) {
+        hashes.push_back(bin_hash(name));
+        hashes.push_back(bin_hash(skin_mask_name(name)));
+    };
+    const auto& s=skin.selection;
+    for (const auto& layer:s.vinyl_layers)
+        if (layer) add(skin_vinyl_source_name(skin.car,layer->texture));
+    if (s.hood_spoiler_vinyl)
+        add(skin_hood_spoiler_source_name(skin.car,s.hood_spoiler_vinyl->variant));
+    if (s.doorline) add(skin_doorline_source_name(skin.car,s.doorline->variant));
+    return hashes;
 }
 
 std::string at(const std::string& path, std::uint64_t offset, const std::string& message) {
@@ -156,6 +187,7 @@ std::string StockFrameInputs::read_error(const fs::path& root) const {
 
 bool read_stock_frame_inputs(const fs::path& root, StockFrameInputs& inputs, bool tuned) {
     inputs.tuned = tuned;
+    inputs.archive_root.clear();
     for (std::size_t i = 0; i < kStockFrameFileCount; ++i) {
         StockFrameInput& input = inputs.files[i];
         input.path = kFilePaths[i];
@@ -189,14 +221,17 @@ bool read_stock_frame_inputs(const fs::path& root, StockFrameInputs& inputs, boo
     return inputs.all_read();
 }
 
-bool read_car_frame_inputs(const fs::path& root, const CarAssets& car,
-                           StockFrameInputs& inputs, bool tuned, std::string& error) {    if (car.car_type == kNoCarType || car.geometry_path.empty() ||
+static bool read_car_inputs(const fs::path& root, const CarAssets& car,
+                            StockFrameInputs& inputs, bool tuned, bool reuse, std::string& error, bool stream_archives=false) {
+    if (car.car_type == kNoCarType || car.geometry_path.empty() ||
         car.textures_path.empty() || car.vinyls_path.empty()) {
         error = "car inputs need a car resolved through resolve_car_assets";
         return false;
     }
     error.clear();
     inputs.tuned = tuned;
+    stream_archives=stream_archives && tuned && !root.empty();
+    inputs.archive_root = stream_archives ? root : fs::path{};
     // The same six slots, with the car's own two files in place of the
     // 240SX's, and the same three tuned extras with the car's own vinyls.
     static_assert(kStockFrameFileCount == 6, "the per-car reader fills six files");
@@ -209,6 +244,8 @@ bool read_car_frame_inputs(const fs::path& root, const CarAssets& car,
         kFilePaths[static_cast<std::size_t>(StockFrameFile::plate_geometry)]};
     for (std::size_t i = 0; i < kStockFrameFileCount; ++i) {
         StockFrameInput& input = inputs.files[i];
+        if(reuse&&i!=std::size_t(StockFrameFile::car_geometry)&&
+           i!=std::size_t(StockFrameFile::car_textures))continue;
         input.path = paths[i];
         input.read = false;
         input.error.clear();
@@ -221,23 +258,62 @@ bool read_car_frame_inputs(const fs::path& root, const CarAssets& car,
             input.error = "failed to read file";
         }
     }
-    const auto read_extra = [&](StockFrameInput& input, const std::string& path) {
+    const auto read_extra = [&](StockFrameInput& input, const std::string& path, bool validate_only=false) {
         input.path = path;
         input.read = false;
         input.error.clear();
         input.bytes.clear();
         if (tuned) {
             try {
-                input.read = read_whole_file(root / fs::path(path), input.bytes, input.error);
+                input.read = read_whole_file(root / fs::path(path), input.bytes, input.error, validate_only);
             } catch (const std::exception&) {
                 input.error = "failed to read file";
             }
         }
     };
-    read_extra(inputs.wheel_geometry, "Cars/WHEELS/GEOMETRY.BIN");
-    read_extra(inputs.wheel_textures, "Cars/WHEELS/TEXTURES.BIN");
-    read_extra(inputs.vinyls, car.vinyls_path);
+    if(!reuse){
+        read_extra(inputs.wheel_geometry, "Cars/WHEELS/GEOMETRY.BIN", stream_archives);
+        read_extra(inputs.wheel_textures, "Cars/WHEELS/TEXTURES.BIN");
+    }
+    read_extra(inputs.vinyls, car.vinyls_path, stream_archives);
     return inputs.all_read();
+}
+
+bool read_race_car_inputs(const fs::path& root,const CarAssets& car,
+                          StockFrameInputs& inputs,bool tuned,bool dressed,std::string& error) {
+    // Both players need the same shared solids and vinyl sources. A dress
+    // can also name a solid specific to EXHAUST, such as the ROCKET pipe.
+    if (!read_car_inputs(root,car,inputs,tuned || dressed,false,error,true)) {
+        error = car_frame_inputs_error(inputs,error,root);
+        return false;
+    }
+    if (dressed && !read_exhaust_family_inputs(root,inputs)) {
+        const StockFrameInput& missing = inputs.exhaust_geometry.read
+            ? inputs.exhaust_textures : inputs.exhaust_geometry;
+        error = "the dress needs the shared exhaust family: " + missing.path + ": " +
+                (missing.error.empty() ? std::string("not read") : missing.error);
+        return false;
+    }
+    return true;
+}
+
+bool read_browser_inputs(const fs::path& root,const CarAssets& car,StockFrameInputs& inputs,
+                         const StockFrameInputs* common,std::string& error) {
+    const bool reusable=common && !root.empty() && common->archive_root==root &&
+        common->tuned && common->all_read();
+    if(reusable) {
+        for(auto file:{StockFrameFile::global_bun,StockFrameFile::shared_car_textures,
+                       StockFrameFile::brake_geometry,StockFrameFile::plate_geometry})
+            inputs.files[static_cast<std::size_t>(file)]=common->file(file);
+        inputs.wheel_geometry=common->wheel_geometry;
+        inputs.wheel_textures=common->wheel_textures;
+    }
+    return read_car_inputs(root,car,inputs,true,reusable,error,true);
+}
+
+bool read_car_frame_inputs(const fs::path& root, const CarAssets& car,
+                           StockFrameInputs& inputs, bool tuned, std::string& error) {
+    return read_car_inputs(root,car,inputs,tuned,false,error);
 }
 
 bool read_exhaust_family_inputs(const fs::path& root, StockFrameInputs& inputs) {
@@ -328,7 +404,8 @@ const std::vector<GeometryReport>& StockFrame::geometry_sources()const noexcept 
     return cached_geometry?cached_geometry->shared:stock_geometry;
 }
 
-bool build_stock_frame_geometry_cache(const StockFrameInputs& inputs,StockFrameGeometryCache& cache,std::string& error) {
+bool build_stock_frame_geometry_cache(const StockFrameInputs& inputs,StockFrameGeometryCache& cache,std::string& error,
+                                      bool retain_body) {
     if(!inputs.all_read()){error="frontend geometry cache needs complete source inputs";return false;}
     try {
         StockFrameGeometryCache next;
@@ -338,12 +415,42 @@ bool build_stock_frame_geometry_cache(const StockFrameInputs& inputs,StockFrameG
             for(const auto& issue:geometry.issues)next.issues.push_back(at(input.path,issue.offset,issue.message));
             return geometry;
         };
-        next.car=parse(inputs.file(StockFrameFile::car_geometry),true);
+        if(inputs.archive_root.empty()||retain_body)
+            next.car=parse(inputs.file(StockFrameFile::car_geometry),true);
+        if(!inputs.archive_root.empty()) {
+            // A grid changes body each turn. Parse the body once into
+            // its final frame instead of retaining another decoded copy.
+            const auto& global=inputs.file(StockFrameFile::global_bun).bytes;
+            next.parts=parse_car_part_database(global.data(),global.size());
+            next.types=parse_car_type_table(global.data(),global.size());
+            try {next.archives=std::make_shared<car_stream::ArchiveCache>();}
+            catch(const std::bad_alloc&) {} // The indexed reader can run uncached.
+        }
         for(auto file:kStockGeometryFiles)next.shared.push_back(parse(inputs.file(file),true));
-        if(inputs.tuned)next.shared.push_back(parse(inputs.wheel_geometry,false));
+        if(inputs.tuned) {
+            if(inputs.archive_root.empty())next.shared.push_back(parse(inputs.wheel_geometry,false));
+            else next.shared.emplace_back(); // Each grid actor supplies a wheel selection.
+        }
         if(inputs.exhaust_geometry.read)next.shared.push_back(parse(inputs.exhaust_geometry,false));
         next.source=&inputs;cache=std::move(next);error.clear();return true;
     }catch(const std::exception& e){error=std::string("frontend geometry cache: ")+e.what();return false;}
+}
+
+bool GridCarBank::load(const CarAssets& car,std::string& error) {
+    const bool reuse=tuned_?geometry.source==&inputs:inputs.all_read();
+    if(!read_car_inputs(root_,car,inputs,tuned_,reuse,error,tuned_)){
+        if(error.empty())error=car_frame_inputs_error(inputs,error,root_);
+        return false;
+    }
+    if(!tuned_)return true;
+    if(!reuse){
+        if(!read_exhaust_family_inputs(root_,inputs)){error="intro shared exhaust unreadable";return false;}
+        if(!build_stock_frame_geometry_cache(inputs,geometry,error))return false;
+        // Parsed arrays own the shared geometry. Texture bytes stay live.
+        std::vector<unsigned char>().swap(inputs.wheel_geometry.bytes);
+        std::vector<unsigned char>().swap(inputs.exhaust_geometry.bytes);
+    }
+    return true;
 }
 
 // Each step names the lines of src/viewer_main.cpp's main() it mirrors. The
@@ -370,6 +477,26 @@ static void apply_wheel_paint(std::vector<unsigned char>& rgba,
         for(unsigned k=0;k<4;++k)pixel|=std::uint32_t(rgba[at+k])<<(8*k);
         pixel=wheel_paint_pixel(pixel,mask[at+2],color);
         for(unsigned k=0;k<4;++k)rgba[at+k]=static_cast<unsigned char>(pixel>>(8*k));
+    }
+}
+
+// Some donor solids retain a second car's skin name on just one group.
+// GOLF_STYLE06_SPOILER_A has both GOLF_SKIN1 and FOCUS_SKIN1, while its
+// other LODs have only GOLF_SKIN1. Resolve that group to the same installed
+// skin. Leave standalone foreign references, real textures and unknown
+// hashes alone so ordinary missing-resource checks still apply.
+static void alias_mixed_body_skins(StockFrame& frame,const std::string& car,
+                                   const std::set<std::uint32_t>& present) {
+    const auto local=bin_hash(car+"_SKIN1");
+    std::set<std::uint32_t> donors;
+    for(const auto& type:frame.car_types.records) {
+        const auto hash=bin_hash(type.name+"_SKIN1");
+        if(hash!=local&&!present.count(hash))donors.insert(hash);
+    }
+    for(auto& mesh:frame.car_geometry.meshes) {
+        auto& names=mesh.texture_hashes;
+        if(names.size()<2||std::find(names.begin(),names.end(),local)==names.end())continue;
+        for(auto& hash:names)if(donors.count(hash))hash=local;
     }
 }
 
@@ -449,6 +576,7 @@ static bool prepare_stock_frame_impl(
     frame.car_types = CarTypeTable{};
     frame.car_pack = TexturePack{};
     frame.vinyl_pack = TexturePack{};
+    frame.selected_vinyls.clear();
     frame.shared_sets.clear();
     frame.wanted.clear();
     frame.textures = RenderTextureSet{};
@@ -489,20 +617,26 @@ static bool prepare_stock_frame_impl(
         const StockFrameInput& parts_file = inputs.file(StockFrameFile::global_bun);
 
         const auto parse_part_tables = [&] {
-            frame.parts =
-                parse_car_part_database(parts_file.bytes.data(), parts_file.bytes.size());
+            // Each frame owns its tables: the KR extension appends a record.
+            // The read-only source belongs to exactly one installed car.
+            if(geometry_cache && !inputs.archive_root.empty() && geometry_cache->source==&inputs) {
+                frame.parts=geometry_cache->parts;
+                frame.car_types=geometry_cache->types;
+            }else {
+                frame.parts=parse_car_part_database(parts_file.bytes.data(),parts_file.bytes.size());
+                frame.car_types=parse_car_type_table(parts_file.bytes.data(),parts_file.bytes.size());
+            }
             if(skin.selection.kr_vinyl)append_kr_vinyl_part(frame.parts);
             for (const CarPartIssue& issue : frame.parts.issues) {
                 frame.issues.push_back(at(parts_file.path, issue.offset, issue.message));
             }
-            frame.car_types =
-                parse_car_type_table(parts_file.bytes.data(), parts_file.bytes.size());
             for (const CarTypeIssue& issue : frame.car_types.issues) {
                 frame.issues.push_back(at(parts_file.path, issue.offset, issue.message));
             }
         };
         std::vector<std::uint32_t> retained_hashes;
-        if (consumed) {
+        const bool streamed=inputs.tuned && !inputs.archive_root.empty();
+        if (consumed || streamed) {
             parse_part_tables();
             StockParts selected;
             if (!select_installed_parts(frame.parts, request.car_type_name,
@@ -512,10 +646,42 @@ static bool prepare_stock_frame_impl(
                 retained_hashes.insert(retained_hashes.end(), hashes.begin(), hashes.end());
             }
         }
+        const auto load_wheels=[&] {
+            const auto& file=inputs.wheel_geometry;
+            car_stream::Bytes compact;
+            if(streamed && !selected_archive(inputs.archive_root,file,false,retained_hashes,compact,error,geometry_cache)) return false;
+            const auto slot=std::size(kStockGeometryFiles);
+            if(streamed && compact.empty()) {
+                frame.stock_geometry.erase(frame.stock_geometry.begin()+slot);
+                return true;
+            }
+            auto& result=frame.stock_geometry.at(slot);
+            const auto& bytes=streamed?compact:file.bytes;
+            GeometryLimits limits;
+            if (consumed) limits.retain_mesh = [&](const Mesh& mesh) {
+                const auto hash = bin_hash(mesh.name);
+                return std::find(retained_hashes.begin(), retained_hashes.end(), hash) != retained_hashes.end();
+            };
+            result=parse_geometry(bytes.data(),bytes.size(),limits);
+            for(const auto& issue:result.issues)frame.issues.push_back(at(file.path,issue.offset,issue.message));
+            return true;
+        };
         if(geometry_cache) {
             if(consumed||geometry_cache->source!=&inputs){error="frontend geometry cache belongs to different source inputs";return false;}
-            frame.car_geometry=geometry_cache->car;
-            frame.cached_geometry=geometry_cache;
+            if(streamed) {
+                if(!geometry_cache->car.meshes.empty())frame.car_geometry=geometry_cache->car;
+                else {
+                    frame.car_geometry=parse_geometry(car_geometry.bytes.data(),car_geometry.bytes.size());
+                    alias_stock_window_textures(frame.car_geometry);
+                    for(const auto& issue:frame.car_geometry.issues)
+                        frame.issues.push_back(at(car_geometry.path,issue.offset,issue.message));
+                }
+                frame.stock_geometry=geometry_cache->shared;
+                if(!load_wheels())return false;
+            }else {
+                frame.car_geometry=geometry_cache->car;
+                frame.cached_geometry=geometry_cache;
+            }
             frame.issues.insert(frame.issues.end(),geometry_cache->issues.begin(),geometry_cache->issues.end());
         }else {
         // load_geometry_file(<GEOMETRY.BIN>) and its "geometry issue" lines.
@@ -542,18 +708,9 @@ static bool prepare_stock_frame_impl(
             }
         }
         if (inputs.tuned) {
-            const StockFrameInput& input = inputs.wheel_geometry;
-            GeometryLimits geometry_limits;
-            if (consumed) geometry_limits.retain_mesh = [&](const Mesh& mesh) {
-                const auto hash = bin_hash(mesh.name);
-                return std::find(retained_hashes.begin(), retained_hashes.end(), hash) != retained_hashes.end();
-            };
-            frame.stock_geometry.push_back(
-                parse_geometry(input.bytes.data(), input.bytes.size(), geometry_limits));
-            if (consumed) std::vector<unsigned char>().swap(consumed->wheel_geometry.bytes);
-            for (const GeometryIssue& issue : frame.stock_geometry.back().issues) {
-                frame.issues.push_back(at(input.path, issue.offset, issue.message));
-            }
+            frame.stock_geometry.emplace_back();
+            if(!load_wheels())return false;
+            if(consumed)std::vector<unsigned char>().swap(consumed->wheel_geometry.bytes);
         }
         // The opt-in EXHAUST family source, after the wheels: same parse,
         // same retained-mesh filter on the race path, no effect at all for a
@@ -573,7 +730,7 @@ static bool prepare_stock_frame_impl(
             }
         }
         }
-        if (!consumed) parse_part_tables();
+        if (!consumed && !streamed) parse_part_tables();
         std::vector<const GeometryReport*> sources;
         sources.push_back(&frame.car_geometry);
         for (const GeometryReport& source : frame.geometry_sources()) {
@@ -662,6 +819,8 @@ static bool prepare_stock_frame_impl(
                     }
                 }
             }
+            if(skin.enabled&&skin.body_bind&&skin.car==request.car_type_name)
+                alias_mixed_body_skins(frame,skin.car,present);
             frame.lamp_texture_aliases =
                 alias_stock_lamp_textures(present, request.car_type_name,
                                           frame.car_geometry);
@@ -850,17 +1009,21 @@ static bool prepare_stock_frame_impl(
             add_source(car_textures.bytes, SkinSourceKind::car_textures, "car-textures",
                        car_textures.path, {&frame.car_pack});
             if (inputs.tuned) {
-                if (consumed) {
+                if (streamed) {
+                    if(!selected_archive(inputs.archive_root,inputs.vinyls,true,vinyl_hashes(skin),
+                                         frame.selected_vinyls,error,geometry_cache))return false;
+                } else if (consumed) {
                     auto& vinyls = consumed->vinyls;
                     vinyls.read = read_whole_file(root / vinyls.path, vinyls.bytes, vinyls.error);
                     if (!vinyls.read) { error = consumed->read_error(root); return false; }
                 }
                 const StockFrameInput& input = inputs.vinyls;
-                frame.vinyl_pack = parse_texture_pack(input.bytes.data(), input.bytes.size());
+                const auto& bytes=streamed?frame.selected_vinyls:input.bytes;
+                frame.vinyl_pack = parse_texture_pack(bytes.data(),bytes.size());
                 for (const TextureIssue& issue : frame.vinyl_pack.issues) {
                     frame.issues.push_back(at(input.path, issue.offset, issue.message));
                 }
-                add_source(input.bytes, SkinSourceKind::car_vinyls, "car-vinyls",
+                add_source(bytes, SkinSourceKind::car_vinyls, "car-vinyls",
                            input.path, {&frame.vinyl_pack});
             }
             for (std::size_t i = 0; i < frame.shared_sets.size(); ++i) {
@@ -994,8 +1157,8 @@ bool prepare_race_car_frame(StockFrameInputs& inputs, const fs::path& root,
                            const StockSceneRequest& request, const StockFrameSkin& skin,
                            StockFrame& frame, std::string& error, bool car_shading) {
     if (!inputs.tuned) return prepare_stock_frame(inputs, request, skin, frame, error, car_shading);
-    // All nine inputs were checked by the shared reader. The large vinyl pack
-    // need not overlap geometry decoding; re-read it at skin composition.
+    // The single-use race loader validates the pack without materializing
+    // it. Other callers can discard an already resident copy here.
     std::vector<unsigned char>().swap(inputs.vinyls.bytes);
     return prepare_stock_frame_impl(inputs, request, skin, frame, error, &inputs, root, car_shading);
 }
@@ -1008,7 +1171,10 @@ CarDamageLayout car_damage_layout(const StockFrame& stock,const std::array<float
     // 56B0E8 and 58D800 use render bounds and the marker's raw XY translation.
     for(unsigned i=0;i<stock.report.damage_markers.size();++i) {
         const auto& p=stock.report.damage_markers[i];
-        if(p)layout.sectors[i]=static_cast<std::int8_t>(layout.sector((*p)[0],(*p)[1]));
+        if(p && std::isfinite((*p)[0]) && std::isfinite((*p)[1]) && std::isfinite((*p)[2])) {
+            layout.sectors[i]=static_cast<std::int8_t>(layout.sector((*p)[0],(*p)[1]));
+            layout.anchors[i]=*p;
+        }
     }
     return layout;
 }

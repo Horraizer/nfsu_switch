@@ -54,6 +54,7 @@ std::int16_t le16(const std::uint8_t* data) noexcept {
 }
 
 struct StreamStopped {};
+struct StreamRedirect {};
 
 } // namespace
 
@@ -125,7 +126,8 @@ void Mixer::set_peak_limiter(bool enabled) noexcept {
 
 void Mixer::render(std::int16_t* stereo, std::size_t frames,
                    const std::int16_t* stream,
-                   std::uint32_t stream_gain_q15) noexcept {
+                   std::uint32_t stream_gain_q15,
+                   std::uint32_t effects_gain_q15) noexcept {
     if (!stereo) return;
     std::array<std::uint64_t, kMixVoices> steps{};
     std::array<std::size_t,kMixVoices> active{};
@@ -139,11 +141,6 @@ void Mixer::render(std::int16_t* stereo, std::size_t frames,
         }
     for (std::size_t frame = 0; frame < frames; ++frame) {
         std::int64_t left = 0, right = 0;
-        if (stream) {
-            const auto gain = std::min(stream_gain_q15, 32768U);
-            left += static_cast<std::int64_t>(stream[frame * 2]) * gain / 32768;
-            right += static_cast<std::int64_t>(stream[frame * 2 + 1]) * gain / 32768;
-        }
         for (std::size_t at = 0; at < active_count; ++at) {
             const auto i=active[at];
             auto& voice = voices_[i];
@@ -191,6 +188,17 @@ void Mixer::render(std::int16_t* stereo, std::size_t frames,
                 right += static_cast<std::int64_t>(sample_right) * voice.gain_q15 / 32768;
             }
             voice.phase_q32 += steps[i];
+        }
+        // Adjust effects in the wide accumulator so both stereo channels
+        // see the same limiter even when the pause sliders are in use.
+        if(effects_gain_q15<32768){
+            left=left*effects_gain_q15/32768;
+            right=right*effects_gain_q15/32768;
+        }
+        if (stream) {
+            const auto gain = std::min(stream_gain_q15, 32768U);
+            left += static_cast<std::int64_t>(stream[frame * 2]) * gain / 32768;
+            right += static_cast<std::int64_t>(stream[frame * 2 + 1]) * gain / 32768;
         }
         overloaded_samples_ += left < -32768 || left > 32767;
         overloaded_samples_ += right < -32768 || right > 32767;
@@ -260,11 +268,14 @@ StereoRing::StereoRing(std::size_t capacity_frames) :
     }()), capacity_(capacity_frames) {}
 
 void StereoRing::write_frames(const std::int16_t* stereo, std::size_t frames) {
-    for (std::size_t i = 0; i < frames; ++i) {
-        data_[tail_ * 2] = stereo[i * 2];
-        data_[tail_ * 2 + 1] = stereo[i * 2 + 1];
-        tail_ = (tail_ + 1) % capacity_;
-    }
+    // Callers reserve at most the free space, so there is at most
+    // one wrap. Copy both channels together under the existing lock.
+    const auto first = std::min(frames, capacity_ - tail_);
+    std::copy_n(stereo, first * 2, data_.data() + tail_ * 2);
+    if (frames > first)
+        std::copy_n(stereo + first * 2, (frames - first) * 2, data_.data());
+    tail_ += frames;
+    if (tail_ >= capacity_) tail_ -= capacity_;
     size_ += frames;
 }
 
@@ -281,11 +292,12 @@ std::size_t StereoRing::pop(std::int16_t* stereo, std::size_t frames) {
     if (!stereo) return 0;
     std::unique_lock<std::mutex> lock(mutex_);
     const auto available = std::min(frames, size_);
-    for (std::size_t i = 0; i < available; ++i) {
-        stereo[i * 2] = data_[head_ * 2];
-        stereo[i * 2 + 1] = data_[head_ * 2 + 1];
-        head_ = (head_ + 1) % capacity_;
-    }
+    const auto first = std::min(available, capacity_ - head_);
+    std::copy_n(data_.data() + head_ * 2, first * 2, stereo);
+    if (available > first)
+        std::copy_n(data_.data(), (available - first) * 2, stereo + first * 2);
+    head_ += available;
+    if (head_ >= capacity_) head_ -= capacity_;
     for (std::size_t i = available; i < frames; ++i)
         stereo[i * 2] = stereo[i * 2 + 1] = 0;
     size_ -= available;
@@ -296,12 +308,34 @@ std::size_t StereoRing::pop(std::int16_t* stereo, std::size_t frames) {
 }
 
 bool StereoRing::push_wait(const std::int16_t* stereo, std::size_t frames) {
+    std::size_t unused = SIZE_MAX;
+    return write_stream(stereo, frames, unused);
+}
+
+bool StereoRing::redirect(std::size_t track) {
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (closed_) return false;
+        head_ = tail_ = size_ = 0;
+        target_ = track;
+    }
+    space_.notify_one();
+    return true;
+}
+
+bool StereoRing::write_stream(const std::int16_t* stereo, std::size_t frames,
+                              std::size_t& target) {
     if (!stereo) return false;
     std::unique_lock<std::mutex> lock(mutex_);
     std::size_t done = 0;
     while (done < frames) {
-        space_.wait(lock, [&] { return closed_ || size_ < capacity_; });
+        space_.wait(lock, [&] { return closed_ || target_ != SIZE_MAX || size_ < capacity_; });
         if (closed_) return false;
+        if (target_ != SIZE_MAX) {
+            target = target_;
+            target_ = SIZE_MAX;
+            return false;
+        }
         const auto count = std::min(frames - done, capacity_ - size_);
         write_frames(stereo + done * 2, count);
         done += count;
@@ -354,6 +388,7 @@ bool AstStreamer::start_playlist(std::unique_ptr<std::istream> input,
         error = "invalid AST stream source";
         return false;
     }
+    looping_tracks_ = loop ? segments.size() : 0;
     stopping_ = false;
     finished_ = false;
     worker_ = std::thread([this, input = std::move(input),
@@ -362,16 +397,23 @@ bool AstStreamer::start_playlist(std::unique_ptr<std::istream> input,
         try {
             if (thread_setup && !thread_setup())
                 throw std::runtime_error("audio decoder core setup failed");
+            std::size_t next = 0;
             do {
-                for (const auto& segment : segments) {
+                const auto& segment = segments[next];
+                next = (next + 1) % segments.size();
+                try {
                     if (stopping_) throw StreamStopped{};
                     std::array<std::int16_t, 512 * 2> converted{};
                     std::size_t used = 0;
                     std::uint64_t source_index = 0, output_index = 0;
                     std::array<std::int16_t, 2> previous{};
                     const auto flush = [&] {
-                        if (used && !ring_.push_wait(converted.data(), used))
-                            throw StreamStopped{};
+                        std::size_t target = SIZE_MAX;
+                        if (used && !ring_.write_stream(converted.data(), used, target)) {
+                            if (target == SIZE_MAX) throw StreamStopped{};
+                            next = target;
+                            throw StreamRedirect{};
+                        }
                         used = 0;
                     };
                     const auto emit = [&](std::int16_t left, std::int16_t right) {
@@ -413,8 +455,10 @@ bool AstStreamer::start_playlist(std::unique_ptr<std::istream> input,
                         ++output_index;
                     }
                     flush();
+                } catch (const StreamRedirect&) {
+                    // Start with fresh codec and resampler state on the worker.
                 }
-            } while (loop && !stopping_);
+            } while ((loop || next != 0) && !stopping_);
         } catch (const StreamStopped&) {
         } catch (const std::exception& e) {
             std::lock_guard<std::mutex> lock(error_mutex_);
@@ -423,6 +467,10 @@ bool AstStreamer::start_playlist(std::unique_ptr<std::istream> input,
         finished_ = true;
     });
     return true;
+}
+
+bool AstStreamer::select_track(std::size_t track) {
+    return track < looping_tracks_ && !finished_ && !stopping_ && ring_.redirect(track);
 }
 
 void AstStreamer::stop() {

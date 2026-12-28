@@ -1,4 +1,5 @@
 #include "nfsu/car_shadow.h"
+#include "nfsu/m3_handling.h"
 #include "nfsu/car_parts.h"
 #include "nfsu/ai_driver.h"
 #include "nfsu/texture.h"
@@ -36,16 +37,16 @@ void row(float* values, std::size_t index, VehicleVec3 world) {
 float console_shadow_sine(std::uint16_t angle) noexcept {
     // GC bSin80167A28: each fmuls/fsubs rounds to binary32. The two
     // fmadds at80167AC8/80167AD4 round their product-plus-sum once to
-    // binary32. Use the double fma overload before that rounding: the
-    // host MinGW fmaf implementation rounds the product separately.
+    // binary32. Binary64 holds the exact product of two binary32 values
+    // (at most 48 significant bits). Add in binary64 before narrowing.
     float x=float(angle)*9.58738019107841e-5F,sign=1.F;
     if(x>=4.71238899230957F)x-=6.2831854820251465F;
     else if(x>=1.5707963705062866F){x-=3.1415927410125732F;sign=-1.F;}
     const float x2=x*x,x3=x*x2,x5=x3*x2,x7=x5*x2,x9=x7*x2;
     float value=x-x3*.1666666716337204F;
-    value=float(std::fma(double(x5),double(.008333333767950535F),double(value)));
+    value=float(double(x5)*double(.008333333767950535F)+double(value));
     value-=x7*.00019841270113829523F;
-    value=float(std::fma(double(x9),double(2.7557318844628753e-6F),double(value)));
+    value=float(double(x9)*double(2.7557318844628753e-6F)+double(value));
     return value*sign;
 }
 } // namespace
@@ -436,8 +437,69 @@ CarShadowPlacement place_car_shadow(const VehicleState& state,
     return out;
 }
 
+// Project the imported low body onto its own contact patch. A shadow
+// texture has linear U along the car, V across. The FE grid stores metres,
+// the racing grid stores normalized coordinates scaled on each road query.
+static void m3_ground_shadow(const StockFrame& car,CarShadowAsset& asset) {
+    const bool garage=asset.texture_name.find("_SHADOWFE")!=std::string::npos;
+    asset.texture_name=garage?"BMWM3GTRE46_SHADOWFE":"BMWM3GTRE46_SHADOWIG";
+    const float half_x=kM3Length*.5F+.10F,half_y=kM3Width*.5F+.10F;
+    asset.low={{kM3Center-half_x,-half_y,-.114F}};
+    asset.high={{kM3Center+half_x,half_y,1.326F}};
+    asset.selected_bounds=!garage;
+    if(garage)for(auto& vertex:asset.vertices) {
+        vertex.px=kM3Center+(vertex.u*2-1)*half_x;
+        vertex.pz=(vertex.v*2-1)*half_y;
+    }
+    constexpr unsigned width=128,height=64;
+    std::array<float,width> extent{};
+    // Rasterize the outline edges along the longitudinal axis. Both
+    // sides share the maximum so the side pipes do not bias the patch.
+    const auto& body=car.scene.meshes.front();
+    for(const auto& t:body.triangles) {
+        const auto edge=[&](unsigned a,unsigned b) {
+            const auto& p=body.vertices[a];const auto& q=body.vertices[b];
+            if(std::min(p.py,q.py)>.55F||p.px==q.px)return;
+            const float u=(.5F+(p.px-kM3Center)/ (2*half_x))*width-.5F;
+            const float v=(.5F+(q.px-kM3Center)/ (2*half_x))*width-.5F;
+            if(u==v)return;
+            for(int x=std::max(0,int(std::ceil(std::min(u,v))));x<int(width)&&x<=std::max(u,v);++x) {
+                const float y=p.pz+(q.pz-p.pz)*((float(x)-u)/(v-u));
+                extent[x]=std::max(extent[x],std::abs(y));
+            }
+        };
+        edge(t.a,t.b);edge(t.b,t.c);edge(t.c,t.a);
+    }
+    RenderTexture tex;
+    tex.hash=bin_hash(asset.texture_name);tex.valid=true;tex.width=width;tex.height=height;
+    tex.rgba.resize(width*height*4);
+    const auto ramp=[](float v){v=std::clamp(v,0.F,1.F);return v*v*(3-2*v);};
+    for(unsigned i=0;i<width;++i)for(unsigned j=0;j<height;++j) {
+        const float x=half_x*((i+.5F)*2/width-1);
+        const float y=half_y*std::abs((j+.5F)*2/height-1);
+        float shadow=0;
+        for(int dx=-4;dx<=4;++dx) {
+            const int k=int(i)+dx;
+            if(k>=0&&k<int(width)&&extent[k]>0)
+                shadow+=float(5-std::abs(dx))*ramp((extent[k]+.12F-y)/.39F)/25.F;
+        }
+        for(unsigned axle=0;axle<2;++axle) {
+            const float u=(x+kM3Center-(axle?kM3Rear:kM3Front))/.34F;
+            const float v=(y-kM3TrackHalf[axle])/.21F;
+            shadow=std::max(shadow,ramp(1-u*u-v*v));
+        }
+        tex.rgba[(j*width+i)*4+3]=static_cast<unsigned char>(255*ramp((half_x-std::abs(x))/.19F)*
+            ramp((half_y-y)/.115F)*std::clamp(shadow,0.F,1.F));
+    }
+    asset.texture=std::move(tex);
+}
+
 bool prepare_car_shadow_bounds(const StockFrameInputs&, const StockFrame& car,
     CarShadowAsset& shadow, std::string& error) {
+    if(!car.scene.meshes.empty()&&car.scene.meshes.front().name=="BMWM3GTRE46_KIT00_BODY_A") {
+        m3_ground_shadow(car,shadow);
+        return true;
+    }
     std::vector<std::uint32_t> loaded;
     for(const auto& mesh:car.car_geometry.meshes)if(mesh.has_directory_entry)loaded.push_back(mesh.directory_hash);
     for(const auto& source:car.geometry_sources())for(const auto& mesh:source.meshes)
@@ -632,7 +694,8 @@ bool render_car_shadow(const CarShadowAsset& asset,
                        RenderStats& stats, std::string& error) {
     if (placement.alpha <= 0.0F) return true;
     CameraFrame camera;
-    if (!make_camera_frame(options.camera,frame.width(),frame.height(),camera,error)) return false;
+    if (options.explicit_camera) camera=*options.explicit_camera;
+    else if (!make_camera_frame(options.camera,frame.width(),frame.height(),camera,error)) return false;
     RasterMaterial material;
     material.texture = &asset.texture;
     material.blend = RenderBlendMode::source_over;

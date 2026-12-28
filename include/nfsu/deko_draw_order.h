@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <array>
@@ -7,6 +8,49 @@
 #include <vector>
 
 namespace nfsu {
+
+// Filled during the existing source-order uniform walk, consumed before
+// the next camera is recorded. The GPU never references these CPU indices.
+struct DekoLightHistory {
+    bool frozen=false;
+    std::vector<std::uint16_t> draws;
+    // Return whether any pass can consume this entry's uniforms. Only
+    // marker 5 is removed from the main pass when history is enabled.
+    bool select(std::size_t index,float kind,float alpha) {
+        if(kind!=5.F)return true;
+        if(frozen || !(alpha>0))return false;
+        draws.push_back(static_cast<std::uint16_t>(index));
+        return true;
+    }
+};
+
+// One CPU-side selection per fenced slot. Reuse the command list only if
+// its bindings and order are unchanged. Placements may move even on a hit.
+struct DekoTrackSelection {
+    using Draw=std::pair<std::size_t,std::size_t>; // definition slot, instance
+    std::vector<Draw> draws;
+    std::uint32_t cutoff=0;
+
+    template<class Read,class Upload>
+    bool refresh(std::size_t count,std::uint32_t alpha_cutoff,
+                 const std::vector<std::size_t>& movable_slots,
+                 std::vector<unsigned char>& uploaded,Read read,Upload upload) {
+        bool changed=draws.size()!=count || cutoff!=alpha_cutoff;
+        cutoff=alpha_cutoff;
+        draws.resize(count);
+        std::fill(uploaded.begin(),uploaded.end(),0);
+        for(std::size_t i=0;i<count;++i) {
+            const Draw draw=read(i);
+            if(draws[i]!=draw) { draws[i]=draw;changed=true; }
+            const auto movable=movable_slots.at(draw.second);
+            if(movable<uploaded.size() && !uploaded[movable]) {
+                upload(movable,draw.second);
+                uploaded[movable]=1;
+            }
+        }
+        return changed;
+    }
+};
 
 // Keep the selected command sequence intact while submitting depth-writing
 // opaque draws before alpha-tested and blended draws. Each partition is stable.
