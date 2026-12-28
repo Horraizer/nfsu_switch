@@ -5,6 +5,34 @@ An experimental native Nintendo Switch port / engine reimplementation of
 The engine and deko3d renderer are rebuilt in C++; the Windows executable
 is not run on the console.
 
+**[Build your copy](builder/README.md)** | **[Progress and checks](PROGRESS_50.md)** |
+[Switch](https://github.com/Horraizer/nfsu_switch) |
+[Vita](https://github.com/Horraizer/nfsu_vita) |
+[New 3DS](https://github.com/Horraizer/nfsu_3ds)
+
+## Build 50 on Windows
+
+1. Get the [source ZIP](https://github.com/Horraizer/nfsu_switch/archive/refs/tags/ports-50.zip)
+   and extract it to a short path such as D:/Ports/UG.
+2. Install Python 3.12 including Tk. Run **Build.cmd** and select **Python packages**.
+3. Select your console, the PC Underground 1.4 USA folder and the matching
+   Most Wanted (2005) PC installation for the M3 GTR. The donor can be
+   a folder, ZIP, 7z or ISO containing those installed files. A console
+   image or a disc containing only an installer will not work.
+4. Click **Check inputs**. Set up the [SDK and tools](builder/README.md#console-tools-and-installation)
+   for your target, or supply a trusted local gameplay build. New 3DS
+   still needs the data conversion tools. Select an output parent and
+   click **Build**. Copy only the finished output. Keep your saves.
+
+These repositories contain source and development notes. Game data and
+console SDKs stay on your computer. The builder can fetch another target's
+source with Git. Select the current platform to use the local checkout.
+
+The application goes in **switch/nfsu-switch/NFSU_switch.nro**. Copy
+**nfsu/** to the SD root as well. Start in full application mode.
+
+## Previous builds
+
 **[Download the December 7 tournament build](https://github.com/Horraizer/nfsu_switch/releases/tag/v0.2-tournament-20261207-r1)** |
 **[LAN r7 archive](https://github.com/Horraizer/nfsu_switch/releases/tag/v0.2-lan-r7)** |
 **[Install, controls and build](docs/GETTING_STARTED.md)** |
@@ -41,7 +69,7 @@ not supported inputs. See the installation guide for the required SD layout.
   the originals also covers the placement and motion of scenery particles.
 
 The December 7 release includes the playable NRO, SD archive and tagged sources.
-The full desktop test suites have known failures. Opponent behavior after
+That earlier build had known desktop test failures. Opponent behavior after
 collisions and frame pacing in demanding scenes are still under investigation.
 The previous downloadable build remains available in the
 [November 28 archive](https://github.com/Horraizer/nfsu_switch/releases/tag/v0.2-playthrough-20261128).
