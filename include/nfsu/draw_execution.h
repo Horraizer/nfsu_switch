@@ -20,6 +20,12 @@ struct TextureCopyPlan {
 bool plan_texture_copy(const UploadResource& resource, TextureCopyPlan& plan,
                        std::string& error, std::uint32_t mip_level = 0);
 
+// Copy one mip into a disjoint, caller-owned staging range. Capacity
+// includes pitch padding. Refusal leaves the destination untouched.
+bool copy_texture_packet(const UploadResource& resource, std::uint32_t level,
+                         unsigned char* destination, std::uint64_t capacity,
+                         TextureCopyPlan& plan, std::string& error);
+
 // Neutral size/limit checks before device creation. Image layout and the
 // sum of device allocations still require the backend's real SDK query.
 constexpr std::uint32_t kDrawDescriptorBytes = 32;

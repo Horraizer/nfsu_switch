@@ -1,6 +1,6 @@
 #include "nfsu/collision_audio.h"
 #include "nfsu/traffic_audio.h"
-#include "nfsu/sha256.h"
+#include "effect_bank_ids.h"
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
@@ -11,6 +11,19 @@ std::uint32_t u32(const std::vector<std::uint8_t>& b, std::size_t p) {
     if (p > b.size() || b.size() - p < 4) throw std::runtime_error("collision graph truncated");
     return b[p] | (std::uint32_t(b[p+1]) << 8) |
            (std::uint32_t(b[p+2]) << 16) | (std::uint32_t(b[p+3]) << 24);
+}
+// ABKC +0x34 lists the locations of data pointers, in graph order. Read
+// through both levels because the source platforms use different program
+// sizes and even different node strides in SCRAPE_WORLD.
+template<std::size_t N>
+std::array<std::size_t, N> graph_data(const std::vector<std::uint8_t>& b) {
+    const std::size_t directory = u32(b, 0x34);
+    if (u32(b, directory) != N)
+        throw std::runtime_error("collision graph pointer count mismatch");
+    std::array<std::size_t, N> addresses{};
+    for (std::size_t i = 0; i < N; ++i)
+        addresses[i] = u32(b, u32(b, directory + 4 + i * 4));
+    return addresses;
 }
 template<std::size_t N>
 void curve(const std::vector<std::uint8_t>& b, std::size_t p,
@@ -45,20 +58,23 @@ double length(VehicleVec3 v) noexcept { return std::sqrt(v.x*v.x+v.y*v.y+v.z*v.z
 
 CollisionGraph collision_graph(const std::vector<std::uint8_t>& impact,
                                const std::vector<std::uint8_t>& scrape) {
-    if (sha256_hex(sha256(impact.data(), impact.size())) !=
-        "C1EE8237C292E2934E296CAF10E7A78B25BDAE8326C517D1AA034379362CC6D5" ||
-        sha256_hex(sha256(scrape.data(), scrape.size())) !=
-        "F8064C70C59BB0B6E61596DE7F1A6856EA4AC48ACE3A48D50849C2B4E9FECB50")
+    const auto* edition = effect_banks::identify(impact, &effect_banks::Edition::impact);
+    if (!edition || effect_banks::identify(scrape, &effect_banks::Edition::scrape) != edition)
         throw std::runtime_error("unsupported collision bank SHA256");
-    if (u32(impact,0x66C) != 13 || u32(scrape,0x37C) != 1 || u32(scrape,0x384) != 1)
+    // The first four impact pointers belong to IMPACT_SMOKABLE. The
+    // remaining two curves and Player table belong to IMPACT_WORLD.
+    const auto hits = graph_data<7>(impact);
+    const auto slides = graph_data<5>(scrape);
+    if (u32(impact,hits[6]) != 13 || u32(scrape,slides[4]) != 1 ||
+        u32(scrape,slides[4]+8) != 1)
         throw std::runtime_error("collision Player table mismatch");
     for (unsigned i = 0; i < 13; ++i)
-        if (u32(impact,0x674+12*i) != 30+i)
+        if (u32(impact,hits[6]+8+12*i) != 30+i)
             throw std::runtime_error("world impact sample binding mismatch");
     CollisionGraph g;
-    curve(impact,0xA3C,g.impact_gain); curve(impact,0xB4C,g.impact_pitch);
-    curve(scrape,0x38C,g.scrape_gain); curve(scrape,0x49C,g.scrape_pitch);
-    curve(scrape,0x5AC,g.scrape_pitch_targets); curve(scrape,0x5D0,g.scrape_gain_targets);
+    curve(impact,hits[4],g.impact_gain); curve(impact,hits[5],g.impact_pitch);
+    curve(scrape,slides[0],g.scrape_gain); curve(scrape,slides[1],g.scrape_pitch);
+    curve(scrape,slides[2],g.scrape_pitch_targets); curve(scrape,slides[3],g.scrape_gain_targets);
     return g;
 }
 

@@ -6,6 +6,20 @@
 
 namespace nfsu {
 
+bool has_upload_source(const UploadResource& r) noexcept {
+    const auto* t = r.indexed_source;
+    if (!t) return r.data != nullptr;
+    return !r.data && !r.streamed_vertices && !r.streamed_elements &&
+        r.kind == UploadResourceKind::texture && r.memory == UploadMemory::image &&
+        r.texture.format == TextureUploadFormat::rgba8 && r.texture.texel_bytes == 4 &&
+        t->storage == RenderTextureStorage::p8 && t->usable() &&
+        t->mip_count == r.texture.mip_count && t->width == r.texture.width &&
+        t->height == r.texture.height && t->hash == r.texture_hash &&
+        r.element_bytes == 4 && r.elements == t->blocks.size() - RenderTexture::palette_bytes &&
+        r.elements <= kMaxUploadResourceBytes / 4 && r.bytes == r.elements * 4 &&
+        r.texture.bytes == r.bytes && r.texture.row_bytes == std::uint64_t{t->width} * 4;
+}
+
 namespace {
 
 static_assert(sizeof(MeshVertex) == 36,
@@ -105,8 +119,18 @@ bool add_texture(const std::string& name, std::size_t source, const RenderTextur
                         texture.storage == RenderTextureStorage::dxt3 ? TextureUploadFormat::dxt3 :
                         TextureUploadFormat::rgba8;
     if (!texture.usable()) { error = name + ": invalid texture payload"; return false; }
+    const bool indexed = texture.storage == RenderTextureStorage::p8;
+    std::uint64_t bytes = texture.payload().size();
+    if (indexed) {
+        const auto indices = bytes - RenderTexture::palette_bytes;
+        if (indices > kMaxUploadResourceBytes / 4) {
+            error = name + ": expanded P8 payload exceeds upload limit";
+            return false;
+        }
+        bytes = indices * 4;
+    }
     if (!check_texture_upload_format(format, texture.width,
-                                     texture.height, texture.payload().size(), shape,
+                                     texture.height, bytes, shape,
                                      refusal, texture.mip_count)) {
         error = name + ": " + refusal;
         return false;
@@ -117,7 +141,8 @@ bool add_texture(const std::string& name, std::size_t source, const RenderTextur
     resource.memory = UploadMemory::image;
     resource.name = name;
     resource.source = source;
-    resource.data = texture.payload().data();
+    if (indexed) resource.indexed_source = &texture;
+    else resource.data = texture.payload().data();
     resource.bytes = shape.bytes;
     resource.alignment = kTextureStagingAlignment;
     resource.element_bytes = shape.texel_bytes;
@@ -551,6 +576,10 @@ bool UploadLedger::place(const UploadResource& resource, std::uint64_t fence, Sl
         error = "cannot upload " + resource.name + ": a " +
                 upload_resource_kind_name(resource.kind) + " does not belong in " +
                 upload_memory_name(resource.memory) + " memory";
+        return false;
+    }
+    if (resource.indexed_source && !has_upload_source(resource)) {
+        error = "invalid indexed upload source";
         return false;
     }
     if (resource.bytes == 0 || resource.bytes > kMaxUploadResourceBytes) {

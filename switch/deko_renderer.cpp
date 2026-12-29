@@ -986,12 +986,13 @@ struct DekoRenderer::Impl {
             std::size_t chains=0,levels=0;
             for(auto& resource:top_table.resources)if(resource.kind==UploadResourceKind::texture) {
                 levels+=resource.texture.mip_count;
+                // Validate the intact owner before narrowing this layout-only view.
+                TextureCopyPlan copy;if(!plan_texture_copy(resource,copy,error))return false;
                 if(resource.texture.mip_count>1) {
                     ++chains;TextureUploadShape top;std::uint64_t offset=0;
                     if(!texture_upload_mip(resource.texture,0,top,offset,error))return false;
                     resource.texture=top;resource.bytes=top.bytes;resource.elements=top.bytes/top.texel_bytes;
                 }
-                TextureCopyPlan copy;if(!plan_texture_copy(resource,copy,error))return false;
                 top_staging+=resource.bytes+(copy.padded?copy.staging_bytes+31:0);
             }
             if(chains) {
@@ -1110,11 +1111,15 @@ struct DekoRenderer::Impl {
                     }
                     padded_staging.push_back(padded); offset = padded.offset;
                 }
+                if (!placement.staged || offset % kTextureStagingAlignment || offset > plan.staging_bytes ||
+                    copy.staging_bytes > plan.staging_bytes - offset ||
+                    (!copy.padded && (copy.source_offset > placement.staging.size ||
+                        copy.staging_bytes > placement.staging.size - copy.source_offset))) {
+                    error = r.name + ": mip staging range exceeds allocation";
+                    return false;
+                }
                 auto* dst = static_cast<unsigned char*>(staging.getCpuAddr()) + offset;
-                for (std::uint32_t y=0;y<copy.rows;++y)
-                    std::memcpy(dst+y*copy.row_pitch_bytes,
-                        r.data+copy.source_offset+y*copy.source_row_bytes,
-                        static_cast<std::size_t>(copy.source_row_bytes));
+                if (!copy_texture_packet(r, level, dst, copy.staging_bytes, copy, error)) return false;
                 dk::ImageView level_view{textures[i]};level_view.setMipLevels(level,1);
                 cmd.copyBufferToImage({staging.getGpuAddr()+offset,copy.row_pitch_bytes,copy.layer_stride_bytes},
                     level_view,{0,0,0,copy.width,copy.height,1});

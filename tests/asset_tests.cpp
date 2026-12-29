@@ -331,6 +331,81 @@ void test_retail_sets() {
           "no set holds the two files the owner's installation carries modified");
 }
 
+void test_installed_sets() {
+    // PC, PS2, GameCube, Xbox. The final digest covers the sorted union
+    // of all path, size and hash lines measured from each actual root.
+    struct Edition {
+        std::size_t size;
+        bool console;
+        const char* global;
+        const char* inventory;
+    };
+    const Edition editions[] = {
+        {2361176, false,
+         "39DF38FAC2BE7CA0F0D0A92E0113CAAEDA5B1C60E14436C612B3D0874AFC8DB9",
+         "7D43A165F2FCF3CAC4D1BF7134A778083980F4A073554F3CF7BD42D479276715"},
+        {1349152, true,
+         "C21B329A28769429EA902E1701E457BF41B5C254FFD04B24504F6F939C183766",
+         "F754639E66408B1C108272EF985154AAFBACDF742D9CCF35DA2FFBCF5F52AA26"},
+        {1034656, true,
+         "511DCC2D6D751F313A3A82FCEB6F21EDC5E686FD0CE75E0C085C8B1B953EA6E5",
+         "C79CD146806C3628769DF42447C042C307560EB5A0F350EFE876F2270A717753"},
+        {1822752, true,
+         "8D10EC79C7620FECC0113112E9BCE5C3606FA062EDB4766FAF7E905FE63B78A2",
+         "DF43BE600A6CDD4A32F35C1BC7026C21B6357F2CB7F998CEA326BDF3A3368E24"},
+    };
+    for (const auto& edition : editions) {
+        nfsu::FakeFileSystem files;
+        files.add_file("game/gLoBal/globalb.bun", pattern(edition.size, 7));
+        std::set<std::string> inventory;
+        for (const auto& name : nfsu::retail_asset_manifest_names()) {
+            nfsu::AssetManifest by_size, by_hash;
+            std::string reason;
+            check(nfsu::installed_asset_manifest(files, "game", name, by_size) &&
+                      nfsu::validate_asset_manifest(by_size, reason) &&
+                      by_size.normalized_console == edition.console,
+                  "select one valid edition for " + name);
+            check(nfsu::asset_manifest_for_global(name, edition.global, by_hash) &&
+                      by_hash.normalized_console == edition.console &&
+                      by_hash.files.size() == by_size.files.size(),
+                  "same edition by known GLOBALB hash for " + name);
+            const auto* global = find_file(by_size, "GLOBALB.BUN");
+            check(global && global->sha256 == edition.global && global->size == edition.size,
+                  name + " always verifies the edition selector itself");
+            for (std::size_t i = 0; i < by_size.files.size(); ++i) {
+                const auto& file = by_size.files[i];
+                check(i < by_hash.files.size() && by_hash.files[i].path == file.path &&
+                          by_hash.files[i].size == file.size && by_hash.files[i].sha256 == file.sha256,
+                      "selectors agree on " + file.path);
+                inventory.insert(file.path + " " + std::to_string(file.size) + " " + file.sha256 + "\n");
+            }
+        }
+        check(files.reads().empty(), "edition selection does not hash or read any payload");
+        nfsu::Sha256 digest;
+        for (const auto& line : inventory) digest.update(line.data(), line.size());
+        check(inventory.size() == 104 && nfsu::sha256_hex(digest.finish()) == edition.inventory,
+              "all raw identities match this edition with no cross-edition substitutions");
+
+        nfsu::AssetManifest first;
+        check(nfsu::installed_asset_manifest(files, "game", "first-lap", first), "select first lap");
+        const auto report = run_check(files, "game", first);
+        check(report.count(nfsu::AssetStatus::wrong_hash) == 1 && report.bytes_read == edition.size,
+              "right-size fake GLOBALB is read exactly once and rejected");
+    }
+
+    nfsu::AssetManifest untouched;
+    untouched.name = "keep";
+    check(!nfsu::asset_manifest_for_global("first-lap", std::string(64, '0'), untouched) &&
+              !nfsu::asset_manifest_for_global("invalid", editions[1].global, untouched) &&
+              untouched.name == "keep", "unknown GLOBALB or set cannot select a manifest");
+    nfsu::FakeFileSystem files;
+    files.add_file("game/Global/GLOBALB.BUN", {1});
+    check(nfsu::installed_asset_manifest(files, "game", "first-lap", untouched) &&
+              !untouched.normalized_console &&
+              run_check(files, "game", untouched).count(nfsu::AssetStatus::wrong_size) == 1 &&
+              files.reads().empty(), "unknown size keeps strict PC diagnostics");
+}
+
 void test_naming_rule() {
     check(nfsu::asset_names_match("TRACKB1003.LZC", "trackb1003.lzc"), "case folds");
     check(nfsu::asset_names_match("Tracks", "tRACKS"), "mixed case folds");
@@ -1184,13 +1259,36 @@ void test_console_run() {
         check(run.lines[0].tone == nfsu::AssetTone::bad, "in the bad tone");
     }
     {
+        // The selected root is the only candidate, even with a PC-sized
+        // GLOBALB under the default. Fake content must still fail SHA-256.
+        nfsu::FakeFileSystem files;
+        files.add_file("sdmc:/config/nfsu_switch/assets.cfg", bytes_of("root = sdmc:/other\n"));
+        files.add_file("sdmc:/nfsu/Global/GLOBALB.BUN", pattern(2361176, 1));
+        files.add_file("sdmc:/other/Global/GLOBALB.BUN", pattern(1349152, 2));
+        const auto run = nfsu::run_console_first_lap_check(files, setup);
+        check(run.checked && run.config.root == "sdmc:/other" &&
+                  run.report.count(nfsu::AssetStatus::wrong_hash) == 1 &&
+                  run.report.bytes_read == 1349152 && run.report.files.size() == 14 &&
+                  run.report.files.front().expected.size == 4669152,
+              "Switch diagnostic uses the configured console set and validates its content");
+    }
+    {
+        nfsu::FakeFileSystem files;
+        files.add_file("sdmc:/config/nfsu_switch/assets.cfg", bytes_of("bad config"));
+        files.add_file("sdmc:/nfsu/Global/GLOBALB.BUN", {});
+        const auto run = nfsu::run_console_first_lap_check(files, setup);
+        check(!run.checked && run.config.state == nfsu::AssetConfigState::refused &&
+                  files.sized().size() == 1 && files.reads().size() == 1 &&
+                  std::find(files.listed().begin(), files.listed().end(), "sdmc:/nfsu") ==
+                      files.listed().end(),
+              "refused config never probes the default installation");
+    }
+    {
         // The retail first-lap set on an SD card holding nothing yet: what
         // the owner sees before copying anything.
-        nfsu::AssetManifest first;
-        nfsu::retail_asset_manifest("first-lap", first);
         nfsu::FakeFileSystem files;
         files.add_directory("sdmc:/nfsu");
-        const nfsu::ConsoleAssetCheck run = nfsu::run_console_asset_check(files, setup, first);
+        const nfsu::ConsoleAssetCheck run = nfsu::run_console_first_lap_check(files, setup);
         check_lines(
             texts(run.lines),
             {
@@ -1461,6 +1559,7 @@ void test_disk() {
 
 int main() {
     test_retail_sets();
+    test_installed_sets();
     test_naming_rule();
     test_validation();
     test_complete();

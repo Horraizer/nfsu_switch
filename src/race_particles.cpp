@@ -2,6 +2,7 @@
 #include "nfsu/race_events.h"
 #include "nfsu/player_powertrain.h"
 #include "nfsu/texture_decode.h"
+#include "effect_layout.h"
 
 #include <algorithm>
 #include <iterator>
@@ -1924,13 +1925,15 @@ bool decode_race_particle_textures(const std::vector<unsigned char>& bytes,
         sources.push_back(std::move(extra));
     }
     if (!decode_render_texture_sources(sources, limits, decoded, error)) return false;
+    const auto layout = global && global_packs ? effect_layout::identify(*global_packs)
+                                                : effect_layout::Layout::regular;
     RaceParticleTextures result;
     for (std::size_t i=0;i<count;++i) {
         const auto& expected = kRaceParticleAtlases[i];
         const auto texture = std::find_if(decoded.textures.begin(),decoded.textures.end(),
             [&](const auto& t) { return t.hash == expected.hash; });
-        if (texture == decoded.textures.end() || !texture->usable() ||
-            texture->width != expected.width || texture->height != expected.height) {
+        if (texture == decoded.textures.end() ||
+            !effect_layout::fit(*texture,layout,static_cast<RaceParticleAtlas>(i))) {
             error = std::string("missing particle atlas ") + expected.name;
             return false;
         }

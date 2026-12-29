@@ -13,6 +13,10 @@ def main():
     mode.add_argument('--critical-finish',action='store_true')
     a=ap.parse_args();a.work.mkdir(parents=True,exist_ok=True)
     out=Path(tempfile.mkdtemp(prefix='career-full-',dir=a.work))
+    # Keep checkout parents out of narrow paths. Separate drives require an absolute path.
+    native_out=out.absolute()
+    if native_out.drive.lower()==Path.cwd().drive.lower():
+        native_out=Path(os.path.relpath(native_out))
     front=jdlz((a.root/'FrontEnd/FrontB.lzc').read_bytes())
     assert hashlib.sha256(front).hexdigest()=='94a714d1e8e3bef7f77aedcee4fdc6350e285b06059b92d392687710e64e5d77'
     spans=[(at,end) for tag,at,end in chunks(front) if tag==0x34a02];assert len(spans)==1
@@ -42,7 +46,7 @@ def main():
                 env['NFSU_CAREER_TEST_CAR']='INTEGRA';env.pop('NFSU_CAREER_START_SCENE_CHECK')
         entry_check=a.critical_finish and event==0
         if entry_check:
-            destination=os.path.relpath(out/'underground-entry',Path.cwd())
+            destination=str(native_out/'underground-entry')
             assert destination.isascii()
             env['NFSU_CAREER_UNDERGROUND_ENTRY']=destination
         if a.critical_finish and event in (2,6):
@@ -72,7 +76,7 @@ def main():
         save_path=out/'saves'
         save_path.mkdir()
         # The native file-system interface takes ASCII paths.
-        destination=os.path.relpath(save_path,Path.cwd())
+        destination=str(native_out/save_path.name)
         assert destination.isascii()
         saved=subprocess.run([str(a.app.resolve()),str(a.root),'--finish-save-sweep',destination],
             capture_output=True,text=True,timeout=90)

@@ -1,4 +1,5 @@
 #include "nfsu/race_hud.h"
+#include "hud_layout.h"
 #include "nfsu/texture.h"
 #include <algorithm>
 #include <cmath>
@@ -92,8 +93,9 @@ void scripts(const unsigned char* p,std::size_t size,const std::string& object,
 static bool load_hud_animations(const std::vector<unsigned char>& ingame,
                                std::vector<DriftHudAnimation>& result,std::string& error,bool drag) {
     try {
-        // USA1.4 INGAMEB package offset, authenticated by the FNG object set.
-        const std::size_t at=drag?0x16d50c:0x17140c;
+        const hud::Layout* layout=nullptr;
+        if(!hud::identify(ingame,layout,error))return false;
+        const std::size_t at=layout ? (drag?layout->drag:layout->drift) : (drag?0x16d50c:0x17140c);
         if(ingame.size()<at+16 || std::memcmp(ingame.data()+at,"JDLZ",4))throw std::runtime_error("drift FNG absent");
         const auto length=dword(ingame.data()+at+12);
         if(length>ingame.size()-at)throw std::runtime_error("drift FNG outside input");

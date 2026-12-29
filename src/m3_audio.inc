@@ -76,13 +76,20 @@ struct M3EngineAudio {
     bool loaded_pedal=false;
     float throttle=0,cut=0;
 
+    // The PS2 donor keeps its EE bank and both GINs. Only the two SPU
+    // ADPCM banks are expanded to PCM by builder/mwps_audio.py.
+    static constexpr std::size_t ps2_bytes=112984+97472+40045+52980+111072;
+
     static std::shared_ptr<M3EngineAudio> try_load(const std::filesystem::path& root) noexcept {
         try {
             std::ifstream f(root/"Addons"/"M3GTR.audio.bin",std::ios::binary|std::ios::ate);
-            if(!f||f.tellg()!=std::streamoff(kM3AudioBytes))return {};
+            if(!f)return {};
+            const auto size=f.tellg();
+            const bool ps2=size==std::streamoff(ps2_bytes);
+            if(!ps2&&size!=std::streamoff(kM3AudioBytes))return {};
             f.seekg(0);
             auto result=std::make_shared<M3EngineAudio>();
-            result->load(f);
+            result->load(f,ps2);
             return result;
         }catch(const std::exception&){
             // Never publish partially decoded voices. The caller will load
@@ -91,11 +98,13 @@ struct M3EngineAudio {
         }
     }
 
-    void load(std::ifstream& f) {
-        std::vector<std::uint8_t> audio(kM3AudioBytes);
+    void load(std::ifstream& f,bool ps2) {
+        std::vector<std::uint8_t> audio(ps2?ps2_bytes:kM3AudioBytes);
+        const char* expected=ps2
+            ? "7EE6868ADAC986D20FCA6B7E8541DC4AC7D79D29269EE4CADC9E88E915A36E4B"
+            : "E5F297A36BB368DDAC11FB2A3F3933459E595C64F09AEC0DAE5E6C659CDE861C";
         if(!f.read(reinterpret_cast<char*>(audio.data()),std::streamsize(audio.size()))||
-           sha256_hex(sha256(audio.data(),audio.size()))!=
-            "E5F297A36BB368DDAC11FB2A3F3933459E595C64F09AEC0DAE5E6C659CDE861C")
+           sha256_hex(sha256(audio.data(),audio.size()))!=expected)
             throw std::runtime_error("invalid M3 engine audio");
         auto next=audio.cbegin();
         const auto take=[&](std::size_t size) {
@@ -103,13 +112,16 @@ struct M3EngineAudio {
             const auto pos=next;next+=std::ptrdiff_t(size);
             return std::vector<std::uint8_t>(pos,next);
         };
-        auto b=take(111960);auto bank=parse_abk(b);
+        auto b=take(ps2?112984:111960);auto bank=parse_abk(b);
+        // Both donors bind sample 8 to the fuel cut. The PS2 player
+        // table also has an empty entry before it, so use sample IDs.
         for(unsigned i=0;i<loops.size();++i)loops[i]=decode_clip(b,bank,i+1);
         power.decode(take(97472));coast.decode(take(40045));
-        b=take(21236);whine=decode_clip(b,parse_abk(b),1);
-        b=take(35168);bank=parse_abk(b);
+        b=take(ps2?52980:21236);whine=decode_clip(b,parse_abk(b),1);
+        b=take(ps2?111072:35168);bank=parse_abk(b);
+        if(next!=audio.cend())throw std::runtime_error("trailing M3 audio");
         // SWTN_CAR_66_MB has two modules. CAR_SWTN uses shift
-        // selectors 0/1. CAR_Sputter has two players sharing table 0x958.
+        // selectors 0/1. CAR_Sputter shares table 0x958 (PC) or 0xa18 (PS2).
         for(unsigned i=0;i<sweets.size();++i)sweets[i]=decode_clip(b,bank,i+1);
     }
 

@@ -78,6 +78,7 @@ struct RaceHudAtlas {
     std::vector<RaceDragHudObject> drag_objects,second_drag_objects;
     RaceDragHudObject countdown,drift_comment;
     bool countdown_ready=false;
+    RaceHudEdition edition=RaceHudEdition::pc;
     std::vector<DriftHudAnimation> drag_animations;
     std::array<float,2> drag_rpm_angles{},second_drag_rpm_angles{};
     std::array<std::string,4> drag_shift_labels;

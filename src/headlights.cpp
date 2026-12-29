@@ -1,6 +1,7 @@
 #include "nfsu/headlights.h"
 #include "nfsu/texture_decode.h"
 #include <cmath>
+#include "effect_layout.h"
 
 namespace nfsu {
 bool load_headlight_texture(const std::filesystem::path& root,
@@ -8,7 +9,12 @@ bool load_headlight_texture(const std::filesystem::path& root,
     texture = {};
     std::vector<unsigned char> bytes;
     const auto packs = load_texture_pack_set(root/"Global/GLOBALB.BUN", bytes);
-    const std::vector<std::uint32_t> wanted{0x28EEFA9CU}; // HEADLIGHTS, 0x40E740
+    const auto layout = effect_layout::identify(packs);
+    if (layout == effect_layout::Layout::invalid) {
+        error = "unsupported or ambiguous headlight source";
+        return false;
+    }
+    const std::vector<std::uint32_t> wanted{effect_layout::beam(layout)};
     RenderTextureSource source;
     source.bytes=&bytes;source.wanted=&wanted;source.complete=packs.complete;
     for(const auto& pack:packs.packs)source.packs.push_back(&pack);

@@ -1,5 +1,6 @@
 #include "nfsu/race_particles.h"
 #include "nfsu/sha256.h"
+#include "../src/effect_layout.h"
 
 #include <iostream>
 #include <stdexcept>
@@ -42,6 +43,36 @@ nfsu::VehicleTrackTelemetry sample(std::uint64_t step) {
 
 int main() {
     try {
+        {
+            using namespace nfsu;
+            using effect_layout::Layout;
+            TexturePackSet packs;
+            auto& records = packs.packs.emplace_back().textures;
+            auto& beam = records.emplace_back();
+            beam.name="HEADLIGHTS2"; beam.hash=0x46CE4E4EU; beam.valid=true;
+            beam.width=64; beam.height=32;
+            check(effect_layout::identify(packs)==Layout::gc,"GC headlight");
+            records.push_back(beam);
+            check(effect_layout::identify(packs)==Layout::invalid,"ambiguous headlight");
+            RenderTexture dust;
+            dust.hash=0x454D2975U; dust.width=dust.height=64; dust.valid=true;
+            dust.rgba.resize(64*64*4);
+            dust.rgba[4]=77;
+            dust.rgba.back()=123;
+            constexpr auto id=RaceParticleAtlas::dust;
+            check(!effect_layout::fit(dust,Layout::regular,id),"small PC dust");
+            check(!effect_layout::fit(dust,Layout::ps2,id),"small PS2 dust");
+            check(effect_layout::fit(dust,Layout::gc,id) && dust.usable() &&
+                  dust.width==256 && dust.height==256 && dust.rgba[12]==0 &&
+                  dust.rgba[16]==77 && dust.rgba[(3*256+7)*4]==77 &&
+                  dust.rgba[8*4]==0 && dust.rgba.back()==123,"GC particle boundaries");
+            dust.width=dust.height=128;
+            dust.rgba.resize(128*128*4-1);
+            check(!effect_layout::fit(dust,Layout::ps2,id),"truncated PS2 dust");
+            dust.rgba.push_back(63);
+            check(effect_layout::fit(dust,Layout::ps2,id) && dust.rgba.back()==63,
+                  "PS2 native dust");
+        }
         nfsu::VehicleSpec spec;
         for (std::size_t wheel=0; wheel<4; ++wheel) {
             spec.handling.wheels[wheel].longitudinal=wheel<2?1.0F:-1.0F;

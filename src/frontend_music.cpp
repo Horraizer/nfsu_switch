@@ -57,10 +57,15 @@ bool FrontendMusic::start(const std::filesystem::path& root,std::string& error,
         // The same output serves speech and UI even if music is unavailable.
         try {
             std::ifstream bank_input(root/"Sound/STRMBANK/STRM_Music_UG0_MB.abk",std::ios::binary|std::ios::ate);
-            if(!bank_input || bank_input.tellg()!=968) throw std::runtime_error("original music ABK identity/size mismatch");
-            std::vector<std::uint8_t> bytes(968); bank_input.seekg(0);
+            const auto length=bank_input.tellg();
+            if(!bank_input || (length!=968 && length!=492)) throw std::runtime_error("original music ABK identity/size mismatch");
+            std::vector<std::uint8_t> bytes(static_cast<std::size_t>(length)); bank_input.seekg(0);
             if(!bank_input.read(reinterpret_cast<char*>(bytes.data()),bytes.size())) throw std::runtime_error("music bank read failed");
-            if(sha256_hex(sha256(bytes.data(),bytes.size()))!="0D7239D566A1B7EAF8A86C20494CF7B085E5285AA616A1508BF6EEAC32060B41") throw std::runtime_error("original music bank hash mismatch");
+            // PC and the console index produced by builder/stream_audio.py.
+            const char* expected=bytes.size()==968
+                ? "0D7239D566A1B7EAF8A86C20494CF7B085E5285AA616A1508BF6EEAC32060B41"
+                : "7E271D482EA24C8E74FF14944CAA4A65AD2E9A0D026067BAA9C3EC468320ACB6";
+            if(sha256_hex(sha256(bytes.data(),bytes.size()))!=expected) throw std::runtime_error("original music bank hash mismatch");
             const auto bank=parse_abk(bytes);
             auto input=std::make_unique<std::ifstream>(root/"SNDSTREAMS/STRM_Music_UG0_MB.ast",std::ios::binary);
             if(!*input) throw std::runtime_error("original menu music AST missing");

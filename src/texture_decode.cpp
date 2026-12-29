@@ -154,6 +154,10 @@ bool decode_sources(
                             record.width,record.height,levels,retained)) {
                         texture.problem="invalid retained mip chain";continue;
                     }
+                    static_assert(RenderTexture::palette_bytes == kP8PaletteSize);
+                    const bool indexed = limits.gpu_blocks && limits.retain_p8 &&
+                        record.format == PixelFormat::p8 && retained / 4 + kP8PaletteSize < retained;
+                    if (indexed) retained = retained / 4 + kP8PaletteSize;
                     if (retained > limits.max_total_bytes ||
                         result.decoded_bytes > limits.max_total_bytes - retained) {
                         error = "decoded textures would exceed " +
@@ -180,7 +184,7 @@ bool decode_sources(
                                          unused, problem, selected_palette) ||
                         !level_size(record.format, record.width, record.height, top) ||
                         top > payload.size() || (compressed && retained>payload.size()) ||
-                        (!compressed && levels==1 && (!decode_level(record.format, record.width, record.height,
+                        (!indexed && !compressed && levels==1 && (!decode_level(record.format, record.width, record.height,
                                       payload.data(), static_cast<std::size_t>(top),
                                       texture.rgba, problem, selected_palette) ||
                         texture.rgba.size() != retained))) {
@@ -190,7 +194,18 @@ bool decode_sources(
                             problem.empty() ? "texture decode failed" : problem;
                         continue;
                     }
-                    if (compressed) {
+                    if (indexed) {
+                        const auto indices = retained - kP8PaletteSize;
+                        if (indices > payload.size() || (limits.retain_mips && indices != payload.size())) {
+                            texture.problem = "invalid P8 mip payload";
+                            continue;
+                        }
+                        texture.storage = RenderTextureStorage::p8;
+                        texture.blocks.resize(static_cast<std::size_t>(retained));
+                        std::copy(palette.begin(), palette.end(), texture.blocks.begin());
+                        std::copy_n(payload.begin(), static_cast<std::size_t>(indices),
+                                    texture.blocks.begin() + kP8PaletteSize);
+                    } else if (compressed) {
                         texture.storage = record.format == PixelFormat::dxt1 ?
                             RenderTextureStorage::dxt1 : RenderTextureStorage::dxt3;
                         texture.blocks.assign(payload.begin(), payload.begin() + static_cast<std::size_t>(retained));

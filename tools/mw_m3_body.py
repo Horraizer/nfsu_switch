@@ -54,11 +54,11 @@ def components(count, pairs):
     return connected_components(matrix, directed=False)[1]
 
 
-def hood_cut(v, t, a, b):
+def hood_regions(v, t, a, b, tolerance):
     # Weld positional duplicates for topology only. A shared edge is a
     # barrier. Flood from inside the scoop up to a common, closed seam.
     xyz = np.concatenate((v[:, :3], a[:, :3]))
-    node = components(len(xyz), sorted(cKDTree(xyz).query_pairs(.00001)))
+    node = components(len(xyz), sorted(cKDTree(xyz).query_pairs(tolerance)))
     car, donor = node[t], node[len(v) + b]
     c, d = edges(car), edges(donor)
     common = c.keys() & d.keys()
@@ -76,9 +76,13 @@ def hood_cut(v, t, a, b):
 
     old = region(c, v, t)
     new = region(d, a, b)
-    border = seam(car[old])
+    return old, new, seam(car[old]), seam(donor[new]), node
+
+
+def hood_cut(v, t, a, b):
+    old, new, border, donor_border, node = hood_regions(v, t, a, b, .00001)
     require(len(old) == 219 and len(new) == 273 and len(border) == 35 and
-            border == seam(donor[new]), 'hood boundary mismatch')
+            border == donor_border, 'hood boundary mismatch')
     # Pin the donor rim to the exact GTR floats rather than tolerance welds.
     for p in set(x for e in border for x in e):
         a[node[len(v):] == p, :3] = v[np.flatnonzero(node[:len(v)] == p)[0], :3]
@@ -225,6 +229,12 @@ def build(root, *, separate_wing=False):
     require(sum(len(f) for _, f, _ in donor) == len(new), 'bad hood groups')
     spoiler = [(wing, w[j//3:(j+n)//3], GRAPHITE if i == 0 else SILVER)
                for i, (_, _, _, j, n) in enumerate(wing_groups)]
+    yield from shells(v, t, groups, old, vents, original_wing, donor,
+                      [] if separate_wing else spoiler)
+
+
+def shells(v, t, groups, old, vents, original_wing, donor, spoiler):
+    """Apply the same garage controls to the selected edition's mesh."""
     for bits in range(1, 16):
         verts = v.copy()
         keep = np.ones(len(t), dtype=bool)
@@ -241,8 +251,7 @@ def build(root, *, separate_wing=False):
             extras.extend(donor)
         if bits & 8:
             keep[original_wing] = False
-            if not separate_wing:
-                extras.extend(spoiler)
+            extras.extend(spoiler)
         blocks = []
         for k, m, flags, j, n in groups:
             r = slice(j//3, (j+n)//3)

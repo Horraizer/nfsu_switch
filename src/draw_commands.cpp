@@ -293,7 +293,7 @@ bool validate_recorded_commands(const RecordedCommands& commands, std::string& e
     // Buffer shapes bound both factors before multiplication, avoiding
     // division by zero and overflow even for malformed element sizes.
     for (const auto& r : resources) {
-        if (!r.data || !r.bytes || r.bytes > kMaxUploadResourceBytes)
+        if (!has_upload_source(r) || !r.bytes || r.bytes > kMaxUploadResourceBytes)
             return fail(r.name, "invalid upload payload");
         if (r.kind == UploadResourceKind::texture) {
             TextureUploadShape shape;

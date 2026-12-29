@@ -151,11 +151,12 @@ bool RenderTexture::claims_hash(std::uint32_t value) const noexcept {
 bool RenderTexture::usable() const noexcept {
     if (!valid || !width || !height || !mip_count || mip_count>32) return false;
     const bool compressed=storage==RenderTextureStorage::dxt1 || storage==RenderTextureStorage::dxt3;
-    if (!compressed && storage!=RenderTextureStorage::rgba8) return false;
-    if (compressed ? !rgba.empty() : !blocks.empty()) return false;
-    std::uint64_t bytes=0;
+    const bool indexed = storage == RenderTextureStorage::p8;
+    if (!compressed && !indexed && storage != RenderTextureStorage::rgba8) return false;
+    if ((compressed || indexed) ? !rgba.empty() : !blocks.empty()) return false;
+    std::uint64_t bytes = indexed ? palette_bytes : 0;
     auto x=width,y=height;
-    const unsigned stride=compressed?(storage==RenderTextureStorage::dxt1?8:16):4;
+    const unsigned stride = compressed ? (storage == RenderTextureStorage::dxt1 ? 8 : 16) : (indexed ? 1 : 4);
     for(std::uint32_t level=0;level<mip_count;++level) {
         const std::uint64_t columns=compressed?(std::uint64_t{x}+3)/4:x;
         const std::uint64_t rows=compressed?(std::uint64_t{y}+3)/4:y;

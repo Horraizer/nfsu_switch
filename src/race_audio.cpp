@@ -5,7 +5,7 @@
 #include "nfsu/audio_output.h"
 #include "nfsu/frontend_music.h"
 #include "nfsu/car_assets.h"
-#include "nfsu/sha256.h"
+#include "effect_bank_ids.h"
 #include "nfsu/m3_gtr.h"
 #include <cstring>
 
@@ -617,8 +617,7 @@ bool RacePropSound::load(const std::filesystem::path& root,std::string& error,st
     try {
         RacePropSound next;const auto bytes=bank_bytes(root/"Sound/IG_GLOBAL/IMPACT_MB.abk");
         // collision_graph also authenticates this bank's SHA in the service.
-        if(sha256_hex(sha256(bytes.data(),bytes.size()))!=
-            "C1EE8237C292E2934E296CAF10E7A78B25BDAE8326C517D1AA034379362CC6D5")
+        if (!effect_banks::identify(bytes, &effect_banks::Edition::impact))
             throw std::runtime_error("unsupported smokeable impact bank");
         const auto bank=parse_abk(bytes);
         // Smokeable5314B0/52F7B0 selects the descriptor material variant.
@@ -729,7 +728,7 @@ bool RaceTrafficSound::load(const std::filesystem::path& root,std::string& error
     try {
         if(count>kRaceTrafficCapacity)throw std::runtime_error("traffic sound pool exceeds capacity");
         RaceTrafficSound next;next.actors_.resize(count);const auto bytes=bank_bytes(root/"Sound/IG_GLOBAL/ENV_COMMON_MB.abk");
-        if(sha256_hex(sha256(bytes.data(),bytes.size()))!="159A35D09F62AF5E13A5DE1BB8BCA3559ED822E10E6932356A42C93E7F1FFAF3")
+        if (!effect_banks::identify(bytes, &effect_banks::Edition::environment))
             throw std::runtime_error("unsupported traffic environment bank");
         const auto bank=parse_abk(bytes);
         // ENV_STATIC events 5 and 6 select looped car horns 6 and 7.

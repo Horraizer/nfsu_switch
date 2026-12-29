@@ -195,7 +195,13 @@ struct UploadResource {
     // gate accepted.
     std::uint32_t texture_hash = 0;
     TextureUploadShape texture;
+    // Exclusive with data. Borrow the immutable texture under the same
+    // lifetime contract. bytes and texture describe its expanded upload.
+    const RenderTexture* indexed_source = nullptr;
 };
+
+// Check the borrowed payload, including the complete compact mip chain.
+bool has_upload_source(const UploadResource& resource) noexcept;
 
 // Every count and byte total of a table, by kind. Each is a sum over the
 // resources, so a test can recompute all of them.
@@ -251,13 +257,9 @@ bool build_car_upload_table(
 // uploaded: they are per-draw data a backend passes some other way, and
 // docs/GPU_UPLOAD.md says why they are not in the table.
 //
-// The region already counts its upload in TrackDrawCost, and this table is
-// that upload broken down, not a second accounting of it: its vertex, index
-// and texture totals equal vertex_buffer_bytes, index_buffer_bytes and
-// texture_bytes, because both multiply the same vectors by the same element
-// sizes. The validator recomputes the cost, so the two cannot disagree for a
-// scene it accepts; tests/gpu_upload_tests.cpp pins the equality so that a
-// later change to either side has to change both.
+// Buffer sizes and directly uploaded textures match TrackDrawCost. The
+// latter counts P8 CPU storage, while the table reserves its full RGBA8
+// expansion including every retained mip level.
 //
 // Fails as build_car_upload_table does.
 bool build_track_upload_table(

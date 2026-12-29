@@ -1,5 +1,6 @@
 #include "nfsu/race_hud.h"
 #include "nfsu/race_debug_input.h"
+#include "nfsu/sha256.h"
 #include <limits>
 #include "nfsu/arg_path.h"
 
@@ -7,6 +8,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <fstream>
 #include <system_error>
 #include <utility>
 
@@ -748,6 +750,8 @@ void test_standings() {
     }
 }
 
+#include "console_hud_checks.inc"
+
 } // namespace
 
 int main(int argc,char** argv) {
@@ -761,9 +765,11 @@ int main(int argc,char** argv) {
         if (!nfsu::check_arguments(argc,argv,1,error)) {
             std::fprintf(stderr,"race HUD: %s\n",error.c_str()); return 1;
         }
+        if (argc==4 && std::strcmp(argv[1],"--edition")==0)
+            return check_edition(nfsu::argument_path(argv[2]),argv[3]);
         if (argc==4 && std::strcmp(argv[1],"--capture")==0)
             return capture(nfsu::argument_path(argv[2]),nfsu::argument_path(argv[3]));
-        std::fprintf(stderr,"Usage: nfsu_race_hud_tests [--capture RETAIL NEW_DIRECTORY]\n");
+        std::fprintf(stderr,"Usage: nfsu_race_hud_tests [--capture RETAIL NEW_DIRECTORY | --edition ROOT pc|ps2|gamecube|xbox]\n");
         return 1;
     }
     {

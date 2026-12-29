@@ -5,6 +5,8 @@
 #include "nfsu/memory_budget.h"
 #include "nfsu/runtime_skin.h"
 #include "nfsu/texture.h"
+#include "nfsu/texture_decode.h"
+#include "nfsu/draw_execution.h"
 #include "nfsu/track.h"
 #include "nfsu/track_objects.h"
 
@@ -1135,6 +1137,120 @@ nfsu::UploadTable table_of(const nfsu::PreparedTrackScene& scene) {
     const bool gpu_ok_19 = nfsu::build_track_upload_table(scene, table, error);
     check(gpu_ok_19, "track table: " + error);
     return table;
+}
+
+void test_indexed_track_packets() {
+    using namespace nfsu;
+    TexturePack pack;
+    pack.textures.emplace_back();
+    auto& record = pack.textures.back();
+    record.storage = TextureStorage::raw;
+    record.format = PixelFormat::p8;
+    record.hash = record.table_hash = kTrackTexture1;
+    record.width = 32;
+    record.height = 16;
+    record.mip_count = 6;
+    record.valid = true;
+    constexpr unsigned pixels = 512 + 128 + 32 + 8 + 2 + 1;
+    record.virtual_end = record.blob_size = record.data_size = pixels;
+    record.palette_size = kP8PaletteSize;
+    std::vector<unsigned char> bytes(pixels + kP8PaletteSize);
+    for (unsigned i = 0; i < pixels; ++i) bytes[i] = static_cast<unsigned char>(i * 31U);
+    for (unsigned i = 0; i < 256; ++i) {
+        auto* color = bytes.data() + pixels + i * 4;
+        color[0] = 13;
+        color[1] = static_cast<unsigned char>(i + 1);
+        color[2] = static_cast<unsigned char>(i);
+        color[3] = static_cast<unsigned char>(255 - i);
+    }
+    std::string error;
+    RenderTextureLimits limits;
+    limits.gpu_blocks = limits.retain_mips = true;
+    RenderTextureSet decoded;
+    check(decode_render_textures(bytes, pack, limits, decoded, error) &&
+          decoded.textures.size() == 1 && decoded.textures.front().rgba.size() == pixels * 4,
+          "P8 expansion remains the default");
+    limits.retain_p8 = true;
+    limits.max_total_bytes = bytes.size() - 1;
+    check(!decode_render_textures(bytes, pack, limits, decoded, error) && decoded.textures.empty(),
+          "the shared palette is charged against the compact budget");
+    limits.max_total_bytes = bytes.size();
+    check(decode_render_textures(bytes, pack, limits, decoded, error) &&
+          decoded.textures.size() == 1 && decoded.decoded_bytes == bytes.size(),
+          "one palette and all index levels fit exactly");
+    if (decoded.textures.size() != 1) return;
+    const auto& indexed = decoded.textures.front();
+    check(indexed.storage == RenderTextureStorage::p8 && indexed.usable() &&
+          indexed.rgba.empty() && indexed.blocks.size() == bytes.size(),
+          "all authored P8 levels share one palette");
+    TrackFixture fixture = track_fixture();
+    fixture.textures.textures[0] = indexed;
+    PreparedTrackScene scene;
+    check(build_track_scene(fixture.geometry, fixture.objects, fixture.textures, {}, scene, error),
+          "indexed track preparation");
+    const auto table = table_of(scene);
+    const auto found = std::find_if(table.resources.begin(), table.resources.end(),
+                                    [](const auto& item) { return item.indexed_source; });
+    check(found != table.resources.end(), "a compact texture owns an indexed source");
+    if (found == table.resources.end()) return;
+    const auto& resource = *found;
+    check(!resource.data && resource.indexed_source == &scene.region.textures.at(resource.source) &&
+          resource.texture.format == TextureUploadFormat::rgba8 && resource.bytes == pixels * 4 &&
+          table.totals.texture_bytes == scene.region.cost.texture_bytes - bytes.size() + pixels * 4,
+          "upload budgets expanded bytes and borrows the scene");
+    unsigned offset = 0;
+    for (unsigned level = 0; level < record.mip_count; ++level) {
+        TextureCopyPlan copy;
+        const unsigned width = 32U >> level, height = std::max(1U, 16U >> level);
+        const unsigned pitch = std::max(32U, width * 4);
+        std::vector<unsigned char> dst(pitch * height, 0xA5);
+        const bool copied = copy_texture_packet(resource, level, dst.data(), dst.size(), copy, error);
+        check(copied && copy.source_offset == offset * 4 && copy.row_pitch_bytes == pitch &&
+              copy.staging_bytes == dst.size(), "indexed mip offsets and row pitch");
+        for (unsigned y = 0; y < height; ++y) {
+            for (unsigned x = 0; x < width; ++x) {
+                const auto* color = &bytes[pixels + 4 * bytes[offset++]];
+                const unsigned char expected[] = {color[2], color[1], color[0], color[3]};
+                check(std::memcmp(dst.data() + y * pitch + x * 4, expected, 4) == 0,
+                      "indexed mip color and alpha match the authored palette");
+            }
+            for (unsigned x = width * 4; x < pitch; ++x)
+                check(dst[y * pitch + x] == 0xA5, "copy leaves staging padding intact");
+        }
+    }
+    TextureCopyPlan copy;
+    std::vector<unsigned char> guard(512 * 4, 0xA5);
+    const auto refuses = [&](const UploadResource& bad, std::uint64_t capacity, unsigned level) {
+        return !copy_texture_packet(bad, level, guard.data(), capacity, copy, error) &&
+               !error.empty() && std::all_of(guard.begin(), guard.end(), [](auto b) { return b == 0xA5; });
+    };
+    check(refuses(resource, guard.size() - 1, 0), "short destination refuses before write");
+    check(refuses(resource, guard.size(), record.mip_count), "invalid mip refuses before write");
+    auto bad = resource;
+    bad.data = indexed.blocks.data();
+    check(refuses(bad, guard.size(), 0), "raw and indexed sources cannot coexist");
+    bad = resource;
+    bad.indexed_source = nullptr;
+    check(refuses(bad, guard.size(), 0), "missing owner refuses before write");
+    bad = resource;
+    auto broken = indexed;
+    bad.indexed_source = &broken;
+    broken.blocks.pop_back();
+    check(refuses(bad, guard.size(), 0), "a missing tail index invalidates even the top copy");
+    broken.blocks.resize(kP8PaletteSize - 1);
+    check(refuses(bad, guard.size(), 0), "short palette refuses before write");
+    bad = resource;
+    bad.texture.format = TextureUploadFormat::p8;
+    check(refuses(bad, guard.size(), 0), "raw P8 remains an invalid GPU format");
+    limits.retain_mips = false;
+    check(decode_render_textures(bytes, pack, limits, decoded, error) &&
+          decoded.textures.size() == 1 && decoded.textures.front().usable() &&
+          decoded.textures.front().mip_count == 1 && decoded.decoded_bytes == 512 + kP8PaletteSize,
+          "top-only P8 does not retain lower mips");
+    bytes.pop_back();
+    check(decode_render_textures(bytes, pack, limits, decoded, error) &&
+          decoded.textures.size() == 1 && !decoded.textures.front().usable() && !decoded.decoded_bytes,
+          "short source palette cannot supply an indexed upload");
 }
 
 void test_native_track_section_lifetime() {
@@ -2793,6 +2909,7 @@ struct TestCase {
 };
 
 const TestCase kTests[] = {
+    {"indexed_track_packets", test_indexed_track_packets},
     {"car_shading_records_and_rendering", test_car_shading_records_and_rendering},
     {"native_track_section_lifetime", test_native_track_section_lifetime},
     {"command_material_gates_and_empty_ranges", test_command_material_gates_and_empty_ranges},

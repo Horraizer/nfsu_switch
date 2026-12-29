@@ -23,29 +23,44 @@ DialogArt read_dialog(const std::vector<unsigned char>& image,std::size_t at,std
 }
 void FrontendArt::decode_startup_splash(const std::filesystem::path& root,
                                        const std::vector<unsigned char>& front,std::string& error) {
-    // LS_Splash_PC.fng in the authenticated FrontB image.
-    const auto art=read_dialog(front,0xbb5d8c,{},
+    const auto console=impl_->layout.console();
+    const auto art=read_dialog(front,impl_->layout.package(0xbb5d8c),{},
         [](unsigned,const std::string& fallback){return fallback;},error);
     auto& p=*impl_;
     for(auto object:art.objects) {
         const auto& script=art.scripts.at(object.id);
         post_state(object,script.data(),script.size(),"Init");
-        if(object.name=="LS_Splash_PC")p.splash_picture=std::move(object);
-        else if(object.name=="mouse_click") {
+        if(object.name==(console?"mainmenu_logo_graphic":"LS_Splash_PC"))p.splash_picture=std::move(object);
+        else if(object.name==(console?"start_click":"mouse_click")) {
             p.splash_prompt=std::move(object);
-            p.splash_prompt_script=script;
+            if(!console)p.splash_prompt_script=script;
         }
     }
+    if(console) {
+        // start_click lives inside an authored group on the console page.
+        const auto parent=std::find_if(art.objects.begin(),art.objects.end(),
+            [&](const auto& o){return o.id==p.splash_prompt.parent && o.type==5;});
+        if(parent==art.objects.end())throw std::runtime_error("splash parent absent");
+        p.splash_prompt.x+=parent->x;p.splash_prompt.y+=parent->y;
+        // start_click has no fade of its own. Its parent animates opacity
+        // with Init and holds the final key after the title appears.
+        p.splash_prompt_script=art.scripts.at(parent->id);
+    }
     if(p.splash_picture.type!=1||p.splash_prompt.type!=2||
-       !texture(front,bin_hash("LS_SPLASH_PC"),p.startup_splash,error))
+       !texture(front,bin_hash(console?"LS_SPLASH":"LS_SPLASH_PC"),p.startup_splash,error))
         throw std::runtime_error("original startup splash artwork absent");
-    load_enhanced_art(root,bin_hash("LS_SPLASH_PC"),p.startup_splash);
+    if(!console)load_enhanced_art(root,bin_hash("LS_SPLASH_PC"),p.startup_splash);
 }
 unsigned FrontendArt::startup_prompt_alpha(unsigned tick)const {
     const auto& p=*impl_;
     auto prompt=p.splash_prompt;
     constexpr unsigned appear_duration=4800;
     const auto& script=p.splash_prompt_script;
+    if(p.layout.console()) {
+        Object parent;
+        post_state(parent,script.data(),script.size(),"Init",tick);
+        return (prompt.color[3]*parent.color[3]+127U)/255U;
+    }
     if(tick<appear_duration)
         post_state(prompt,script.data(),script.size(),"appear",tick);
     else
@@ -73,21 +88,21 @@ bool FrontendArt::load_profile_pages(const std::filesystem::path& root,std::stri
     try {
         std::vector<unsigned char> image,language;std::vector<RaceTableIssue> issues;
         if(!load_race_image(root/"FrontEnd/FrontB.lzc",image,issues)||
-           sha256_hex(sha256(image.data(),image.size()))!="94A714D1E8E3BEF7F77AEDCEE4FDC6350E285B06059B92D392687710E64E5D77")throw std::runtime_error("profile art identity mismatch");
+           !impl_->layout.matches(image,frontend_banks::fronts))throw std::runtime_error("profile art identity mismatch");
         if(!load_race_image(root/"Languages/English.bin",language,issues))throw std::runtime_error("profile language unreadable");
         decode_profiles(image,language,error);
         error.clear();return true;
     }catch(const std::exception& e){error=e.what();return false;}
 }
 void FrontendArt::decode_profiles(const std::vector<unsigned char>& image,const std::vector<unsigned char>& language,std::string& error) {
-    if(sha256_hex(sha256(language.data(),language.size()))!="6CBAB64235523149B95966B1844CDCA9FB858744126F8D9AD10E72C921AB8790")throw std::runtime_error("profile language identity mismatch");
+    if(!impl_->layout.matches(language,frontend_banks::english))throw std::runtime_error("profile language identity mismatch");
     const auto label=[&](unsigned hash,const std::string& fallback) {
         for(unsigned i=0;i<dword(language.data()+12);++i) {
             const auto at=8+dword(language.data()+16)+8*i;
             if(dword(language.data()+at)==hash){const auto p=8+dword(language.data()+20)+dword(language.data()+at+4);return ascii(language.data()+p,language.size()-p);}
         }return fallback;
     };
-    impl_->dialogs[2]=read_dialog(image,0xbdf40c,{impl_->large_hash,0xe2a5c626U,0x1abedeb1U},label,error);
+    impl_->dialogs[2]=read_dialog(image,impl_->layout.package(0xbdf40c),{impl_->large_hash,0xe2a5c626U,0x1abedeb1U},label,error);
 }
 void FrontendArt::Impl::draw_dialog(Canvas canvas,unsigned page,const PostRaceValues& values,unsigned selected,unsigned tick,unsigned fade_out)const {
     const auto& art=dialogs.at(page);auto objects=art.objects;
@@ -163,6 +178,10 @@ void FrontendArt::Impl::draw_dialog(Canvas canvas,unsigned page,const PostRaceVa
     });
     for(auto i:order) {
         const auto& o=objects[i];if(o.type==5||o.name=="quit_tag"||o.name=="back_tag"||o.name=="next_tag"||o.name=="DisplayMenuBar"||o.name=="OptionsIcon"||o.name=="AcceptText"||o.text=="quit tag"||o.text=="Next"||o.text=="Back")continue;
+        // MU_Pause reserves these for its controller-disconnect dialog.
+        // The authored placeholder is not a label on the active menu.
+        if(page==0 && layout.console() &&
+           (o.name=="ControllerMessage" || o.name=="ControllerMessageBG"))continue;
         if(page==2) {
             bool hidden=false;for(unsigned n=1;n<=8;++n)if(o.name=="Savehilight_0"+std::to_string(n)&&selected!=n-1)hidden=true;
             if(hidden)continue;

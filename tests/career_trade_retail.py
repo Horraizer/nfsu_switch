@@ -6,8 +6,12 @@ ap.add_argument('--garage',action='store_true')
 for key in ('app','root','work'):ap.add_argument('--'+key,type=Path,required=True)
 a=ap.parse_args();a.work.mkdir(parents=True,exist_ok=True)
 out=Path(tempfile.mkdtemp(prefix='career-trade-',dir=a.work))
+# Keep checkout parents out of narrow paths. Separate drives require an absolute path.
+native_out=out.absolute()
+if native_out.drive.lower()==Path.cwd().drive.lower():
+    native_out=Path(os.path.relpath(native_out))
 if a.garage:
- destination=os.path.relpath(out/'garage-live',Path.cwd());assert destination.isascii()
+ destination=str(native_out/'garage-live');assert destination.isascii()
  result=subprocess.run([str(a.app.resolve()),str(a.root),destination,'garage-live'],
                        stdout=subprocess.PIPE,stderr=subprocess.STDOUT,timeout=160)
  log=result.stdout.decode('ascii',errors='backslashreplace')
@@ -20,7 +24,7 @@ for name,full in (('starter-stock',False),('all-cars-tuned',True)):
  for key in ('NFSU_TRADE_ALL_CARS','NFSU_TRADE_TUNED'):env.pop(key,None)
  if full:env.update(NFSU_TRADE_ALL_CARS='1',NFSU_TRADE_TUNED='1')
  # Keep native narrow output arguments ASCII even in the real Unicode checkout.
- destination=os.path.relpath(out/name,Path.cwd());assert destination.isascii()
+ destination=str(native_out/name);assert destination.isascii()
  result=subprocess.run([str(a.app.resolve()),str(a.root),destination,'trade-live'],env=env,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,timeout=180)
  text=result.stdout.decode('ascii',errors='backslashreplace');(out/(name+'.log')).write_text(text,encoding='ascii')
  print(text,flush=True)

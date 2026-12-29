@@ -64,6 +64,16 @@ void dump(const Event0SetupDescriptor& d) {
     for (unsigned i=0;i<3;++i) std::cout<<(i ? "," : "")<<std::quoted(d.decoded_sha256[i]);
     std::cout<<"]}\n";
 }
+void reject_identity(const std::filesystem::path& front, const std::filesystem::path& global,
+                     const std::filesystem::path& track, unsigned event=0, unsigned round=0) {
+    RaceGridImages published{{1},{2}};
+    const auto result=load_race_grid_setup(front,global,track,event,"CIVIC",1,round,&published);
+    require(!result.ok() && !result.descriptor && result.status==Event0SetupStatus::invalid_input &&
+            result.issues.size()==1 && result.issues.front().message=="setup input does not match recovered decoded identity",
+            "expected decoded identity rejection");
+    require(published.front==std::vector<unsigned char>{1} && published.globals==std::vector<unsigned char>{2},
+            "rejected images not published");
+}
 void retail(const std::filesystem::path& root, bool print) {
     const auto front=root/"FrontEnd/FrontB.lzc", global=root/"Global/GLOBALB.BUN", track=root/"Tracks/TRACKB1003.lzc";
     const auto result=load_event0_setup(front,global,track);
@@ -79,6 +89,14 @@ void retail(const std::filesystem::path& root, bool print) {
     require(load_race_image(front,f,issues) && load_race_image(global,g,issues) && load_race_image(track,t,issues),"retail images");
     const auto parse=[&]() { return parse_event0_setup({f.data(),f.size()},{g.data(),g.size()},{t.data(),t.size()}); };
     require(parse().ok() && !parse().descriptor->authenticated_inputs,"structural parse cannot claim authentication");
+    // Tournament 6 uses the same track in reverse, then a different table.
+    RaceGridImages published;
+    const auto reverse=load_race_grid_setup(front,global,track,6,"CIVIC",2,1,&published);
+    require(reverse.ok() && reverse.descriptor->authenticated_inputs && reverse.descriptor->race_index==1 &&
+            reverse.descriptor->race.direction==1 && reverse.descriptor->difficulty==2 &&
+            reverse.descriptor->actors[0].visual.car=="CIVIC","authenticated career tournament round");
+    require(published.front==f && published.globals==g,"published authenticated preset images");
+    reject_identity(front,global,track,6,2);
     const auto mutate=[&](std::vector<unsigned char>& bytes,std::size_t at,std::uint32_t value,const char* label) {
         const auto original=bytes; put(bytes,at,value); const auto rejected=parse();
         bytes=original; require(!rejected.ok() && !rejected.descriptor && !rejected.issues.empty(),label);
@@ -122,7 +140,14 @@ int main(int argc,char** argv) {
         if (argc>=2) {
             std::filesystem::path root; std::string error;
             require(argument_to_path(argv[1],root,error),error);
-            retail(root,argc==3 && std::string(argv[2])=="--dump");
+            // Supply individual roots to exercise mixed editions or singly modified images.
+            if (argc>=3 && std::string(argv[2])=="--reject-grid") {
+                require(argc==5,"--reject-grid needs global and track roots");
+                std::filesystem::path global,track;
+                require(argument_to_path(argv[3],global,error),error);
+                require(argument_to_path(argv[4],track,error),error);
+                reject_identity(root/"FrontEnd/FrontB.lzc",global/"Global/GLOBALB.BUN",track/"Tracks/TRACKB1003.lzc");
+            } else retail(root,argc==3 && std::string(argv[2])=="--dump");
         }
         if (argc!=3) std::cout<<"PASS: event0 setup guards\n";
         return 0;
