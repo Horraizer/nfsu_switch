@@ -103,10 +103,19 @@ async function sync(){
   if(lastState==='init'||model.state!=='idle'){target=model.target;zip=model.zip;}
   draw();
 }
+async function choose(role,mode){
+  // Cancel leaves the last job on the server. Fetching it again here
+  // would undo the user's next target and format. A clear also returns
+  // null, but changes the selection and still needs a refresh.
+  return (await api('choose',{role,mode}))!==null;
+}
 async function job(task){
   if(busy||closed||model.state==='running')return;
   busy=true; note(); draw();
-  try { await task(); if(!closed)await sync(); }
+  try {
+    const changed=await task();
+    if(changed!==false && !closed)await sync();
+  }
   catch(e){note(e.message);}
   finally {busy=false;draw();}
 }
@@ -132,7 +141,7 @@ function upload(role,file) {
 for(const row of all('.entry')){
   const role=row.dataset.role;
   original[role]=row.querySelector('.info').innerHTML;
-  row.querySelectorAll('[data-mode]').forEach(b=>b.onclick=()=>job(()=>api('choose',{role,mode:b.dataset.mode})));
+  row.querySelectorAll('[data-mode]').forEach(b=>b.onclick=()=>job(()=>choose(role,b.dataset.mode)));
   if(role==='output')continue;
   row.querySelector('.clear').onclick=()=>job(()=>api('select',{role,path:null}));
   row.ondragover=e=>{e.preventDefault();row.classList.add('drag');};
@@ -154,7 +163,7 @@ window.ondrop=e=>e.preventDefault();
 all('[data-target]').forEach(b=>b.onclick=()=>{target=b.dataset.target;resetResult();});
 all('[data-zip]').forEach(b=>b.onclick=()=>{zip=b.dataset.zip==='yes';resetResult();});
 $('#build').onclick=()=>job(async()=>{
-  if(!model.fields.output && !await api('choose',{role:'output',mode:'folder'}))return;
+  if(!model.fields.output && !await choose('output','folder'))return false;
   await api('build',{target,zip});
 });
 $('#show').onclick=()=>job(()=>api('show'));
