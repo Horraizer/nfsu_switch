@@ -1,5 +1,6 @@
 #include "nfsu/m3_gtr.h"
 #include "nfsu/m3_handling.h"
+#include "race_grid_identities.h"
 #include <fstream>
 #include "nfsu/stock_frame.h"
 #include "nfsu/sha256.h"
@@ -12,21 +13,6 @@
 namespace nfsu {
 namespace {
 using Bytes=std::vector<unsigned char>;
-// Fixed local format, intentionally not a general mod loader. Authenticate
-// before using any counts or offsets. A partial copy hides the optional car.
-bool read_pack(const std::filesystem::path& root,Bytes& pack) {
-    std::ifstream file(root/"Addons"/"M3GTR.bin",std::ios::binary|std::ios::ate);
-    if(!file)return false;
-    const bool legacy=file.tellg()==std::streamoff(kM3LegacyVisualBytes);
-    if(!legacy&&file.tellg()!=std::streamoff(kM3VisualBytes))return false;
-    file.seekg(0);
-    pack.resize(legacy?kM3LegacyVisualBytes:kM3VisualBytes);
-    return file.read(reinterpret_cast<char*>(pack.data()),std::streamsize(pack.size()))&&
-        sha256_hex(sha256(pack.data(),pack.size()))==
-        (legacy?"F3C5DFBD883B6B33789933F4BC6DF6608B33A78945FC390F2C3B845D8698647F":
-                "E593C05422112341213A4EC95D11453270261516C53A1BDAE38400B5A813B79C");
-}
-
 // Only accept body fragments built from the known V3 donor meshes. A stale
 // selection, a partial SD copy or a pack from another version leaves stock
 // geometry intact. The digest covers the complete mesh, including counts.
@@ -66,6 +52,82 @@ Bytes optional_body(const std::filesystem::path& root,M3Body& mask) {
     return {};
 }
 
+struct GarageKey { std::size_t bytes; const char* index_hash; };
+using GarageSet=std::array<GarageKey,grid_identity::globals.size()>;
+// Same order as the authenticated GLOBALB banks. The Xbox and PC Supra
+// produce byte-identical wings. PS2 and GameCube use their own geometry.
+constexpr GarageKey kPcGarage{7934630,
+    "C524E92068307DBE7008B2C0BE5CA0A0012F219FF01B6AEBFD8FF87BF50DBCE2"};
+constexpr GarageSet kPcGarages{{
+    kPcGarage,
+    {7924910,"FBD6B252EECF8BC44DEED144197C0312560EB66A17359C5E29EC50715BD82E27"},
+    {7923362,"8786A200CBB75FFEDF2541A70C3A8FDFF6C883F2551846AA9E9BF4A7D2604FBE"},
+    kPcGarage
+}};
+
+constexpr GarageKey kPs2Garage{4000196,
+    "E9EB0CDCD2CA8222BC52CF8865E43A4A096C70B81862D26040FB67C96C5829A3"};
+constexpr GarageSet kPs2Garages{{
+    kPs2Garage,
+    {3990476,"28DC61102DE2EB9EC2786F1301B8C9CF16EB73C37EB7D5689DA3F2709594CC45"},
+    {3988928,"3BE58D59D44C448730AAF68D40CDA5BA6A3DD2DC018BC9FD3E58C6C6DCFDE792"},
+    kPs2Garage
+}};
+
+// The authenticated model selects its own compatible library. The old
+// standalone body meshes only fit the PC V3 donor, never the PS2 shell.
+struct Visual {
+    std::size_t bytes;
+    const char* hash;
+    const GarageSet* garages; // V2 has no garage.
+    bool standalone_body;
+};
+constexpr Visual kVisuals[]={
+    {kM3LegacyVisualBytes,"F3C5DFBD883B6B33789933F4BC6DF6608B33A78945FC390F2C3B845D8698647F",nullptr,false},
+    {kM3VisualBytes,"E593C05422112341213A4EC95D11453270261516C53A1BDAE38400B5A813B79C",&kPcGarages,true},
+    {kM3Ps2VisualBytes,"58A53E10EE779DEB5835B6C359E9F0456A9F063079E67E2FF07CBED30C91755A",&kPs2Garages,false}
+};
+
+// Authenticate before using any counts or offsets. A partial copy hides
+// the optional car. Keep the verified bytes for the actual decode.
+const Visual* read_pack(const std::filesystem::path& root,Bytes& pack) {
+    std::ifstream file(root/"Addons"/"M3GTR.bin",std::ios::binary|std::ios::ate);
+    if(!file)return nullptr;
+    const auto length=file.tellg();
+    for(const auto& visual:kVisuals) {
+        if(length!=std::streamoff(visual.bytes))continue;
+        pack.resize(visual.bytes);
+        file.seekg(0);
+        if(file.read(reinterpret_cast<char*>(pack.data()),std::streamsize(pack.size()))&&
+           sha256_hex(sha256(pack.data(),pack.size()))==visual.hash)return &visual;
+    }
+    return nullptr;
+}
+
+const Visual* inspect_pack(const std::filesystem::path& root) {
+    Bytes pack;
+    return read_pack(root,pack);
+}
+
+const GarageKey* garage_key(const std::filesystem::path& root,const GarageSet& garages) {
+    std::ifstream file(root/"Global/GLOBALB.BUN",std::ios::binary|std::ios::ate);
+    const auto length=file.tellg();
+    if(!file||length<=0||length>4*1024*1024)return nullptr;
+    file.seekg(0);
+    Sha256 hash;
+    std::array<unsigned char,16384> block;
+    for(std::streamoff left=length;left>0;) {
+        const auto n=std::min<std::streamoff>(left,block.size());
+        if(!file.read(reinterpret_cast<char*>(block.data()),n))return nullptr;
+        hash.update(block.data(),std::size_t(n));
+        left-=n;
+    }
+    const auto digest=sha256_hex(hash.finish());
+    for(std::size_t i=0;i<garages.size();++i)
+        if(grid_identity::globals[i]==digest)return &garages[i];
+    return nullptr;
+}
+
 // Fixed index of authenticated fragments. Only fetch the selected shell and
 // wing during a preview. Never trust offsets from an unrecognised index.
 class GarageBank {
@@ -74,15 +136,15 @@ class GarageBank {
     std::array<Record,15+kM3LastWing> index_{};
     std::ifstream file_;
 public:
-    explicit GarageBank(const std::filesystem::path& root):
-        file_(root/"Addons"/"M3GTR.garage.bin",std::ios::binary|std::ios::ate) {}
-    bool open() {
-        if(!file_||file_.tellg()!=std::streamoff(7934630))return false;
+    bool open(const std::filesystem::path& root,const GarageSet& garages) {
+        file_.open(root/"Addons"/"M3GTR.garage.bin",std::ios::binary|std::ios::ate);
+        if(!file_)return false;
+        const auto* key=garage_key(root,garages);
+        if(!key||file_.tellg()!=std::streamoff(key->bytes))return false;
         file_.seekg(0);
         auto* bytes=reinterpret_cast<unsigned char*>(index_.data());
         return file_.read(reinterpret_cast<char*>(bytes),sizeof(index_))&&
-            sha256_hex(sha256(bytes,sizeof(index_)))==
-            "C524E92068307DBE7008B2C0BE5CA0A0012F219FF01B6AEBFD8FF87BF50DBCE2";
+            sha256_hex(sha256(bytes,sizeof(index_)))==key->index_hash;
     }
     bool load_fragment(unsigned id,Bytes& bytes) {
         const auto& record=index_.at(id-1);
@@ -103,25 +165,27 @@ public:
 };
 
 struct Exterior { Bytes body,wing; };
-Exterior exterior(const std::filesystem::path& root,M3Body choice) {
+Exterior exterior(const std::filesystem::path& root,M3Body choice,const Visual& visual) {
+    if(!visual.garages)return {};
     if(choice==kM3Auto) {
+        if(!visual.standalone_body)return {};
         M3Body mask=0;
         auto body=optional_body(root,mask);
         if(mask&8U) {
             // The standalone kit bakes the wing into the same mesh as the
             // bumpers and hood. Keep that mesh intact without a usable bank.
-            GarageBank bank(root);
+            GarageBank bank;
             Bytes shell;
             const auto id=mask&7U;
-            if(bank.open()&&(!id||bank.load_fragment(id,shell)))body=std::move(shell);
+            if(bank.open(root,*visual.garages)&&(!id||bank.load_fragment(id,shell)))body=std::move(shell);
         }
         return {std::move(body),{}};
     }
     if(!choice||!valid_m3_body(choice))return {};
     const unsigned wing=choice>>3;
-    GarageBank bank(root);
+    GarageBank bank;
     Exterior selected;
-    if(!bank.open()||!bank.load_fragment((choice&7U)|(wing?8U:0U),selected.body)||
+    if(!bank.open(root,*visual.garages)||!bank.load_fragment((choice&7U)|(wing?8U:0U),selected.body)||
        (wing&&!bank.load_fragment(15+wing,selected.wing)))return {};
     return selected;
 }
@@ -220,8 +284,8 @@ int pane_slot(const std::string& name) {
 }
 
 PreparedCarScene decode(Reader& source,const PreparedCarScene& carrier,RenderTexture& brake_on,
-                        const std::filesystem::path& root,M3Body choice) {
-    const bool legacy=source.data.size()==kM3LegacyVisualBytes;
+                        const std::filesystem::path& root,M3Body choice,const Visual& visual) {
+    const bool legacy=!visual.garages;
     const unsigned texture_count=legacy?12:14,mesh_count=legacy?18:17;
     if(std::memcmp(source.take(8),legacy?"M3GTR02":"M3GTR03",8)||source.word()!=texture_count||source.word()!=mesh_count)
         throw std::runtime_error("unknown M3 pack");
@@ -258,7 +322,7 @@ PreparedCarScene decode(Reader& source,const PreparedCarScene& carrier,RenderTex
     else images[12]=images[8];
     PreparedCarScene sc;
     sc.profile=SelectionProfile::stock_car;
-    const auto selected=legacy?Exterior{}:exterior(root,choice);
+    const auto selected=exterior(root,choice,visual);
     const unsigned extra=selected.wing.empty()?0:1;
     sc.source_mesh_counts={17U+extra};
     Reader variant{selected.body},wing{selected.wing};
@@ -330,35 +394,47 @@ PreparedCarScene decode(Reader& source,const PreparedCarScene& carrier,RenderTex
     if(sc.instances.size()!=22+extra)throw std::runtime_error("incomplete M3 placement");
     return sc;
 }
+
+M3Garage inspect_garage(const std::filesystem::path& root,const Visual& visual) noexcept {
+    try {
+        if(!visual.garages)return {};
+        GarageBank bank;
+        if(!bank.open(root,*visual.garages)||!bank.complete())return {};
+        M3Body mask=0;
+        if(visual.standalone_body)optional_body(root,mask);
+        return {true,M3Body(mask&7U)};
+    }catch(const std::exception&){return {};}
+}
 }
 
 bool m3_pack_available(const std::filesystem::path& root) noexcept {
     try {
-        Bytes pack;
-        return read_pack(root,pack);
+        return inspect_pack(root)!=nullptr;
     }catch(const std::exception&){return false;}
 }
 
-M3Garage m3_garage(const std::filesystem::path& root) noexcept {
+M3Addon inspect_m3_addon(const std::filesystem::path& root) noexcept {
     try {
-        std::ifstream base(root/"Addons"/"M3GTR.bin",std::ios::binary|std::ios::ate);
-        GarageBank bank(root);
-        if(!base||base.tellg()!=std::streamoff(kM3VisualBytes)||!bank.open()||!bank.complete())return {};
-        M3Body mask=0;
-        optional_body(root,mask);
-        return {true,M3Body(mask&7U)};
+        const auto* visual=inspect_pack(root);
+        if(!visual)return {};
+        return {true,inspect_garage(root,*visual)};
     }catch(const std::exception&){return {};}
+}
+
+M3Garage m3_garage(const std::filesystem::path& root) noexcept {
+    return inspect_m3_addon(root).garage;
 }
 
 bool prepare_m3_visuals(const std::filesystem::path& root,StockFrame& frame,std::string& error,M3Body choice) {
     try {
         Bytes pack;
-        if(frame.report.car_type_name!=kM3Carrier||!read_pack(root,pack)) {
+        const auto* visual=frame.report.car_type_name==kM3Carrier?read_pack(root,pack):nullptr;
+        if(!visual) {
             error="M3 GTR pack missing or changed";return false;
         }
         Reader reader{pack};
         RenderTexture brake_on;
-        auto sc=decode(reader,frame.scene,brake_on,root,choice);
+        auto sc=decode(reader,frame.scene,brake_on,root,choice,*visual);
         if(!validate_prepared_scene(sc,error))return false;
         // Keep the shared garage geometry cache immutable. Attach these
         // transforms to a mesh owned by the frame itself.

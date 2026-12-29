@@ -55,17 +55,28 @@ using namespace nfsu;
 #include "custom_vinyl_retail.inc"
 #include "bonus_cars_retail.inc"
 #include "career_race_flow.inc"
+#include "career_catalog_banks.inc"
 int main(int argc,char** argv) {
     if(argc<2||argc>4){std::cerr<<"retail root required\n";return 2;}
     const auto base=std::filesystem::temp_directory_path()/("nfsu-career-"+
         std::to_string(std::chrono::high_resolution_clock::now().time_since_epoch().count()));
     const auto check=[&](bool ok,const std::string& name){if(!ok)throw std::runtime_error(name);};
     try {
+        if(argc>=3&&std::string(argv[2])=="--m3-bonus") {
+            const std::string donor=argc==4?argv[3]:"";
+            check(donor=="pc"||donor=="ps2","--m3-bonus requires pc or ps2");
+            verify_bonus_cars(argv[1],{},donor=="pc"?kM3VisualBytes:kM3Ps2VisualBytes);
+            return 0;
+        }
         if(argc>=3&&std::string(argv[2])=="--bonus-cars"){verify_bonus_cars(argv[1],argc==4?std::filesystem::u8path(argv[3]):std::filesystem::path{});return 0;}
         if(argc>=3&&std::string(argv[2])=="--kr-vinyl"){verify_kr_vinyl(argv[1],argc==4?std::filesystem::u8path(argv[3]):std::filesystem::path{});return 0;}
         if(argc==3&&std::string(argv[2])=="--quick-race"){verify_quick_race(argv[1]);return 0;}
         if(argc>=3&&std::string(argv[2])=="--free-drive"){verify_free_drive(argv[1],argc==4?argv[3]:"");return 0;}
         CareerCatalog catalog;std::string error;if(!catalog.load(argv[1],error))throw std::runtime_error(error);
+        if(argc==2||(argc>=3&&std::string(argv[2])=="--catalog")) {
+            verify_career_catalog(argv[1],catalog,base,argc==4?argument_path(argv[3]):std::filesystem::path{});
+            if(argc>=3)return 0;
+        }
         if(argc==2||(argc==3&&std::string(argv[2])=="--golf-spoilers")) {
             verify_golf_spoilers(argv[1],catalog,base);
             if(argc==3)return 0;

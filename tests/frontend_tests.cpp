@@ -34,9 +34,139 @@ void check(bool value,const char* message) { if(!value) throw std::runtime_error
 #include "frontend_manual_camera_samples.inc"
 #include "post_race_selector_native.inc"
 #include "post_race_speech_native.inc"
+// Host-only exercise for real PC or converted console roots. Keep the
+// PC-specific pixel and timing assertions on the ordinary retail path.
+static void edition_frontend(const std::filesystem::path& root) {
+    using namespace nfsu;
+    std::string error;
+    const auto require=[&](bool ok){if(!ok)throw std::runtime_error(error);};
+    FrontendGpuScene scene;
+    require(scene.load(root,1280,720,error));
+    require(scene.frame(.02f,24,error));
+    require(validate_recorded_commands(scene.commands(),error));
+
+    std::vector<unsigned char> pixels(640*480*4);
+    const ScreenImage image{pixels.data(),640,480,640*4};
+    const auto frame=[&] {
+        check(std::any_of(pixels.begin()+1,pixels.end(),[&](auto x){return x!=pixels.front();}),
+              "empty frontend raster");
+        const auto digest=sha256(pixels.data(),pixels.size());
+        std::fill(pixels.begin(),pixels.end(),0);
+        return digest;
+    };
+    RaceLoadingArt loading;
+    require(loading.load(root,error));
+    require(loading.prepare_overlay(error));
+    FrontendUiFrame initial,later;
+    loading.record(1280,720,0,initial);
+    loading.record(1280,720,.4,later);
+    check(initial.vertices.size()==16 && later.vertices.size()==16 &&
+          initial.vertices[12].px!=later.vertices[12].px,"loading indicator did not move");
+    loading.draw(image,.2,false);
+    const auto generic=frame();
+    for(unsigned tip=0;tip<22;++tip) {
+        require(loading.load(root,error,tip));
+        loading.draw(image,.2,false);
+        const auto shown=frame();
+        if(tip==4)check(shown!=generic,"loading tip artwork absent");
+    }
+    FrontendArt art;
+    require(art.load_startup(root,error,true));
+    art.draw_startup_splash(image);
+    const auto title=frame();
+    if(std::filesystem::exists(root/"FrontEnd/Tunnel.bin")) {
+        check(art.startup_prompt_alpha(0)==0 && art.startup_prompt_alpha(4700)==0 &&
+              art.startup_prompt_alpha(4750)==128 && art.startup_prompt_alpha(4800)==255 &&
+              art.startup_prompt_alpha(5400)==255,"console title prompt parent Init timing");
+        const auto splash=[&](unsigned tick) {
+            art.draw_startup_splash(image,tick);
+            return frame();
+        };
+        const auto hidden=splash(0),fading=splash(4750);
+        check(hidden==splash(4700) && hidden!=fading && fading!=title && hidden!=title &&
+              title==splash(4800) && title==splash(5400),"console title prompt framebuffer timing");
+    }
+    art.release_startup_splash();
+    FrontendMenu menu(true,true,true);
+    FrontendInput down,select;down.down=true;select.accept=true;
+    FrontendUiFrame ui;
+    art.record_ui(1280,720,menu,ui);
+    art.advance(.8);
+    for(auto choice:{FrontendAction::underground,FrontendAction::free_drive,FrontendAction::statistics,
+                     FrontendAction::options,FrontendAction::multiplayer}) {
+        check(menu.selected_action()==choice,"incorrect menu selection");
+        art.draw_overlay(image,menu);frame();
+        menu.update(down);
+        art.record_ui(1280,720,menu,ui);
+        art.advance(.3);
+        art.record_ui(1280,720,menu,ui);
+        check(!ui.vertices.empty(),"missing menu draw commands");
+    }
+    check(menu.update(select)==FrontendAction::underground,"failed to enter Underground");
+    art.draw_underground_welcome(image);frame();
+    art.draw_profiles(image,{{0,"PLAYER",{},""}},0,"");frame();
+    require(art.load_post_race(root,error));
+    RacePauseMenu pause;
+    art.record_pause(1280,720,pause,ui);art.advance(.4);
+    art.draw_pause(image,pause);frame();
+
+    CareerCatalog catalog;
+    require(catalog.load(root,error));
+    require(art.load_career_pages(root,catalog,error));
+    CareerProfile profile;
+    require(catalog.intro_won(profile,error));
+    require(catalog.movie_finished(profile,error));
+    art.draw_career(image,catalog,profile,0);frame();
+    const auto& starters=catalog.starters();
+    const auto car=std::find_if(starters.begin(),starters.end(),[](const auto& x){return x.name=="CIVIC";});
+    check(car!=starters.end(),"missing starter car");
+    const auto index=static_cast<unsigned>(car-starters.begin());
+    std::vector<std::string> roster;
+    for(const auto& entry:starters)roster.push_back(entry.name);
+    require(scene.load_browser(root,1280,720,roster,error));
+    require(scene.select_car(index,error));
+    for(unsigned tick=1;tick<=180;++tick) {
+        require(scene.frame(1.F/60,tick*20,error));
+        if(!scene.car_transitioning())break;
+    }
+    require(validate_recorded_commands(scene.commands(),error));
+    check(!scene.car_transitioning() && scene.selected_car_type()==car->name,"starter selection stalled");
+    require(catalog.buy(profile,index,error));
+    require(catalog.movie_finished(profile,error));
+    check(profile.page==CareerPage::map,"starter purchase did not open the map");
+    std::vector<unsigned char> globals;
+    std::vector<RaceTableIssue> issues;
+    check(load_race_image(root/"Global/GLOBALB.BUN",globals,issues),"garage GLOBALB unavailable");
+    FrontendGpuScene owned;
+    require(owned.load_owned_ride(root,1280,720,globals,catalog,profile,error,scene.environment()));
+    require(owned.frame(.02F,24,error));
+    require(validate_recorded_commands(owned.commands(),error));
+    check(owned.selected_car_type()==profile.car,"owned car mismatch");
+    const auto available=catalog.available(profile);
+    check(available.size()>1,"no selectable events");
+    std::vector<Sha256Digest> briefings;
+    for(auto event:available) {
+        auto current=profile;
+        current.selected_event=event;
+        require(art.prepare_career_map(root,current,error));
+        art.record_career(1280,720,catalog,current,0,"",ui);
+        art.advance(.8);
+        art.draw_career(image,catalog,current,0);
+        const auto map=frame();
+        require(catalog.begin_event(current,error));
+        check(current.page==CareerPage::briefing && current.selected_event==event,"wrong event briefing");
+        art.draw_career(image,catalog,current,0);
+        const auto briefing=frame();
+        check(briefing!=map,"briefing did not replace map");
+        check(std::find(briefings.begin(),briefings.end(),briefing)==briefings.end(),"duplicate event briefing");
+        briefings.push_back(briefing);
+    }
+    std::cout<<"PASS frontend scene, loading, menu, starter, map, "<<briefings.size()<<" event briefings\n";
+}
 int main(int argc,char** argv) {
     using namespace nfsu;
     try {
+        if(argc==3 && std::string(argv[2])=="--edition") {edition_frontend(argv[1]);return 0;}
         {
             FrontendMenu menu(true);FrontendInput down;down.down=true;FrontendInput accept;accept.accept=true;
             menu.update(down);check(menu.update(accept)==FrontendAction::free_drive,"LAN menu preserves Quick Race");

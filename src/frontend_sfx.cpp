@@ -1,4 +1,5 @@
 #include "nfsu/frontend_sfx.h"
+#include "effect_bank_ids.h"
 #include "nfsu/sha256.h"
 #include <fstream>
 #include <stdexcept>
@@ -7,13 +8,21 @@ bool FrontendSfx::load(const std::filesystem::path& root,std::string& error) {
     std::lock_guard<std::mutex> lock(mutex_); ready_=false;mixer_=Mixer{};last_output_frame_=0;
     try {
         std::ifstream input(root/"Sound/GLOBAL/FE_COMMON_MB.abk",std::ios::binary|std::ios::ate);
-        if(!input || input.tellg()!=115832) throw std::runtime_error("original frontend common bank size mismatch");
-        std::vector<std::uint8_t> bytes(115832); input.seekg(0);
-        if(!input.read(reinterpret_cast<char*>(bytes.data()),bytes.size()) ||
-           sha256_hex(sha256(bytes.data(),bytes.size()))!="21E64EFA6B5AB6CC4E490BC1BA7D3C0594CC8202BB3D7C1EF7922A25328FD3AF")
+        const auto length = input.tellg();
+        bool known_size = false;
+        for (const auto& edition : effect_banks::editions)
+            known_size |= length == static_cast<std::streamoff>(edition.menu_bytes);
+        if (!input || !known_size) throw std::runtime_error("original frontend common bank size mismatch");
+        std::vector<std::uint8_t> bytes(static_cast<std::size_t>(length));
+        input.seekg(0);
+        if (!input.read(reinterpret_cast<char*>(bytes.data()), bytes.size()))
+            throw std::runtime_error("original frontend common bank read failed");
+        const auto* edition = effect_banks::identify(bytes, &effect_banks::Edition::menu);
+        if (!edition || bytes.size() != edition->menu_bytes)
             throw std::runtime_error("original frontend common bank identity mismatch");
         const auto bank=parse_abk(bytes);
-        if(bank.modules!=1 || bank.entries.size()!=12 || bank.samples.size()!=12)
+        if (bank.modules != 1 || bank.entries.size() != edition->menu_samples ||
+            bank.samples.size() != edition->menu_samples)
             throw std::runtime_error("original frontend common bank layout mismatch");
         // speed.exe 0x4CCD20: FE_SOUND_MENU_UP(3)->0, DOWN(4)->1,
         // SELECT(5)->4, BACK(6)->5. 0x4CD180 sends these to the common voice.
@@ -69,10 +78,15 @@ bool FrontendSpeech::play(const std::filesystem::path& root,int entry,std::strin
     if(entry<0){stop();error.clear();return true;}
     try {
         std::ifstream input(root/"Sound/STRMBANK/STRM_English_Speech_MB.abk",std::ios::binary|std::ios::ate);
-        if(!input||input.tellg()!=3912)throw std::runtime_error("original English speech bank size mismatch");
-        std::vector<std::uint8_t> bytes(3912);input.seekg(0);
+        const auto length=input.tellg();
+        if(!input || (length!=3912 && length!=3492))throw std::runtime_error("original English speech bank size mismatch");
+        std::vector<std::uint8_t> bytes(static_cast<std::size_t>(length));input.seekg(0);
         if(!input.read(reinterpret_cast<char*>(bytes.data()),bytes.size()))throw std::runtime_error("speech bank read failed");
-        if(sha256_hex(sha256(bytes.data(),bytes.size()))!="EFF1A3B00EB923A7E47216AC24434401E97F6B2C7BDACFE829A3004B65CCD859")throw std::runtime_error("original English speech bank identity mismatch");
+        // PC and the console index produced by builder/stream_audio.py.
+        const char* expected=bytes.size()==3912
+            ? "EFF1A3B00EB923A7E47216AC24434401E97F6B2C7BDACFE829A3004B65CCD859"
+            : "559026E18384F37A0A1DF7FA4F2C09EBEF75BB1FAA69C430978031BDE684DD02";
+        if(sha256_hex(sha256(bytes.data(),bytes.size()))!=expected)throw std::runtime_error("original English speech bank identity mismatch");
         const auto bank=parse_abk(bytes);
         // Original 0x51DCE0 supplies 95 groups at 0x6F6BC8; 0x539B85
         // sums preceding group sizes. A request is NOT a bank ordinal.

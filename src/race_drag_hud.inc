@@ -46,7 +46,10 @@ bool load_race_drag_hud(const std::filesystem::path& root,const std::string& car
         const auto dynpacks=load_texture_pack_set(root/"Global/DYNTEX.BIN",dynt);
         if(!packs.ok()||!packs.complete||!dynpacks.ok()||!dynpacks.complete)
             throw std::runtime_error("drag HUD texture pack invalid");
-        constexpr std::size_t offset=0x16d50c;
+        const hud::Layout* layout=nullptr;
+        if(!hud::identify(bytes,layout,error) || !hud::verify(dynt,hud::Bank::dynamic,layout,error) ||
+           !hud::verify(language,hud::Bank::english,layout,error))return false;
+        const std::size_t offset=layout?layout->drag:0x16d50c;
         if(bytes.size()<offset+16||std::memcmp(bytes.data()+offset,"JDLZ",4))
             throw std::runtime_error("drag HUD package absent");
         const auto compressed=drag_u32(bytes.data()+offset+12);
@@ -100,6 +103,25 @@ bool load_race_drag_hud(const std::filesystem::path& root,const std::string& car
         }
         if(resources.size()!=43||objects.empty())throw std::runtime_error("drag HUD resource set changed");
         auto next=atlas;
+        if(next.edition!=hud::edition_of(layout))throw std::runtime_error("drag and base HUD editions differ");
+        if(layout) {
+            constexpr char package[]="drag_HUD_test.fng";
+            if(fng.size()<40+sizeof(package) || std::memcmp(fng.data(),"FEn\xe7",4) ||
+               drag_u32(fng.data()+4)!=fng.size()-8 || std::memcmp(fng.data()+8,"PkHd",4) ||
+               drag_u32(fng.data()+32)!=sizeof(package) || std::memcmp(fng.data()+40,package,sizeof(package)) ||
+               objects.size()!=84 || std::any_of(objects.begin(),objects.end(),[](const Raw& raw){
+                   return raw.object.name=="321_Go";
+               }))throw std::runtime_error("unexpected console drag HUD layout");
+            // Numeric drag display settings. No extra FEng object is created.
+            // PC drag uses the original label below with its own state.
+            next.countdown.position={0.F,-40.F};
+            next.countdown.depth=100.F;
+            next.countdown.transform={.95F,0,0,.95F,0,-40.F};
+            next.countdown.justification=5;
+            next.countdown.color={194,146,0,180};
+            next.countdown.font=1;
+            next.countdown_ready=true;
+        }
         if(!load_drag_hud_animations(bytes,next.drag_animations,error))return false;
         next.drag_shift_labels={localized(0x27d2dd45),localized(0x0598b065),
                                 localized(0x2303d76c),localized(0x27d75cd8)};
@@ -111,6 +133,7 @@ bool load_race_drag_hud(const std::filesystem::path& root,const std::string& car
         next.drag_finish_time=localized(0xb713f571);
         std::vector<unsigned char> global;std::vector<RaceTableIssue> issues;
         if(!load_race_image(root/"Global/GLOBALB.BUN",global,issues))throw std::runtime_error("drag car table unavailable");
+        if(!hud::verify(global,hud::Bank::global,layout,error))return false;
         const auto cars=parse_car_type_table(global.data(),global.size());
         const auto rpm_angles=[&](const std::string& model) {
             const auto selected=std::find_if(cars.records.begin(),cars.records.end(),[&](const auto& v){return v.name==model;});
@@ -128,20 +151,49 @@ bool load_race_drag_hud(const std::filesystem::path& root,const std::string& car
         next.drag_objects.clear();next.second_drag_objects.clear();
         // ShiftMessage uses Conduit38, including the early/late label alphabet.
         // Repack this font before reserving shared glyphs for drag textures.
-        if(!load_lap_fonts(root,next,error,true))return false;
+        if(!load_lap_fonts(root,next,error,true,false,layout))return false;
         struct Image {std::uint32_t hash=0;unsigned w=0,h=0;std::vector<unsigned char> rgba;std::array<int,4> rect{};};
         std::vector<Image> images;
-        const auto texture=[&](std::uint32_t hash) {
+        const auto texture=[&](std::uint32_t hash,const std::string& name) {
             if(std::any_of(images.begin(),images.end(),[&](const Image& v){return v.hash==hash;}))return;
             for(unsigned source=0;source<2;++source)for(const auto& pack:(source?dynpacks:packs).packs)
                 for(const auto& t:pack.textures)if(t.hash==hash) {
                     Image image;image.hash=hash;image.w=t.width;image.h=t.height;
                     std::vector<unsigned char> payload;std::size_t unused=0;std::uint64_t top=0;
                     const auto& data=source?dynt:bytes;
-                    if(!t.valid||!texture_payload(data.data(),data.size(),t,payload,unused,error)||
+                    P8Palette palette;
+                    auto* colors=layout?&palette:nullptr;
+                    if(layout && t.name!=name.substr(0,23))throw std::runtime_error("wrong console drag material name: "+name);
+                    if(!t.valid||!texture_payload(data.data(),data.size(),t,payload,unused,error,colors)||
                        !level_size(t.format,t.width,t.height,top)||top>payload.size()||
-                       !decode_level(t.format,t.width,t.height,payload.data(),std::size_t(top),image.rgba,error))
+                       !decode_level(t.format,t.width,t.height,payload.data(),std::size_t(top),image.rgba,error,colors))
                         throw std::runtime_error("drag HUD texture decode: "+error);
+                    if(layout) {
+                        // The authenticated editions contain integer reductions.
+                        // Restore the draw atlas dimensions, keeping the original
+                        // UVs and using only the selected console's texels.
+                        unsigned factor=1;
+                        if(name=="HEAT_FILL" || name=="NOS_FILL" || name=="RPM_BOX" ||
+                           name=="SHIFT_LIGHT_BACK" || name=="SPEED_COUNTER" || name=="TURBO_BACK")factor=2;
+                        if(layout->edition==RaceHudEdition::gamecube) {
+                            if(name=="3RDPERSONDRAG_10500LINES" || name=="3RDPERSONDRAG_9500LINES" ||
+                               name=="3RDPERSONDRAG_8500LINES")factor=1;
+                            else if(name=="SPEED_COUNTER" || name=="SPEED_COUNTER_SPEEDBOX" ||
+                                    name=="3RDPERSONDRAG_RPMFILL" || name=="3RDPERSONDRAG_6500RED" ||
+                                    name=="3RDPERSONDRAG_7000RED" || name=="3RDPERSONDRAG_7500RED" ||
+                                    name=="3RDPERSONDRAG_8000RED" || name=="3RDPERSONDRAG_8500RED" ||
+                                    name=="3RDPERSONDRAG_9000RED")factor*=4;
+                            else factor*=2;
+                        }
+                        if(factor>1) {
+                            image.w*=factor; image.h*=factor;
+                            if(image.w>kRaceHudAtlasWidth || image.h>1024)throw std::runtime_error("drag HUD image extent");
+                            std::vector<unsigned char> scaled(image.w*image.h*4);
+                            for(unsigned y=0;y<image.h;++y)for(unsigned x=0;x<image.w;++x)
+                                std::memcpy(&scaled[(y*image.w+x)*4],&image.rgba[((y/factor)*t.width+x/factor)*4],4);
+                            image.rgba=std::move(scaled);
+                        }
+                    }
                     images.push_back(std::move(image));return;
                 }
             throw std::runtime_error("drag HUD texture absent: "+std::to_string(hash));
@@ -191,7 +243,7 @@ bool load_race_drag_hud(const std::filesystem::path& root,const std::string& car
                 }
                 if(object.name=="rpm_fill")name="3RDPERSONDRAG_RPMFILL";
                 if(name=="WHITE16X16")object.texture={kLapWhite.x,kLapWhite.y,kLapWhite.w,kLapWhite.h};
-                else {hash=bin_hash(name);texture(hash);}
+                else {hash=bin_hash(name);texture(hash,name);}
             }else object.font=name=="LCD_LET48"?2:name=="FONT_CONDUITMDITCTT38BI"?1:0;
             hashes[dial].push_back(hash);dials[dial]->push_back(std::move(object));
         }
@@ -303,7 +355,34 @@ void append_race_drag_hud(const RaceSession& world,const RaceHudAtlas& atlas,uns
     const bool lamp_visible=rpm>up-.95F*window;
     const auto& style=session.style();
     const auto* notice=style.notice();
+    const auto draw=[&](const RaceDragHudObject& o,const AtlasRect& texture,float x,float y,float w,float h) {
+        const auto& m=o.transform;
+        const float xs[]={x,x+w,x+w,x},ys[]={y,y,y+h,y+h};std::array<std::array<float,2>,4> corners{};
+        for(unsigned k=0;k<4;++k)corners[k]={ox+(m[4]+m[0]*xs[k]+m[2]*ys[k])*scale,oy+(m[5]+m[1]*xs[k]+m[3]*ys[k])*scale};
+        add_quad(frame,texture,corners,{o.color[0],o.color[1],o.color[2]},o.color[3]);
+    };
+    const auto draw_text=[&](const RaceDragHudObject& o,const char* text) {
+        float advance=0;for(const char* c=text;*c;++c)advance+=atlas.lap_fonts[o.font][unsigned(*c)].advance;
+        float x=(o.justification&2)?-advance:(o.justification&1)?-advance*.5F:0;
+        const float y=(o.justification&4)?-atlas.lap_font_heights[o.font]*.5F:
+                      (o.justification&8)?-atlas.lap_font_heights[o.font]:0.F;
+        for(const char* c=text;*c;++c) {
+            const auto& g=atlas.lap_fonts[o.font][unsigned(*c)];
+            if(g.width&&g.height)draw(o,{g.x,g.y,g.width+2,g.height+2},x+g.bearing_x,y+float(g.bearing_y),float(std::max(4,g.width)),float(g.height));
+            x+=g.advance;
+        }
+    };
+    // The measured drag text is centered with a constant scale. It is
+    // submitted before other elements of the same depth. Unlike circuit
+    // countdown, it does not pulse or use the sine fade.
+    const auto& cue=atlas.countdown;
+    const int active=race_countdown_value(session.timing_config(),session.timing());
+    bool pending=active && atlas.edition!=RaceHudEdition::pc && atlas.countdown_ready;
     for(const auto& authored:objects) {
+        if(pending && authored.depth<=cue.depth) {
+            draw_text(cue,active==4?"GO!":active==3?"3":active==2?"2":"1");
+            pending=false;
+        }
         if(countdown_only&&authored.name!="321_Go")continue;
         auto o=authored;const auto& name=o.name;
         if(name.compare(0,6,"Style_")==0||name.compare(0,3,"SP_")==0) {
@@ -381,14 +460,9 @@ void append_race_drag_hud(const RaceSession& world,const RaceHudAtlas& atlas,uns
         }
         if(name=="3rdperson_TurboDial")
             rotate(race_hud_turbo_rotation(session.turbo_pressure(),true)*.017453292519943295F);
-        const auto draw=[&](const AtlasRect& texture,float x,float y,float w,float h) {
-            const float xs[]={x,x+w,x+w,x},ys[]={y,y,y+h,y+h};std::array<std::array<float,2>,4> corners{};
-            for(unsigned k=0;k<4;++k)corners[k]={ox+(m[4]+m[0]*xs[k]+m[2]*ys[k])*scale,oy+(m[5]+m[1]*xs[k]+m[3]*ys[k])*scale};
-            add_quad(frame,texture,corners,{o.color[0],o.color[1],o.color[2]},o.color[3]);
-        };
         if(o.type==1) {
             const auto& t=o.texture;const unsigned q=frame.quads;
-            draw({t[0],t[1],t[2],t[3]},-o.width*.5F,-o.height*.5F,o.width,o.height);
+            draw(o,{t[0],t[1],t[2],t[3]},-o.width*.5F,-o.height*.5F,o.width,o.height);
             if(frame.quads>q)for(unsigned k=0;k<4;++k) {
                 auto& v=frame.vertices[q*4+k];
                 const float u=(k==0||k==3)?o.uv[0]:o.uv[2],vv=k<2?o.uv[1]:o.uv[3];
@@ -427,15 +501,7 @@ void append_race_drag_hud(const RaceSession& world,const RaceHudAtlas& atlas,uns
             } else if(name=="TurboPSI")std::snprintf(text,sizeof text,"Turbo");
             else if(name=="TurboPlus")std::snprintf(text,sizeof text,"+");
             else if(name=="TurboMinus")std::snprintf(text,sizeof text,"-");
-            float advance=0;for(const char* c=text;*c;++c)advance+=atlas.lap_fonts[o.font][unsigned(*c)].advance;
-            float x=(o.justification&2)?-advance:(o.justification&1)?-advance*.5F:0;
-            const float y=(o.justification&4)?-atlas.lap_font_heights[o.font]*.5F:
-                          (o.justification&8)?-atlas.lap_font_heights[o.font]:0.F;
-            for(const char* c=text;*c;++c) {
-                const auto& g=atlas.lap_fonts[o.font][unsigned(*c)];
-                if(g.width&&g.height)draw({g.x,g.y,g.width+2,g.height+2},x+g.bearing_x,y+float(g.bearing_y),float(std::max(4,g.width)),float(g.height));
-                x+=g.advance;
-            }
+            draw_text(o,text);
         }
     }
 }

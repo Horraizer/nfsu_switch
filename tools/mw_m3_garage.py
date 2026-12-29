@@ -16,6 +16,14 @@ from mw_m3_pack import align, leaves, models, parts, require, u32
 STYLES = (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 16, 17, 18, 26, 27,
           29, 30, 31, 32, 34, 36, 38, 40, 41, 42, 43, 44)
 SUPRA = '788d314f0e8f69df58cfe668416eaa0b01fe5266f7c809e21330edaf6110351c'
+# Exact geometry images emitted by the supported Underground converters.
+# Keep the carrier's own vertex attributes, topology and face winding.
+SUPRA_IMAGES = (
+    SUPRA,
+    'f32cd8692b04948a69ddda46c5065202e692abf0e55195084313372754070254',  # PS2
+    'e2dc95fa75843f236655b9d4b1815f4274285f5b60ae91e21d0af2ff6e4e60b1',  # GameCube
+    'd4a37f7407e0200c2c3f2ba64ad17bec1380fadcdbf4b84b9940705969031d57',  # Xbox
+)
 CARBON = (14, SILVER[1], SILVER[2])
 
 
@@ -23,7 +31,11 @@ def mw_wings(root):
     data = (root / 'CARS/SPOILER/GEOMETRY.BIN').read_bytes()
     require(hashlib.sha256(data).hexdigest() == INPUTS['SPOILER'], 'unknown spoiler bank')
     wings = {name: (vv, ii, groups) for name, vv, ii, groups in models(data, 'SPOILER')}
-    for number in STYLES:
+    yield from wing_styles(wings, STYLES)
+
+
+def wing_styles(wings, styles):
+    for number in styles:
         for suffix in ('', '_CF'):
             vv, ii, groups = wings.pop(f'SPOILER_STYLE{number:02d}{suffix}_A')
             v = np.frombuffer(vv, '<f4').reshape(-1, 9).copy()
@@ -50,8 +62,9 @@ def mw_wings(root):
 def ug_wings(root):
     # UG slot 11 is part of each car's geometry. Use the coupe carrier's
     # LOD A assets. The factory Supra wing is not an aftermarket part.
-    data = (root / 'Cars/SUPRA/GEOMETRY.BIN').read_bytes()
-    require(hashlib.sha256(data).hexdigest() == SUPRA, 'unknown UG carrier')
+    with (root / 'Cars/SUPRA/GEOMETRY.BIN').open('rb') as stream:
+        data = stream.read(6 * 1024 * 1024)
+    require(hashlib.sha256(data).hexdigest() in SUPRA_IMAGES, 'unknown UG carrier')
     wings = {}
     for tag, start, size in parts(data, 8, 8+u32(data, 4)):
         if tag != 0x80134010:
@@ -97,8 +110,12 @@ def ug_wings(root):
 def library(mw, ug):
     # 1..7 are stock-wing shells, 8..15 are bare lids. Store each of the
     # 80 optional wings once, independent of bumper and hood selection.
-    chunks = [b for _, b in build(mw, separate_wing=True)]
-    chunks.extend(mw_wings(mw))
+    return pack_library(build(mw, separate_wing=True), mw_wings(mw), ug)
+
+
+def pack_library(bodies, wings, ug):
+    chunks = [b for _, b in bodies]
+    chunks.extend(wings)
     chunks.extend(ug_wings(ug))
     require(len(chunks) == 95, 'missing parts')
     table = b''.join(struct.pack('<I', len(b)) + hashlib.sha256(b).digest() for b in chunks)

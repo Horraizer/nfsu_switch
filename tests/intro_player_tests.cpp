@@ -129,8 +129,48 @@ void rejects(const std::filesystem::path& path,const Bytes& b,bool audio=false) 
     catch(const std::exception&){failed=true;}
     require(failed,"corrupt movie accepted");
 }
+// Stop after the first authentic frame. The fake output above exercises
+// audio decoding and timing without sending samples to a physical device.
+void edition_movies(const std::string& root,bool gamecube) {
+    using namespace nfsu;
+    unsigned shown=0,omitted=0,played=0;
+    const auto poll=[&] {return shown?IntroControl::skip:IntroControl::continue_playback;};
+    const auto present=[&](const MovieFrame& f){
+        require(f.display_width==640 && f.display_height==480 && !f.yuv.empty(),"missing movie frame");
+        ++shown;
+    };
+    const auto verify=[&](const IntroResult& result,bool absent,const char* name){
+        if(!result.error.empty())throw std::runtime_error(std::string(name)+" "+result.error);
+        require(result.outcome==IntroOutcome::skipped && starts==stops && !result.movies_completed,name);
+        require(shown==(absent?0U:1U),name);
+        require(rendered.empty()==absent,name);
+        if(absent)++omitted;else ++played;
+        rendered.clear();shown=0;
+    };
+    verify(play_original_intro(root,poll,present),false,"boot");
+    verify(play_underground_prologue(root,poll,present),false,"prologue");
+    verify(play_underground_epilogue(root,poll,present),false,"epilogue");
+    for(const char* name:{"02_FAN_e.mad","04_GUM_s.mad","05_ENG.mad","06_SAM.mad","07_GOD.mad",
+                          "08_EDD.mad","09_GBE.mad","11_PNK.mad","12_BUD.mad","13_KIT.mad",
+                          "14_MUT.mad","15_DIK.mad","16_RES.mad","17_MET.mad","19_FIN.mad",
+                          "drift.mad","e3_title.mad","eng_drag.mad","PSA.mad"})
+        verify(play_career_movie(root,name,poll,present),false,name);
+    for(const char* name:{"04_GUM_e.mad","NASCAR.mad","THX_logo.mad"})
+        verify(play_career_movie(root,name,poll,present),gamecube,name);
+    require(play_career_movie(root,"missing.mad",poll,present).outcome==IntroOutcome::error,
+            "other missing movie accepted");
+    std::printf("PASS boot and career movie selection, %u decoded, %u absent\n",played,omitted);
 }
-int main() {
+}
+int main(int argc,char** argv) {
+    if(argc>1) {
+        try {
+            require(argc==4 && std::string(argv[2])=="--edition","expected ROOT --edition pc|ps|gc|xb");
+            const std::string edition=argv[3];
+            require(edition=="pc"||edition=="ps"||edition=="gc"||edition=="xb","unknown edition");
+            edition_movies(argv[1],edition=="gc");return 0;
+        } catch(const std::exception& e){std::fprintf(stderr,"FAIL %s\n",e.what());return 1;}
+    }
     const auto stamp=std::chrono::high_resolution_clock::now().time_since_epoch().count();
 #ifdef _WIN32
     const auto pid=_getpid();
@@ -272,6 +312,10 @@ int main() {
             require(r.outcome==nfsu::IntroOutcome::skipped&&starts==stops,"career movie active skip releases output");
             shown=0;r=nfsu::play_career_movie(dir.string(),name,[&]{return shown?nfsu::IntroControl::quit:nfsu::IntroControl::continue_playback;},[&](const nfsu::MovieFrame&){++shown;});
             require(r.outcome==nfsu::IntroOutcome::quit&&starts==stops,"career movie quit is not completion");
+        }
+        for(const char* name:{"04_GUM_e.mad","NASCAR.mad","THX_logo.mad"}) {
+            r=nfsu::play_career_movie(dir.string(),name,normal,noop);
+            require(r.outcome==nfsu::IntroOutcome::error && starts==stops,"unverified edition omitted a movie");
         }
         r=nfsu::play_career_movie(dir.string(),"../movie.mad",normal,noop);
         require(r.outcome==nfsu::IntroOutcome::error&&starts==stops,"career movie basename remains inside Movies");

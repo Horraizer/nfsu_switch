@@ -31,6 +31,9 @@ struct RenderTextureLimits {
     // a local copy; backing bytes/packs must live until after_source. Called
     // only for unblocked sources. False aborts with an empty result.
     std::function<bool(std::size_t, RenderTextureSource&, std::string&)> load_source;
+    // GPU world only. Keep a single palette and the indices when this
+    // reduces residency. The upload packet expands them to RGBA8.
+    bool retain_p8 = false;
 };
 
 // One parsed texture source. Every pack must have been parsed from exactly

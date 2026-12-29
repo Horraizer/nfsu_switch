@@ -1,7 +1,7 @@
 add_library(nfsu_intro_movie src/intro_movie.cpp src/intro_player.cpp)
 target_include_directories(nfsu_intro_movie PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_compile_features(nfsu_intro_movie PUBLIC cxx_std_17)
-target_link_libraries(nfsu_intro_movie PUBLIC nfsu_audio_output)
+target_link_libraries(nfsu_intro_movie PUBLIC nfsu_audio_output PRIVATE nfsu_sha256)
 nfsu_enable_warnings(nfsu_intro_movie)
 if(NOT NINTENDO_SWITCH AND NFSU_BUILD_TESTS)
     add_executable(nfsu_intro_movie_tests tests/intro_movie_tests.cpp)

@@ -1,4 +1,5 @@
 #include "nfsu/frontend.h"
+#include "frontend_banks.h"
 #include "nfsu/career_session.h"
 #include "nfsu/career_progress.h"
 #include "nfsu/fps_history.h"
@@ -208,7 +209,7 @@ Object decode_ui_object(const std::vector<unsigned char>& fng,std::size_t pos,bo
                 else if(!std::memcmp(tag,"SH",2) && size==4) o.language=dword(v);
                 else if(!std::memcmp(tag,"Sj",2) && size==4) o.justification=dword(v);
                 else if(!std::memcmp(tag,"Sw",2) && size==4) o.wrap_width=dword(v);
-                else if(!std::memcmp(tag,"St",2)) {for(unsigned i=0;i+1<size && word(v+i);i+=2) {if(word(v+i)>126) throw std::runtime_error("non-ASCII menu label");o.text+=char(word(v+i));}}
+                else if(!std::memcmp(tag,"St",2)) {for(unsigned i=0;i+1<size && word(v+i);i+=2) {if(word(v+i)==0xffa9){o.text+="(c)";continue;}if(word(v+i)>126) throw std::runtime_error("non-ASCII menu label");o.text+=char(word(v+i));}}
                 else if(!std::memcmp(tag,"SA",2) && size>=64) {
                     for(unsigned i=0;i<4;++i) o.color[i]=dword(v+i*4);
                     o.x=real(v+28);o.y=real(v+32);o.z=real(v+36);o.qx=real(v+40);o.qy=real(v+44);o.qz=real(v+48);o.qw=real(v+52);
@@ -524,7 +525,26 @@ struct RaceLoadingArt::Impl {
     std::array<Object,2> tip_lines;
     Image tip_texture,tip_font_image;
     RaceLapHudFont tip_font;
-    bool tip_ready=false;
+    bool tip_ready=false,console=false;
+    Object loading_text;
+    RaceLapHudFont loading_font;
+    Image loading_font_image;
+    Object indicator(double seconds) const {
+        auto o=sprites[2];
+        const auto period=console&&tip_ready?800:1600;
+        const unsigned tick=std::isfinite(seconds)&&seconds>0?
+            static_cast<unsigned>(std::fmod(seconds*1200,period)):0;
+        if(console&&tip_ready) {
+            // Loading.fng's LoadingBlinker Init alpha keys.
+            o.color[3]=tick<=360?255:tick>=480?0:255*(480-tick)/120;
+        } else {
+            // The same Move deltas, relative to each bank's authored origin.
+            const unsigned slot=std::min(3U,tick/400),local=tick%400;
+            if(!console){o.x=-37.F;o.z=-1;}
+            o.x+=37.F*float(slot)+(slot<3&&local>380?37.F*float(local-380)/20.F:0.F);
+        }
+        return o;
+    }
     std::vector<unsigned char> background;
     unsigned cached_width=0,cached_height=0;
     bool ready=false;
@@ -536,21 +556,29 @@ bool RaceLoadingArt::load(const std::filesystem::path& root,std::string& error,u
     try {
         std::vector<unsigned char> global,a;std::vector<RaceTableIssue> issues;
         RaceTableLimits limits;limits.max_file_size=32*1024*1024;limits.max_image_size=32*1024*1024;
-        if(!load_race_image(root/"Global/GLOBALB.BUN",global,issues,limits) ||
-           sha256_hex(sha256(global.data(),global.size()))!="39DF38FAC2BE7CA0F0D0A92E0113CAAEDA5B1C60E14436C612B3D0874AFC8DB9")
-            throw std::runtime_error("loading artwork global identity mismatch");
-        if(!load_race_image(root/"Global/GLOBALA.BUN",a,issues,limits) ||
-           sha256_hex(sha256(a.data(),a.size()))!="1502D9305F37E51503D4C4E57CAE32890059497AC450FEEE6D72B50323568953")
+        if(!load_race_image(root/"Global/GLOBALB.BUN",global,issues,limits))
+            throw std::runtime_error("loading artwork global unreadable");
+        const frontend_banks::Layout layout{frontend_banks::identify(global,frontend_banks::globals)};
+        if(!load_race_image(root/"Global/GLOBALA.BUN",a,issues,limits) || !layout.matches(a,frontend_banks::fonts))
             throw std::runtime_error("loading sprite pack identity mismatch");
-        const char* names[]={"PC_LOAD","CHROMEGENERIC_LOADINGBAR","GENERIC_LOADING_BAR2"};
+        out.console=layout.console();
+        const bool boot=out.console&&!tip_id;
+        const bool tips=out.console&&tip_id;
+        const char* names[]={out.console?"NFSU_LOGO_CHROME":"PC_LOAD",
+                             tips?"WHITE16X16":"CHROMEGENERIC_LOADINGBAR",
+                             tips?"WHITE16X16":"GENERIC_LOADING_BAR2"};
         for(unsigned i=0;i<3;++i)if(!texture(global,bin_hash(names[i]),out.textures[i],error) &&
                                    !texture(a,bin_hash(names[i]),out.textures[i],error))
             throw std::runtime_error(std::string("loading sprite absent: ")+names[i]);
-        load_enhanced_art(root,bin_hash(names[0]),out.textures[0]);
-        // PC_Loading.fng in authenticated GLOBALB, including the authored
-        // retail tip group, picture and two message fields.
-        const auto first=global.begin()+0x230208;
-        std::vector<unsigned char> fng(first,first+8+0x56a8);
+        if(!out.console)load_enhanced_art(root,bin_hash(names[0]),out.textures[0]);
+        // The console generic indicator lives in GLOBALA's Loading_Boot.
+        // Its in-race tips use GLOBALB's separate Loading page and blinker.
+        const auto& bank=boot?a:global;
+        const auto at=layout.package(boot?0x21538:0x230208);
+        if(at+8>bank.size() || dword(bank.data()+at+4)>bank.size()-at-8)
+            throw std::runtime_error("loading package bounds");
+        const auto first=bank.begin()+at;
+        std::vector<unsigned char> fng(first,first+8+dword(bank.data()+at+4));
         unsigned found=0,tip_found=0;
         for(std::size_t pos=0;pos+16<=fng.size();++pos) {
             if(std::memcmp(fng.data()+pos,"FOb\xEA",4))continue;
@@ -561,27 +589,37 @@ bool RaceLoadingArt::load(const std::filesystem::path& root,std::string& error,u
             std::vector<unsigned char> object(fng.begin()+pos,fng.begin()+pos+16+n);
             const unsigned clipped=n+8;std::memcpy(object.data()+4,&clipped,4);
             const auto o=decode_ui_object(object,0);
-            if(o.name=="Generic_Loading_Group"){out.group=o;found|=1;}
+            if(o.name==(tips?"Group(91)":"Generic_Loading_Group")){out.group=o;found|=1;}
+            if(tips && o.name=="LoadingText"){out.loading_text=o;tip_found|=16;}
             if(tip_id) {
                 if(o.name=="Game_Tips"){out.tip_group=o;tip_found|=1;}
                 else if(o.name=="GAME_TIP_IMAGE"){out.tip_image=o;tip_found|=2;}
                 else if(o.name=="DragBlurb_A"){out.tip_lines[0]=o;tip_found|=4;}
                 else if(o.name=="DragBlurb_B"){out.tip_lines[1]=o;tip_found|=8;}
             }
-            for(unsigned i=0;i<3;++i)if(o.name==(i==0?"PC_load":i==1?"ChromeGeneric_LoadingBar":"generic_loading_bar")) {
-                out.sprites[i]=o;found|=2U<<i;
-            }
+            if(o.name==(out.console?"NFSU_logo_chrome":"PC_load")){out.sprites[0]=o;found|=2;}
+            if(tips ? (o.name=="LoadingBack" && o.parent==out.group.id) : o.name=="ChromeGeneric_LoadingBar")
+                {out.sprites[1]=o;found|=4;}
+            if(o.name==(tips?"LoadingBlinker":"generic_loading_bar")){out.sprites[2]=o;found|=8;}
             pos+=7+outer;
         }
         if(found!=15)throw std::runtime_error("original generic loading objects absent");
         if(tip_id) {
             const auto tip=std::find_if(std::begin(loading_tips),std::end(loading_tips),[&](const auto& t){return t.id==tip_id;});
-            if(tip==std::end(loading_tips)||tip_found!=15)throw std::runtime_error("original loading tip absent");
+            if(tip==std::end(loading_tips)||tip_found!=(tips?31U:15U))throw std::runtime_error("original loading tip absent");
             std::vector<unsigned char> language,language_textures;
             if(!load_race_image(root/"Languages/English.bin",language,issues,limits)||
                !load_race_image(root/"Languages/LanguageTextures.bin",language_textures,issues,limits))
                 throw std::runtime_error("loading tip language input unreadable");
             unsigned font_hash=0;
+            if(tips) {
+                if(!layout.matches(language,frontend_banks::english) ||
+                   !layout.matches(language_textures,frontend_banks::language_textures))
+                    throw std::runtime_error("loading language bank mismatch");
+                read_ui_font(a,"conduitmditc_tt21i",out.loading_font,font_hash);
+                if(!texture(a,font_hash,out.loading_font_image,error))
+                    throw std::runtime_error("loading label atlas absent");
+            }
             read_ui_font(language,"conduitmditc_tt14i",out.tip_font,font_hash);
             if(!texture(language_textures,font_hash,out.tip_font_image,error))
                 throw std::runtime_error("loading tip font image absent");
@@ -611,10 +649,16 @@ void RaceLoadingArt::draw(ScreenImage image,double seconds,bool cached)const {
     const auto background=[&](ScreenImage base) {
         fill_screen_rect(base,0,0,base.width,base.height,{0,0,0,255});
         for(unsigned i=0;i<2;++i) {
-            const auto& o=p.sprites[i];const auto m=combine(i?parent:Transform{},o,false);
-            quad(Canvas{base},p.textures[i],m,-o.w/2,-o.h/2,o.w,o.h,o.uv,o.color);
+            const auto& o=p.sprites[i];
+            const auto m=combine(i||p.console?(i||!p.tip_ready?parent:combine({},p.tip_group,true)):Transform{},o,false);
+            quad(Canvas{base},p.textures[i],m,-o.w/2,-o.h/2,o.w,o.h,o.uv,o.color,
+                 o.type==9?&o.corner_colors:nullptr);
         }
         if(p.tip_ready) {
+            if(p.console) {
+                const auto& o=p.loading_text;
+                draw_ui_text(Canvas{base},o,combine(parent,o,true),o.text,o.color,p.loading_font,p.loading_font_image);
+            }
             const auto group=combine({},p.tip_group,true);
             if(!p.tip_texture.rgba.empty()) {
                 const auto& o=p.tip_image;
@@ -668,13 +712,7 @@ void RaceLoadingArt::draw(ScreenImage image,double seconds,bool cached)const {
         for(unsigned y=0;y<image.height;++y)
             std::memcpy(image.pixels+std::size_t(y)*image.stride,p.background.data()+std::size_t(y)*row_bytes,row_bytes);
     }
-    auto o=p.sprites[2];
-    // Authored Move FI/Kd (1200Hz,1600-tick repeat), chained by Init.
-    // Activity indicator, not a percentage of file loading completion.
-    const unsigned tick=std::isfinite(seconds)&&seconds>0?
-        static_cast<unsigned>(std::fmod(seconds*1200,1600)):0;
-    const unsigned slot=std::min(3U,tick/400),local=tick%400;
-    o.x=-37.F+37.F*float(slot)+(slot<3&&local>380?37.F*float(local-380)/20.F:0.F);o.z=-1;
+    const auto o=p.indicator(seconds);
     const auto m=combine(parent,o,false);
     quad(Canvas{image},p.textures[2],m,-o.w/2,-o.h/2,o.w,o.h,o.uv,o.color);
 }
@@ -725,14 +763,8 @@ void RaceLoadingArt::record(unsigned width,unsigned height,double seconds,Fronte
     quad(target,p.black,{},-320,-240,640,480,{{0,0,1,1}},{{255,255,255,255}});
     const auto parent=combine({},p.group,true);
     for(unsigned i=0;i<3;++i) {
-        auto o=p.sprites[i];
-        if(i==2) {
-            const unsigned tick=std::isfinite(seconds)&&seconds>0?
-                static_cast<unsigned>(std::fmod(seconds*1200,1600)):0;
-            const unsigned slot=std::min(3U,tick/400),local=tick%400;
-            o.x=-37.F+37.F*float(slot)+(slot<3&&local>380?37.F*float(local-380)/20.F:0.F);o.z=-1;
-        }
-        const auto m=combine(i?parent:Transform{},o,false);
+        const auto o=i==2?p.indicator(seconds):p.sprites[i];
+        const auto m=combine(i||p.console?parent:Transform{},o,false);
         quad(target,p.textures[i],m,-o.w/2,-o.h/2,o.w,o.h,o.uv,o.color);
     }
 }
@@ -743,6 +775,7 @@ struct DialogArt {
     std::vector<unsigned> resources;
 };
 struct FrontendArt::Impl {
+    frontend_banks::Layout layout;
     Image background,startup_splash;
     std::vector<unsigned char> splash_prompt_script;
     Object splash_picture,splash_prompt;
@@ -1041,11 +1074,11 @@ bool FrontendArt::load_assets(const std::filesystem::path& root,std::string& err
             issues.clear();if(!load_race_image(root/name,bytes,issues,limits)) throw std::runtime_error(std::string(name)+": unreadable frontend input");
         };
         read_image("FrontEnd/FrontB.lzc",front);
-        if(sha256_hex(sha256(front.data(),front.size()))!="94A714D1E8E3BEF7F77AEDCEE4FDC6350E285B06059B92D392687710E64E5D77") throw std::runtime_error("frontend identity mismatch");
+        out.layout.edition=frontend_banks::identify(front,frontend_banks::fronts);
         // The exact installed MU_Main_PC compressed package, authenticated by
         // its enclosing image. Decompression is bounded by load_race_image's
         // shared in-memory image decoder.
-        constexpr std::size_t off=0xbec98c;
+        const auto off=out.layout.package(0xbec98c);
         if(front.size()<off+16 || std::memcmp(front.data()+off,"JDLZ",4)) throw std::runtime_error("main menu FNG absent");
         std::vector<unsigned char> fng;std::size_t unused=0;
         if(!jdlz_decompress(front.data()+off,dword(front.data()+off+12),16*1024*1024,fng,unused,error)) throw std::runtime_error("main menu FNG decode failed");
@@ -1055,12 +1088,14 @@ bool FrontendArt::load_assets(const std::filesystem::path& root,std::string& err
             Object o=decode_ui_object(fng,pos);
             out.objects.push_back(std::move(o));pos+=15+n;
         }
-        if(out.objects.size()!=161) throw std::runtime_error("main menu object count changed");
+        // Console MU_Main_PC omits the obsolete next_tag mouse object.
+        if(out.objects.size()!=(out.layout.console()?160U:161U)) throw std::runtime_error("main menu object count changed");
         read_image("Global/GLOBALB.BUN",global);
-        if(sha256_hex(sha256(global.data(),global.size()))!="39DF38FAC2BE7CA0F0D0A92E0113CAAEDA5B1C60E14436C612B3D0874AFC8DB9") throw std::runtime_error("original global frontend identity mismatch");
+        if(!out.layout.matches(global,frontend_banks::globals)) throw std::runtime_error("original global frontend identity mismatch");
         // Authenticated uncompressed Chyron.fng object package in GLOBALB.
         // Its resource list binds font0, EA logo1, White16x16=2,45Corner=3.
-        for(std::size_t pos=0x23912c;pos<0x23b640;) {
+        const auto chyron=out.layout.package(0x238c08);
+        for(std::size_t pos=chyron+0x524;pos<chyron+0x2a38;) {
             if(pos+16>global.size() || std::memcmp(global.data()+pos,"FOb\xEA",4))
                 throw std::runtime_error("original Chyron object package absent");
             const auto outer=dword(global.data()+pos+4);
@@ -1068,7 +1103,10 @@ bool FrontendArt::load_assets(const std::filesystem::path& root,std::string& err
         }
         read_image("Global/GLOBALA.BUN",font_global);
         read_image("Languages/English.bin",language);read_image("Languages/LanguageTextures.bin",language_textures);
-        if(sha256_hex(sha256(font_global.data(),font_global.size()))!="1502D9305F37E51503D4C4E57CAE32890059497AC450FEEE6D72B50323568953") throw std::runtime_error("original global font identity mismatch");
+        if(!out.layout.matches(font_global,frontend_banks::fonts)) throw std::runtime_error("original global font identity mismatch");
+        if(out.layout.console() && (!out.layout.matches(language,frontend_banks::english) ||
+           !out.layout.matches(language_textures,frontend_banks::language_textures)))
+            throw std::runtime_error("frontend language bank mismatch");
         read_ui_font(font_global,"conduitmditc_tt21i",out.large,out.large_hash);
         read_ui_font(language,"conduitmditc_tt14i",out.small,out.small_hash);
         for(unsigned hash:{out.large_hash,out.small_hash,0xe2a5c626U,0x1abedeb1U,0x1f3bdb88U,0x868a1fcfU,bin_hash("NFSU_LOGO"),bin_hash("ARROW3"),bin_hash("CIRCLE"),0x5ed3f261U}) {
@@ -1171,11 +1209,11 @@ bool FrontendArt::load_post_race(const std::filesystem::path& root,std::string& 
         if(impl_->textures.empty())throw std::runtime_error("post-race needs resident frontend fonts");
         std::vector<unsigned char> image;std::vector<RaceTableIssue> issues;
         if(!load_race_image(root/"Global/INGAMEB.BUN",image,issues) ||
-           sha256_hex(sha256(image.data(),image.size()))!="044724AB4C167831587E80F29961A1E7D8404C9DD5266533F3563C555A997299")
+           !impl_->layout.matches(image,frontend_banks::ingame))
             throw std::runtime_error("post-race input identity mismatch");
         std::vector<unsigned char> language;
         if(!load_race_image(root/"Languages/English.bin",language,issues) ||
-           sha256_hex(sha256(language.data(),language.size()))!="6CBAB64235523149B95966B1844CDCA9FB858744126F8D9AD10E72C921AB8790")
+           !impl_->layout.matches(language,frontend_banks::english))
             throw std::runtime_error("post-race language identity mismatch");
         const auto label=[&](unsigned hash,const std::string& fallback) {
             const auto count=dword(language.data()+12),table=8+dword(language.data()+16),strings=8+dword(language.data()+20);
@@ -1192,7 +1230,7 @@ bool FrontendArt::load_post_race(const std::filesystem::path& root,std::string& 
         std::array<std::map<unsigned,std::vector<unsigned char>>,5> scripts;
         const std::size_t offsets[]={0x164f0c,0x16368c,0x161e0c,0x16708c,0x16670c};
         for(unsigned page=0;page<5;++page) {
-            const auto at=offsets[page];std::vector<unsigned char> fng;std::size_t used=0;
+            const auto at=impl_->layout.package(offsets[page]);std::vector<unsigned char> fng;std::size_t used=0;
             if(!jdlz_decompress(image.data()+at,dword(image.data()+at+12),1024*1024,fng,used,error))
                 throw std::runtime_error("post-race FNG decode failed");
             for(std::size_t pos=0;pos+16<=fng.size();++pos) {
@@ -1202,6 +1240,8 @@ bool FrontendArt::load_post_race(const std::filesystem::path& root,std::string& 
                 std::vector<unsigned char> bytes(fng.begin()+pos,fng.begin()+pos+16+n);
                 const unsigned clipped=n+8;std::memcpy(bytes.data()+4,&clipped,4);
                 auto o=decode_ui_object(bytes,0);
+                // Console PostRaceMenu orders the resources small, large, white.
+                if(!page && impl_->layout.console() && o.resource<3)o.resource=(o.resource+2)%3;
                 const auto* script=fng.data()+pos+16+n;const auto length=outer-n-8;
                 scripts[page][o.id]=std::vector<unsigned char>(script,script+length);
                 post_state(o,script,length,"Init");
@@ -1220,7 +1260,8 @@ bool FrontendArt::load_post_race(const std::filesystem::path& root,std::string& 
         }
         if(pages[0].size()<12 || pages[1].size()<80 || pages[2].size()<80 || pages[3].size()<40 || pages[4].size()<16)throw std::runtime_error("post-race objects absent");
         std::vector<unsigned char> global;
-        if(!load_race_image(root/"Global/GLOBALB.BUN",global,issues))throw std::runtime_error("style threshold input unreadable");
+        if(!load_race_image(root/"Global/GLOBALB.BUN",global,issues) || !impl_->layout.matches(global,frontend_banks::globals))
+            throw std::runtime_error("style threshold input mismatch");
         std::vector<unsigned> thresholds;
         for(std::size_t at=0;at+8<=global.size();) {
             const auto kind=dword(global.data()+at),size=dword(global.data()+at+4);
@@ -1234,9 +1275,13 @@ bool FrontendArt::load_post_race(const std::filesystem::path& root,std::string& 
         }
         if(thresholds.empty())throw std::runtime_error("style reward thresholds missing");
         impl_->style_thresholds=std::move(thresholds);
-        impl_->dialogs[0]=read_dialog(image,0x175e0c,{0xe2a5c626U,impl_->large_hash,impl_->small_hash},label,error);
-        impl_->dialogs[1]=read_dialog(image,0x173b0c,{0xe2a5c626U,0x1abedeb1U,bin_hash("NFSU_LOGO"),impl_->large_hash},label,error);
-        impl_->dialogs[3]=read_dialog(image,0x16828c,{impl_->large_hash,0xe2a5c626U,0x1abedeb1U,bin_hash("NFSU_LOGO")},label,error);
+        std::vector<unsigned> pause={0xe2a5c626U,impl_->large_hash,impl_->small_hash};
+        if(impl_->layout.console())pause.insert(pause.begin()+2,0x1abedeb1U);
+        impl_->dialogs[0]=read_dialog(image,impl_->layout.package(0x175e0c),std::move(pause),label,error);
+        impl_->dialogs[1]=read_dialog(image,impl_->layout.package(0x173b0c),{0xe2a5c626U,0x1abedeb1U,bin_hash("NFSU_LOGO"),impl_->large_hash},label,error);
+        auto confirm=impl_->dialogs[1].resources;
+        if(!impl_->layout.console())std::rotate(confirm.begin(),confirm.end()-1,confirm.end());
+        impl_->dialogs[3]=read_dialog(image,impl_->layout.package(0x16828c),std::move(confirm),label,error);
         impl_->post_objects=std::move(pages);impl_->post_scripts=std::move(scripts);error.clear();return true;
     }catch(const std::exception& e){error=e.what();return false;}
 }
@@ -1254,6 +1299,7 @@ bool FrontendArt::prepare_song_card(FrontendArt& target,unsigned width,std::stri
     try {
         if(this==&target)throw std::runtime_error("EA Trax target must be independent");
         auto next=std::make_unique<Impl>();
+        next->layout=impl_->layout;
         impl_->copy_song_card_to(*next);
         next->pack_atlas(true,width);
         target.impl_=std::move(next);error.clear();return true;
@@ -1265,6 +1311,7 @@ bool FrontendArt::prepare_post_race(FrontendArt& target,std::string& error,bool 
         for(const auto& page:impl_->post_objects)
             if(page.empty())throw std::runtime_error("post-race objects not loaded");
         auto next=std::make_unique<Impl>();
+        next->layout=impl_->layout;
         next->large=impl_->large;next->small=impl_->small;
         next->large_hash=impl_->large_hash;next->small_hash=impl_->small_hash;
         for(unsigned i=0;i<4;++i)next->dialogs[i]=impl_->dialogs[i];

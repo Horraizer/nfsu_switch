@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <map>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -354,6 +355,37 @@ constexpr RetailFile kRetailFiles[] = {
 };
 
 constexpr std::size_t kRetailFileCount = sizeof(kRetailFiles) / sizeof(kRetailFiles[0]);
+
+// Every set contains GLOBALB.BUN. Its size identifies a candidate only.
+// The ordinary size and SHA-256 checks still apply to every file in it.
+constexpr std::size_t kGlobalIndex = 7;
+struct ConsoleFile {
+    const char* path;
+    std::uint64_t size;
+    const char* sha256;
+};
+using ConsoleEdition = ConsoleFile[kRetailFileCount];
+
+#include "console_asset_pins.inc"
+
+constexpr const ConsoleEdition* kConsoleEditions[] = {&kPs2Files, &kGameCubeFiles, &kXboxFiles};
+
+constexpr bool matching_file_tables() {
+    if (std::string_view(kRetailFiles[kGlobalIndex].path) != "Global/GLOBALB.BUN") return false;
+    for (const auto* edition : kConsoleEditions) {
+        for (std::size_t i = 0; i < kRetailFileCount; ++i) {
+            const char* path = (*edition)[i].path;
+            if (!path || std::string_view(path) != kRetailFiles[i].path) return false;
+        }
+        const auto size = (*edition)[kGlobalIndex].size;
+        if (size == kRetailFiles[kGlobalIndex].size) return false;
+        for (const auto* other : kConsoleEditions) {
+            if (edition != other && size == (*other)[kGlobalIndex].size) return false;
+        }
+    }
+    return true;
+}
+static_assert(matching_file_tables(), "asset tables need matching paths and distinct GLOBALB sizes");
 
 struct RetailSet {
     const char* name;
@@ -798,22 +830,57 @@ std::vector<std::string> retail_asset_manifest_names() {
     return names;
 }
 
-bool retail_asset_manifest(const std::string& name, AssetManifest& manifest) {
+static bool build_manifest(const std::string& name, const ConsoleEdition* edition,
+                           AssetManifest& manifest) {
     for (const RetailSet& set : retail_sets()) {
         if (name == set.name) {
             AssetManifest out;
             out.name = set.name;
             out.title = set.title;
+            out.normalized_console = edition != nullptr;
             for (const std::size_t index : set.files) {
                 if (index >= kRetailFileCount) {
                     return false;
                 }
                 const RetailFile& file = kRetailFiles[index];
-                out.files.push_back(AssetFile{file.path, file.size, file.sha256, file.purpose});
+                if (edition) {
+                    const ConsoleFile& pin = (*edition)[index];
+                    out.files.push_back(AssetFile{file.path, pin.size, pin.sha256, file.purpose});
+                } else {
+                    out.files.push_back(AssetFile{file.path, file.size, file.sha256, file.purpose});
+                }
             }
             manifest = std::move(out);
             return true;
         }
+    }
+    return false;
+}
+
+bool retail_asset_manifest(const std::string& name, AssetManifest& manifest) {
+    return build_manifest(name, nullptr, manifest);
+}
+
+bool installed_asset_manifest(FileSystemService& files, const fs::path& root,
+                              const std::string& name, AssetManifest& manifest) {
+    const auto global = resolve_asset_path(files, root, kRetailFiles[kGlobalIndex].path);
+    std::uint64_t size = 0;
+    std::string reason;
+    if (global.lookup == AssetLookup::found && files.file_size(global.path, size, reason)) {
+        for (const auto* edition : kConsoleEditions) {
+            if (size == (*edition)[kGlobalIndex].size) return build_manifest(name, edition, manifest);
+        }
+    }
+    return retail_asset_manifest(name, manifest);
+}
+
+bool asset_manifest_for_global(const std::string& name, const std::string& global_sha256,
+                               AssetManifest& manifest) {
+    if (global_sha256 == kRetailFiles[kGlobalIndex].sha256)
+        return retail_asset_manifest(name, manifest);
+    for (const auto* edition : kConsoleEditions) {
+        if (global_sha256 == (*edition)[kGlobalIndex].sha256)
+            return build_manifest(name, edition, manifest);
     }
     return false;
 }
@@ -1283,13 +1350,13 @@ AssetConfig load_asset_config(
     return config;
 }
 
-ConsoleAssetCheck run_console_asset_check(
+static ConsoleAssetCheck check_configured_install(
     FileSystemService& files,
-    const ConsoleAssetSetup& setup,
+    AssetConfig selected,
     const AssetManifest& manifest,
     AssetCheckObserver* observer) {
     ConsoleAssetCheck result;
-    result.config = load_asset_config(files, setup.sd_root, setup.config, setup.default_root);
+    result.config = std::move(selected);
     const AssetConfig& config = result.config;
     switch (config.state) {
     case AssetConfigState::absent:
@@ -1328,6 +1395,30 @@ ConsoleAssetCheck run_console_asset_check(
         result.lines.push_back(std::move(line));
     }
     return result;
+}
+
+ConsoleAssetCheck run_console_asset_check(
+    FileSystemService& files,
+    const ConsoleAssetSetup& setup,
+    const AssetManifest& manifest,
+    AssetCheckObserver* observer) {
+    auto config = load_asset_config(files, setup.sd_root, setup.config, setup.default_root);
+    return check_configured_install(files, std::move(config), manifest, observer);
+}
+
+ConsoleAssetCheck run_console_first_lap_check(
+    FileSystemService& files,
+    const ConsoleAssetSetup& setup,
+    AssetCheckObserver* observer) {
+    auto config = load_asset_config(files, setup.sd_root, setup.config, setup.default_root);
+    AssetManifest manifest;
+    // On refusal keep the default file list for the error screen. Never
+    // access an install until its root has been resolved successfully.
+    if (config.state == AssetConfigState::refused)
+        retail_asset_manifest("first-lap", manifest);
+    else
+        installed_asset_manifest(files, config.root, "first-lap", manifest);
+    return check_configured_install(files, std::move(config), manifest, observer);
 }
 
 } // namespace nfsu

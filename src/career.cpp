@@ -15,11 +15,43 @@
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <iterator>
 #include <limits>
 #include <sstream>
 #include <stdexcept>
 
 namespace nfsu { namespace {
+// Each identity describes one complete set of decoded images. The three
+// console sets use the builder's PC 1.4 drive-split conversion. Texture
+// repacking and relocation make their full GLOBALB hashes distinct.
+struct CareerBankSet {
+    const char* front;
+    const char* global;
+    const char* language;
+};
+constexpr CareerBankSet career_bank_sets[] = {
+    { // PC 1.4 USA
+        "94A714D1E8E3BEF7F77AEDCEE4FDC6350E285B06059B92D392687710E64E5D77",
+        "39DF38FAC2BE7CA0F0D0A92E0113CAAEDA5B1C60E14436C612B3D0874AFC8DB9",
+        "6CBAB64235523149B95966B1844CDCA9FB858744126F8D9AD10E72C921AB8790"
+    },
+    { // PS2 USA
+        "E3E6F4F75AE15807E385F2605B9D882B84300B3633C311CC0123D4F4F53C69A3",
+        "C21B329A28769429EA902E1701E457BF41B5C254FFD04B24504F6F939C183766",
+        "8D763EB34C11E4102E4154F9698A15DC370340FB373BEC07170C2890412AD239"
+    },
+    { // GameCube USA
+        "520C0AC181EA994C450A615633673244CA5B275E6270168E72F62FDE4C8E40DE",
+        "511DCC2D6D751F313A3A82FCEB6F21EDC5E686FD0CE75E0C085C8B1B953EA6E5",
+        "8FD01792A4CBA44D5BA9438E198B0C95C3C97F7FAE1F0410A0CDF833597B56A6"
+    },
+    { // Xbox
+        "5828D7F2804C96ABA97EC72C8ED528250734DFC78359F3850D7696084E705AD8",
+        "8D10EC79C7620FECC0113112E9BCE5C3606FA062EDB4766FAF7E905FE63B78A2",
+        "D712F4AA157BB3AE0EEF7094FC9B6ECB3F1190D5CD8E09C7BB3BCFD1A582C968"
+    },
+};
+
 unsigned u32(const unsigned char* p) {
     return unsigned(p[0])|(unsigned(p[1])<<8)|(unsigned(p[2])<<16)|(unsigned(p[3])<<24);
 }
@@ -68,8 +100,11 @@ bool CareerCatalog::load(const std::filesystem::path& root,std::string& error) {
         if(!load_race_image(root/"Global/GLOBALB.BUN",global,issues))return refuse(error,"career car table unavailable");
         const auto cars=parse_car_type_table(global.data(),global.size());
         if(!cars.ok())return refuse(error,"career car table malformed");
-        if(sha256_hex(sha256(image.data(),image.size()))!="94A714D1E8E3BEF7F77AEDCEE4FDC6350E285B06059B92D392687710E64E5D77" ||
-           sha256_hex(sha256(global.data(),global.size()))!="39DF38FAC2BE7CA0F0D0A92E0113CAAEDA5B1C60E14436C612B3D0874AFC8DB9")
+        const auto front_hash=sha256_hex(sha256(image.data(),image.size()));
+        const auto global_hash=sha256_hex(sha256(global.data(),global.size()));
+        const auto match=std::find_if(std::begin(career_bank_sets),std::end(career_bank_sets),
+            [&](const CareerBankSet& set){return front_hash==set.front && global_hash==set.global;});
+        if(match==std::end(career_bank_sets))
             return refuse(error,"career retail identity mismatch");
         const auto info_tracks=parse_track_info_table(global.data(),global.size());
         if(!info_tracks.ok())return refuse(error,"career statistics track table unavailable");
@@ -154,7 +189,7 @@ bool CareerCatalog::load(const std::filesystem::path& root,std::string& error) {
         //not extra cash. Kind4 exits without a message in49E676.
         std::vector<unsigned char> language;
         if(!load_race_image(root/"Languages/English.bin",language,issues) ||
-           sha256_hex(sha256(language.data(),language.size()))!="6CBAB64235523149B95966B1844CDCA9FB858744126F8D9AD10E72C921AB8790")
+           sha256_hex(sha256(language.data(),language.size()))!=match->language)
             return refuse(error,"career reward language identity mismatch");
         const std::size_t count_strings=u32(language.data()+12),table_strings=8+u32(language.data()+16),strings=8+u32(language.data()+20);
         if(table_strings>language.size()||count_strings>(language.size()-table_strings)/8||strings>language.size())
@@ -276,8 +311,9 @@ bool CareerCatalog::load(const std::filesystem::path& root,std::string& error) {
         }
         // Keep the optional addon out of the retail car and reward tables.
         // Only Quick Race and a separately validated NG+ profile can select it.
-        if(m3_pack_available(root)) {
-            next.m3_garage_=m3_garage(root);
+        const auto addon=inspect_m3_addon(root);
+        if(addon.available) {
+            next.m3_garage_=addon.garage;
             StockParts stock;
             if(!select_stock_parts(next.tuning_.parts(),kM3Carrier,stock,error))return false;
             CareerBonusCar bonus;

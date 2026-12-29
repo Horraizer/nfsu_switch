@@ -8,6 +8,8 @@
 
 namespace nfsu {
 
+enum class RaceHudEdition { pc, ps2, gamecube, xbox };
+
 using MapPoint = std::array<float, 2>;
 // Metadata only. No texture pixels, GPU binding, sampler or display default.
 struct MinimapResource {
@@ -20,6 +22,7 @@ struct MinimapResource {
     std::uint8_t alpha_test = 0, alpha_blend = 0;
     float offset_x = 0, offset_y = 0, world_span = 0;
     std::uint16_t rotation = 0, start_angle = 0, finish_angle = 0;
+    RaceHudEdition edition = RaceHudEdition::pc;
 };
 bool load_minimap_resource(const std::filesystem::path& retail,
                            MinimapResource& out, std::string& error, unsigned track=1003);

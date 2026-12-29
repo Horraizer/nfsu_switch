@@ -21,7 +21,7 @@ struct GeometryReport;
 // source/pack/record provenance is carried as opaque metadata. See
 // docs/RENDERER.md.
 
-enum class RenderTextureStorage { rgba8, dxt1, dxt3 };
+enum class RenderTextureStorage { rgba8, dxt1, dxt3, p8 };
 
 // Original TextureInfo +52/+58..60 UV transform (40F599,40EC20,40EC90).
 // Rates and offsets retain signed fixed-point source values.
@@ -52,6 +52,9 @@ struct RenderTexture {
     std::uint32_t mip_count = 1; // Authored levels, tightly concatenated.
     std::vector<unsigned char> rgba;
     RenderTextureStorage storage = RenderTextureStorage::rgba8;
+    // P8 stores one BGRA palette followed by the indices of all retained
+    // levels. Its upload shape is RGBA8, while its CPU cost is blocks.size().
+    static constexpr std::size_t palette_bytes = 256U * 4U;
     std::vector<unsigned char> blocks;
     const std::vector<unsigned char>& payload() const noexcept {
         return storage == RenderTextureStorage::rgba8 ? rgba : blocks;

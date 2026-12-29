@@ -46,6 +46,29 @@ void guards() {
         return build_minimap_geometry(r,s,p,a.raw_xy,&a,1,out,capacity);
     };
     check(run()==MinimapResult::ok && out.count>1,"bounded route and marker");
+    // Only these two GameCube maps carry a 128x128 P8 level. Screen
+    // geometry and the world transform still use normalized coordinates.
+    const auto full=out;
+    r.edition=RaceHudEdition::gamecube;
+    r.width=r.height=128; r.payload_bytes=16384; r.info_offset=840;
+    r.alpha_test=2; r.alpha_blend=1;
+    for(unsigned track:{1102U,1103U}) {
+        r.track=track; r.hash=track==1102 ? 0xF1DB19D5 : 0xF1ED3256;
+        check(run()==MinimapResult::ok && out.count==full.count && out.boundary==full.boundary,
+              "GameCube reduced map geometry");
+        r.edition=RaceHudEdition::pc;
+        check(run()==MinimapResult::invalid_resource && cleared(out),"wrong edition for reduced map");
+        r.edition=RaceHudEdition::gamecube;
+        --r.payload_bytes;
+        check(run()==MinimapResult::invalid_resource && cleared(out),"truncated reduced map");
+        ++r.payload_bytes;
+        r.alpha_test=0;
+        check(run()==MinimapResult::invalid_resource && cleared(out),"unexpected reduced map alpha");
+        r.alpha_test=2;
+    }
+    r.track=1101; r.hash=0xF1C90154;
+    check(run()==MinimapResult::invalid_resource && cleared(out),"wrong track for reduced map");
+    r=fixture(); out=full;
     const auto saved=out; check(run(0)==MinimapResult::capacity_exceeded && out.count==0,"overflow atomic");
     a.raw_gates_valid=false; check(run()==MinimapResult::unknown_input && out.count==0,"unknown raw gates");
     a.raw_gates_valid=true; a.gate_4d0=0; check(run()==MinimapResult::ok && out.count<saved.count,"raw gate removal");

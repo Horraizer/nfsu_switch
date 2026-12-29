@@ -216,15 +216,10 @@ std::string seconds(std::uint64_t start, std::uint64_t end) {
 // check took, as the status line shows it, or nothing when there was no
 // check.
 std::string check_first_lap(Screen& screen, PadState& pad) {
-    nfsu::AssetManifest manifest;
-    if (!nfsu::retail_asset_manifest("first-lap", manifest)) {
-        screen.add("this build holds no first-lap set", kBad);
-        return "";
-    }
     Progress progress(screen, pad);
     const std::uint64_t start = armGetSystemTick();
-    const nfsu::ConsoleAssetCheck result = nfsu::run_console_asset_check(
-        nfsu::posix_file_system(), nfsu::ConsoleAssetSetup{}, manifest, &progress);
+    const nfsu::ConsoleAssetCheck result = nfsu::run_console_first_lap_check(
+        nfsu::posix_file_system(), nfsu::ConsoleAssetSetup{}, &progress);
     const std::uint64_t end = armGetSystemTick();
     screen.set_status("", kPlain);
     for (const nfsu::AssetLine& line : result.lines) {

@@ -489,7 +489,22 @@ std::int32_t EngineAudioGraph::callback(unsigned id,unsigned n,float dt,
         while(phase>=1)phase-=1;
         const auto shape=data_.at(n);const auto amplitude=integer(n+12);
         float value=0;
-        if(shape==1)value=phase>=0.5F?float(amplitude):0;
+        if(shape==0){
+            // The upgraded console tyre banks use the sine oscillator.
+            // Quantize both phase and the quarter-wave samples like UG.
+            static const auto sine=[] {
+                std::array<std::uint16_t,257> q{};
+                for(unsigned i=0;i<256;++i)
+                    q[i]=std::uint16_t(65536.0*std::sin(i*3.14159265358979323846/512.0));
+                q[256]=65535;
+                return q;
+            }();
+            const unsigned index=unsigned(rounded(phase*1024.F))&1023u;
+            const unsigned half=index&511u;
+            const int sample=sine[half>256?512-half:half];
+            value=float(double(amplitude)*(index>=512?-sample:sample)/65536.0);
+        }
+        else if(shape==1)value=phase>=0.5F?float(amplitude):0;
         else if(shape==2)value=float(double(amplitude)*phase);
         else if(shape==3)value=float(double(amplitude)*(phase<=0.5F?phase:1.0-double(phase))*2);
         else bad();

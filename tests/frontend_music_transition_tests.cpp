@@ -39,8 +39,27 @@ Output::Stats Output::stats()const noexcept{return {0,played,static_cast<std::ui
 int main(int argc,char** argv){
     using namespace nfsu::audio;
     try {
-        if(argc!=2)throw std::runtime_error("retail root required");
+        const bool stream_banks=argc==3 && std::string(argv[2])=="--stream-banks";
+        if(argc!=2 && !stream_banks)throw std::runtime_error("retail root required");
         const std::filesystem::path root=argv[1];std::string error;
+        if(stream_banks) {
+            // Only the streamed banks are required. An explicit setup callback
+            // makes music index errors fatal instead of using silent navigation.
+            FrontendMusic music;
+            if(!music.start(root,error,[]{return true;}))throw std::runtime_error(error);
+            check(music.playing() && render,"music stream did not start");
+            music.stop();
+            FrontendSpeech speech;
+            for(const int group:{0,89,94}) {
+                if(!speech.play(root,group,error,group==89?22:group==94?1:0))
+                    throw std::runtime_error(error);
+                check(speech.active(),"speech group did not load");
+                speech.stop();
+            }
+            check(!speech.play(root,94,error,2) && !speech.active(),"invalid final speech variant accepted");
+            std::cout<<"PASS streamed music index and English speech groups with no device\n";
+            return 0;
+        }
         {
             FrontendMusic music;
             check(!music.start(root,error,[]{return false;})&&!error.empty()&&!render,

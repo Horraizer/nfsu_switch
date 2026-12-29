@@ -7607,7 +7607,8 @@ const Command kCommands[] = {
              set = argv[4];
          }
          nfsu::AssetManifest manifest;
-         if (!nfsu::retail_asset_manifest(set, manifest)) {
+         const auto root = nfsu::argument_path(argv[2]);
+         if (!nfsu::installed_asset_manifest(nfsu::desktop_file_system(), root, set, manifest)) {
              std::cerr << "error: --set must be one of";
              for (const std::string& name : nfsu::retail_asset_manifest_names()) {
                  std::cerr << ' ' << name;
@@ -7615,7 +7616,7 @@ const Command kCommands[] = {
              std::cerr << '\n';
              return 1;
          }
-         return run_asset_check(nfsu::argument_path(argv[2]), manifest);
+         return run_asset_check(root, manifest);
      }},
     {"chunks", " <file> [display-limit]", "",
      [](int argc, char** argv) {

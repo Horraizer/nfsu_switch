@@ -1,4 +1,5 @@
 #include "nfsu/frontend_scene.h"
+#include "frontend_banks.h"
 #include "grid_car_bank.h"
 #include "nfsu/m3_gtr.h"
 #include "nfsu/m3_handling.h"
@@ -300,8 +301,29 @@ bool load_scene_assets(const std::filesystem::path& root,unsigned width,unsigned
        !load_race_image(root/"FrontEnd/Road_Segment.bin",road,issues,limits)) {
         error="original frontend tunnel assets unreadable";return false;
     }
-    // Geometry alignment is relative to the decoded enclosing FrontB image.
-    const auto region=parse_track_region(front.data(),381824,0);
+    // PC carries a directly usable 80134000 bank at offset zero. The
+    // converted console bank is kept separate so the rest of FrontB retains
+    // its original offsets. Verify it against the same source edition.
+    std::vector<unsigned char> converted;
+    const auto hash=sha256_hex(sha256(front.data(),front.size()));
+    const auto& known=frontend_banks::fronts;
+    const auto edition=std::find(known.begin(),known.end(),hash);
+    if(edition==known.end()){error="unknown frontend tunnel bank";return false;}
+    if(edition!=known.begin()) {
+        static constexpr frontend_banks::Digests tunnels={
+            "",
+            "0F4EBA399E5ED52BC2F5192CB61FCD7400BBB16684356D178F40974B49C1E8E0",
+            "4778CEBE1233546077D7B766E13B6F423885FFC58550E21E640D012295E6B9EA",
+            "A7C55E6AA5D6C66B565380A4CFD4F29DC9AC18D11BC30DA35A4E71376B92AD9F"
+        };
+        if(!load_race_image(root/"FrontEnd/Tunnel.bin",converted,issues,{512*1024,512*1024,1}) ||
+           sha256_hex(sha256(converted.data(),converted.size()))!=tunnels[edition-known.begin()]) {
+            error="converted frontend tunnel identity mismatch";return false;
+        }
+    }
+    const auto& bank=converted.empty()?front:converted;
+    const auto length=converted.empty()?std::size_t(381824):bank.size();
+    const auto region=parse_track_region(bank.data(),length,0);
     GeometryReport geometry;
     for(const auto& source_mesh:region.meshes) {
         Mesh mesh;mesh.index=geometry.meshes.size();mesh.name=source_mesh.name;
@@ -317,13 +339,13 @@ bool load_scene_assets(const std::filesystem::path& root,unsigned width,unsigned
     }
     if(road_markers) {
         const auto u32=[&](std::size_t offset) {
-            std::uint32_t value=0;for(unsigned i=0;i<4;++i)value|=std::uint32_t(front.at(offset+i))<<(8*i);
+            std::uint32_t value=0;for(unsigned i=0;i<4;++i)value|=std::uint32_t(bank.at(offset+i))<<(8*i);
             return value;
         };
         for(const auto& mesh:region.meshes)if(mesh.name=="TRFE_ROAD02_A") {
             const auto begin=std::size_t(mesh.offset)+8;
             const auto end=begin+u32(std::size_t(mesh.offset)+4);
-            if(end>381824){error="FE road marker owner truncated";return false;}
+            if(end>length){error="FE road marker owner truncated";return false;}
             for(std::size_t offset=begin;offset<end;) {
                 if(end-offset<8){error="FE road marker header truncated";return false;}
                 const auto tag=u32(offset),bytes=u32(offset+4);const auto payload=offset+8;
@@ -334,7 +356,7 @@ bool load_scene_assets(const std::filesystem::path& root,unsigned width,unsigned
                         (payload+bytes-aligned)/kMarkerRecordSize>kMaxMarkersPerMesh) {
                         error="FE road marker table invalid";return false;
                     }
-                    for(auto i=payload;i<aligned;++i)if(front[i]!=0x11) {
+                    for(auto i=payload;i<aligned;++i)if(bank[i]!=0x11) {
                         error="FE road marker alignment invalid";return false;
                     }
                     for(auto i=aligned;i<payload+bytes;i+=kMarkerRecordSize) {

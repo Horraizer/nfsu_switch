@@ -1,4 +1,4 @@
-#include "nfsu/minimap.h"
+#include "minimap_loader.h"
 #include "nfsu/assets.h"
 #include "nfsu/race_events.h"
 #include "nfsu/sha256.h"
@@ -152,44 +152,61 @@ float minimap_scalar_sine(std::uint16_t angle) noexcept {
     return float(sign*(x-x3*float(0.1666666716337204)+x5*float(0.008333333767950535)-
                        x7*float(0.00019841270113829523)+x9*float(2.7557318844628753e-06)));
 }
+namespace {
+bool map_format(const TextureRecord& texture, unsigned track, const hud::Layout* layout) {
+    const auto side=layout && layout->edition==RaceHudEdition::gamecube &&
+                    (track==1102 || track==1103) ? 128U : 256U;
+    if(texture.width!=side || texture.height!=side)return false;
+    if(!layout) {
+        return texture.format==PixelFormat::a8r8g8b8 &&
+               texture.storage==TextureStorage::raw && texture.mip_count==1;
+    }
+    if(layout->edition==RaceHudEdition::xbox) {
+        return texture.format==PixelFormat::dxt3 && texture.storage==TextureStorage::raw &&
+               texture.mip_count==6 && texture.palette_size==0;
+    }
+    const auto storage=layout->edition==RaceHudEdition::ps2 ? TextureStorage::jdlz : TextureStorage::raw;
+    return texture.format==PixelFormat::p8 && texture.storage==storage &&
+           texture.palette_size==1024 && texture.mip_count==1 && texture.data_size==side*side;
+}
+}
+
 bool load_minimap_resource(const std::filesystem::path& root,MinimapResource& out,std::string& error,unsigned track) {
+    hud::MapPack map;
+    return hud::load_map(root,out,error,track,map);
+}
+
+bool hud::load_map(const std::filesystem::path& root,MinimapResource& out,std::string& error,
+                   unsigned track,MapPack& map) {
     out={}; error.clear();
-    std::string set;AssetManifest manifest;
-    if(!first_lap_asset_set_name(track,set)||!retail_asset_manifest(set,manifest)){error="unsupported map track";return false;}
-    const auto name="TRACK"+std::to_string(track)+"_MAP";
-    std::uint32_t hash=0xFFFFFFFFU;for(unsigned char c:name)hash=hash*33+c;
-    const auto file="Tracks/TEX"+std::to_string(track)+"TRACK.BIN";
-    const auto expected=std::find_if(manifest.files.begin(),manifest.files.end(),[&](const auto& input){return asset_names_match(input.path,file);});
-    if(expected==manifest.files.end()){error="track map identity absent from authenticated manifest";return false;}
-    const auto& identity=expected->sha256;
-    std::vector<unsigned char> bytes;
-    const auto packs=load_texture_pack_set(root/file,bytes);
-    if(!packs.complete || !packs.ok() || sha256_hex(sha256(bytes.data(),bytes.size()))!=
-        identity) {
-        error="unsupported map texture pack"; return false;
-    }
-    MinimapResource r;r.track=track; unsigned matches=0;
-    for(const auto& pack:packs.packs) for(const auto& t:pack.textures) if(t.hash==hash) {
-        if(!t.valid || t.name!=name || t.width!=256 || t.height!=256 ||
-           t.format!=PixelFormat::a8r8g8b8 || t.storage!=TextureStorage::raw || t.mip_count!=1 ||
-           t.blob_offset>bytes.size() || t.blob_size>bytes.size()-t.blob_offset) {
-            error="unsupported track map metadata"; return false;
-        }
-        ++matches; r.hash=t.hash; r.width=t.width; r.height=t.height;
-        r.info_offset=t.info_offset; r.payload_offset=t.blob_offset; r.payload_bytes=t.blob_size;
-        r.alpha_test=t.alpha_test_mode; r.alpha_blend=t.alpha_blend_mode;
-    }
-    if(matches!=1) { error="ambiguous or absent track map"; return false; }
+    std::string set;
+    if(!first_lap_asset_set_name(track,set)){error="unsupported map track";return false;}
+
+    // GLOBALB supplies both the edition and the world transform. Retain
+    // neither the bank nor a second copy of the texture pack during decode.
     std::ifstream stream(root/"Global/GLOBALB.BUN",std::ios::binary|std::ios::ate);
-    if(!stream || stream.tellg()<0 || stream.tellg()>64*1024*1024) { error="GLOBALB read refused"; return false; }
-    bytes.resize(static_cast<std::size_t>(stream.tellg())); stream.seekg(0);
-    if(!stream.read(reinterpret_cast<char*>(bytes.data()),static_cast<std::streamsize>(bytes.size())) ||
-       sha256_hex(sha256(bytes.data(),bytes.size()))!="39DF38FAC2BE7CA0F0D0A92E0113CAAEDA5B1C60E14436C612B3D0874AFC8DB9") {
+    const auto size=stream.tellg();
+    if(!stream || size<0 || size>64*1024*1024) { error="GLOBALB read refused"; return false; }
+    auto& bytes=map.bytes;
+    bytes.resize(static_cast<std::size_t>(size)); stream.seekg(0);
+    if(!stream.read(reinterpret_cast<char*>(bytes.data()),static_cast<std::streamsize>(bytes.size()))) {
+        error="GLOBALB read refused"; return false;
+    }
+    const auto identity=sha256_hex(sha256(bytes.data(),bytes.size()));
+    AssetManifest manifest;
+    if(!asset_manifest_for_global(set,identity,manifest)) {
         error="unsupported GLOBALB identity"; return false;
+    }
+    const Layout* layout=nullptr;
+    for(const auto& known:layouts)
+        if(identity==known.digest(Bank::global))layout=&known;
+    if(manifest.normalized_console!=(layout!=nullptr)) {
+        error="unsupported map edition"; return false;
     }
     const auto table=parse_track_info_table(bytes.data(),bytes.size());
     if(!table.valid) { error="invalid track table"; return false; }
-    matches=0;
+    MinimapResource r;r.track=track; r.edition=edition_of(layout);
+    unsigned matches=0;
     for(const auto& t:table.records) if(t.number==int(track)) {
         if(t.offset>bytes.size() || kTrackInfoRecordSize>bytes.size()-t.offset) { error="track record outside input"; return false; }
         const auto* at=bytes.data()+t.offset; ++matches;
@@ -199,6 +216,30 @@ bool load_minimap_resource(const std::filesystem::path& root,MinimapResource& ou
     if(matches!=1 || !finite({{r.offset_x,r.offset_y}}) || !(r.world_span>0) || !std::isfinite(r.world_span)) {
         error="invalid track map transform"; return false;
     }
+
+    map.file="Tracks/TEX"+std::to_string(track)+"TRACK.BIN";
+    const auto expected=std::find_if(manifest.files.begin(),manifest.files.end(),[&](const auto& input){
+        return asset_names_match(input.path,map.file);
+    });
+    if(expected==manifest.files.end()){error="track map identity absent from authenticated manifest";return false;}
+    map.packs=load_texture_pack_set(root/map.file,bytes);
+    if(!map.packs.complete || !map.packs.ok() || bytes.size()!=expected->size ||
+       sha256_hex(sha256(bytes.data(),bytes.size()))!=expected->sha256) {
+        error="unsupported map texture pack"; return false;
+    }
+    const auto name="TRACK"+std::to_string(track)+"_MAP";
+    const auto hash=map_hash(track);
+    matches=0;
+    for(const auto& pack:map.packs.packs) for(const auto& t:pack.textures) if(t.hash==hash) {
+        if(!t.valid || t.name!=name || !map_format(t,track,layout) ||
+           t.blob_offset>bytes.size() || t.blob_size>bytes.size()-t.blob_offset) {
+            error="unsupported track map metadata"; return false;
+        }
+        ++matches; r.hash=t.hash; r.width=t.width; r.height=t.height;
+        r.info_offset=t.info_offset; r.payload_offset=t.blob_offset; r.payload_bytes=t.blob_size;
+        r.alpha_test=t.alpha_test_mode; r.alpha_blend=t.alpha_blend_mode;
+    }
+    if(matches!=1) { error="ambiguous or absent track map"; return false; }
     r.valid=true; out=r; return true;
 }
 bool project_minimap_world(const MinimapResource& r,MapPoint xy,MapPoint& uv) noexcept {
@@ -213,7 +254,11 @@ MinimapResult build_minimap_geometry(const MinimapResource& r,const MinimapStyle
     out={};
     const auto expected_hash=r.track?map_hash(r.track):(r.hash==0xA4F2F595||r.hash==0x8BBD7AD6||r.hash==0xF1DB19D5?r.hash:0);
     if(!r.valid || !expected_hash || r.hash!=expected_hash ||
-       r.width!=256 || r.height!=256) return MinimapResult::invalid_resource;
+       !((r.width==256 && r.height==256) ||
+         (r.edition==RaceHudEdition::gamecube && (r.track==1102 || r.track==1103) &&
+          r.width==128 && r.height==128 &&
+          r.payload_bytes==16384 && r.info_offset==840 && r.alpha_test==2 && r.alpha_blend==1)))
+        return MinimapResult::invalid_resource;
     if(!p.valid || !p.camera_angle_valid || (s.index!=1 && s.index!=3 && s.index!=5 && s.index!=6)) return MinimapResult::unknown_input;
     if(count>kMinimapMaxActors || capacity>kMinimapMaxPieces) return MinimapResult::capacity_exceeded;
     if((count && !actors) || !finite(view) || !finite(p.native_center) || !finite(p.native_half_extent) ||

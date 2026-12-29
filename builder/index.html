@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="builder" content="__LOCAL_KEY__">
+<title>Underground / Port Builder</title>
+<link rel="stylesheet" href="panel.css">
+<script defer src="panel.js"></script>
+</head>
+<body>
+<svg class="symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+ <symbol id="disc" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.5"/><circle cx="12" cy="12" r="2.6"/><path d="M5.6 11a6.5 6.5 0 0 1 5.5-5.4M18.4 13a6.5 6.5 0 0 1-5.5 5.4"/></symbol>
+ <symbol id="folder" viewBox="0 0 24 24"><path d="M2 6a2 2 0 0 1 2-2h5l3 3h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2Z"/><path d="M2 10h20"/></symbol>
+ <symbol id="car" viewBox="0 0 24 24"><path d="m3 11 3-6h12l3 6 1 1v6H2v-6l1-1Zm0 0h18M4 18v2m16-2v2M5 14l2 .5M19 14l-2 .5M10 16h4"/></symbol>
+ <symbol id="switch" viewBox="0 0 48 30"><rect x="2" y="3" width="44" height="24" rx="6"/><path d="M11 3v24M37 3v24"/><circle cx="6.6" cy="10" r="1.8"/><circle cx="41.5" cy="19" r="1.8"/><path d="M5 19h3M40 11h3M41.5 9.5v3"/></symbol>
+ <symbol id="vita" viewBox="0 0 48 30"><rect x="1" y="4" width="46" height="22" rx="10"/><path d="M12 6h24v18H12zM4 13h5M6.5 10.5v5M40 11h.1m3 2h.1m-3 2h.1m-2-2h.1"/><circle cx="8" cy="19" r="1.5"/><circle cx="40" cy="19" r="1.5"/></symbol>
+ <symbol id="ds" viewBox="0 0 48 30"><rect x="8" y="1" width="32" height="13" rx="2.5"/><rect x="7" y="16" width="34" height="13" rx="2.5"/><rect x="15" y="4" width="18" height="7" rx=".6"/><rect x="17" y="18.5" width="14" height="8" rx="1"/><path d="M10 22h4M12 20v4M35 22h.1m2 2h.1"/></symbol>
+ <symbol id="arrow" viewBox="0 0 24 24"><path d="M3 12h17m-7-7 7 7-7 7"/></symbol>
+ <symbol id="check" viewBox="0 0 24 24"><path d="m4 12 5 5L20 6"/></symbol>
+</svg>
+<main>
+<header><div class="brand"><i></i><strong>PORT BUILDER</strong><span id="release">56</span></div>
+ <div class="offline"><b></b>&#1051;&#1086;&#1082;&#1072;&#1083;&#1100;&#1085;&#1086; &#1085;&#1072; &#1055;&#1050;</div></header>
+<section class="hero">
+ <div class="hero-text"><div class="nfs">NEED FOR SPEED</div>
+ <h1>UNDERGROUND</h1><p>&#1057;&#1073;&#1086;&#1088;&#1082;&#1072; &#1080;&#1075;&#1088;&#1099; &#1076;&#1083;&#1103; &#1087;&#1086;&#1088;&#1090;&#1072;&#1090;&#1080;&#1074;&#1085;&#1099;&#1093; &#1082;&#1086;&#1085;&#1089;&#1086;&#1083;&#1077;&#1081;</p></div>
+</section>
+<div id="direct" class="notice" hidden>&#1047;&#1072;&#1087;&#1091;&#1089;&#1090;&#1080; Web.cmd &#1080;&#1079; &#1087;&#1072;&#1087;&#1082;&#1080; &#1089;&#1073;&#1086;&#1088;&#1097;&#1080;&#1082;&#1072;. &#1054;&#1085; &#1086;&#1090;&#1082;&#1088;&#1086;&#1077;&#1090; &#1101;&#1090;&#1091; &#1089;&#1090;&#1088;&#1072;&#1085;&#1080;&#1094;&#1091; &#1089; &#1087;&#1086;&#1076;&#1082;&#1083;&#1102;&#1095;&#1105;&#1085;&#1085;&#1099;&#1084;&#1080; &#1082;&#1086;&#1085;&#1074;&#1077;&#1088;&#1090;&#1077;&#1088;&#1072;&#1084;&#1080;.</div>
+<div class="grid">
+<div class="workspace">
+<section>
+ <h2><span>01</span>&#1048;&#1089;&#1093;&#1086;&#1076;&#1085;&#1072;&#1103; &#1080;&#1075;&#1088;&#1072;</h2>
+ <div class="entry drop" data-role="pc">
+  <svg class="main-icon"><use href="#disc"/></svg>
+  <div class="info"><strong>&#1054;&#1073;&#1088;&#1072;&#1079; &#1080;&#1083;&#1080; &#1087;&#1072;&#1087;&#1082;&#1072; Underground</strong><small>&#1055;&#1077;&#1088;&#1077;&#1090;&#1072;&#1097;&#1080; &#1086;&#1073;&#1088;&#1072;&#1079; &#1089;&#1102;&#1076;&#1072; &#1080;&#1083;&#1080; &#1074;&#1099;&#1073;&#1077;&#1088;&#1080; &#1080;&#1075;&#1088;&#1091; &#1085;&#1072; &#1076;&#1080;&#1089;&#1082;&#1077;</small></div>
+  <div class="pair"><button data-mode="file">&#1054;&#1073;&#1088;&#1072;&#1079;</button><button data-mode="folder">&#1055;&#1072;&#1087;&#1082;&#1072;</button></div>
+  <button class="clear" aria-label="&#1059;&#1073;&#1088;&#1072;&#1090;&#1100; Underground" hidden>&#215;</button>
+ </div>
+ <div class="entry extra" data-role="mw">
+  <svg class="main-icon"><use href="#car"/></svg>
+  <div class="info"><strong>BMW M3 GTR <em>&#1054;&#1087;&#1094;&#1080;&#1103;</em></strong><small>Most Wanted &#1076;&#1083;&#1103; &#1055;&#1050; &#1080;&#1083;&#1080; PS2 Black Edition</small></div>
+  <div class="pair"><button data-mode="file">&#1054;&#1073;&#1088;&#1072;&#1079;</button><button data-mode="folder">&#1055;&#1072;&#1087;&#1082;&#1072;</button></div>
+  <button class="clear" aria-label="&#1059;&#1073;&#1088;&#1072;&#1090;&#1100; BMW" hidden>&#215;</button>
+ </div>
+</section>
+<section>
+ <h2><span>02</span>&#1050;&#1086;&#1085;&#1089;&#1086;&#1083;&#1100;</h2>
+ <div class="tabs" role="group" aria-label="&#1062;&#1077;&#1083;&#1077;&#1074;&#1072;&#1103; &#1087;&#1083;&#1072;&#1090;&#1092;&#1086;&#1088;&#1084;&#1072;">
+  <button data-target="switch" aria-pressed="true"><svg><use href="#switch"/></svg>Switch</button>
+  <button data-target="vita" aria-pressed="false"><svg><use href="#vita"/></svg>PS Vita</button>
+  <button data-target="3ds" aria-pressed="false"><svg><use href="#ds"/></svg>New 3DS</button>
+ </div>
+</section>
+</div>
+<aside>
+ <h2><span>03</span>&#1056;&#1077;&#1079;&#1091;&#1083;&#1100;&#1090;&#1072;&#1090;</h2>
+ <div id="format" role="group" aria-label="&#1060;&#1086;&#1088;&#1084;&#1072;&#1090;">
+  <button data-zip="no" aria-pressed="true">&#1055;&#1072;&#1087;&#1082;&#1072; &#1076;&#1083;&#1103; SD</button>
+  <button data-zip="yes" aria-pressed="false">ZIP-&#1072;&#1088;&#1093;&#1080;&#1074;</button>
+ </div>
+ <div class="entry save" data-role="output">
+  <button data-mode="folder"><svg><use href="#folder"/></svg><span class="info"><strong>&#1050;&#1091;&#1076;&#1072; &#1089;&#1086;&#1093;&#1088;&#1072;&#1085;&#1080;&#1090;&#1100;</strong><small>&#1042;&#1099;&#1073;&#1088;&#1072;&#1090;&#1100; &#1087;&#1072;&#1087;&#1082;&#1091;</small></span><span class="chev">&#8250;</span></button>
+ </div>
+ <div class="tree"><div id="out-name"></div><div id="out-files"></div></div>
+ <button class="primary" id="build" disabled><span>&#1057;&#1086;&#1073;&#1088;&#1072;&#1090;&#1100; &#1076;&#1083;&#1103; Switch</span><svg><use href="#arrow"/></svg></button>
+ <p id="hint">&#1057;&#1085;&#1072;&#1095;&#1072;&#1083;&#1072; &#1074;&#1099;&#1073;&#1077;&#1088;&#1080; Underground</p>
+</aside>
+</div>
+<div id="error" class="notice" role="alert" hidden></div>
+<section class="progress" id="progress" hidden>
+ <div class="summary"><strong id="phase" role="status"></strong><span id="time"></span><button id="show" hidden>&#1054;&#1090;&#1082;&#1088;&#1099;&#1090;&#1100; &#1087;&#1072;&#1087;&#1082;&#1091;</button></div>
+ <progress id="bar" max="100"></progress><p id="result"></p>
+ <details><summary>&#1046;&#1091;&#1088;&#1085;&#1072;&#1083; &#1089;&#1073;&#1086;&#1088;&#1082;&#1080;</summary><pre id="log"></pre></details>
+</section>
+<footer><span>&#1048;&#1075;&#1088;&#1072; &#1080; &#1092;&#1072;&#1081;&#1083;&#1099; &#1086;&#1089;&#1090;&#1072;&#1102;&#1090;&#1089;&#1103; &#1085;&#1072; &#1101;&#1090;&#1086;&#1084; &#1082;&#1086;&#1084;&#1087;&#1100;&#1102;&#1090;&#1077;&#1088;&#1077;</span><button id="exit">&#1047;&#1072;&#1074;&#1077;&#1088;&#1096;&#1080;&#1090;&#1100; &#1088;&#1072;&#1073;&#1086;&#1090;&#1091;</button></footer>
+</main>
+</body>
+</html>

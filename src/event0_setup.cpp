@@ -1,5 +1,6 @@
 #include "nfsu/event0_setup.h"
 #include "nfsu/sha256.h"
+#include "race_grid_identities.h"
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -51,10 +52,6 @@ PresetPairRule pair_rule(std::uint32_t slot) {
     if (slot == 30) return PresetPairRule::paint;
     return PresetPairRule::unresolved;
 }
-constexpr const char* recovered_hashes[] = {
-    "94A714D1E8E3BEF7F77AEDCEE4FDC6350E285B06059B92D392687710E64E5D77",
-    "39DF38FAC2BE7CA0F0D0A92E0113CAAEDA5B1C60E14436C612B3D0874AFC8DB9",
-    "2B8A91ADD76C172A56A50AD0C10239F75E2102C8796A33F255F9E8C10CFFF6B9"};
 } // namespace
 
 Event0SetupResult parse_race_grid_setup(Event0SetupImage front, Event0SetupImage global,
@@ -205,37 +202,30 @@ Event0SetupResult load_race_grid_setup(const std::filesystem::path& front,
     if(!supported_race_selection(number,race_index,selected)) {
         result.issues.push_back({0,"unsupported grid track identity"});return result;
     }
-    const char* track_hash=nullptr;
-    switch(selected.slot.track) {
-    case 1003:track_hash=recovered_hashes[2];break;
-    case 1102:track_hash="1DD0F11B5799C08A49BBB06BE351BEF129318B54BE4E4BDC5C7E6AF54CA0D754";break;
-    case 1103:track_hash="6128DF74A33360FEDDB22413B3EB82769F4B555D2BD46A68BEBB853134D7C2F4";break;
-    case 1104:track_hash="FBD60160F9E2E9AE3CDBE8C66F98FF689C0AA9A603F7E844770A6C57E070E3DE";break;
-    case 1210:track_hash="E87732474D40017212212AB553E1653E9812DA04A4589F1D4543C1007B19B179";break;
-    case 1002:track_hash="6A76803B3E55E25A5A4CB59BCAEBDD92D12FAC5DC8BD12E1C98A0C7346BDD915";break;
-    case 1005:track_hash="DDD23BAC0BA444322E300A8C40EAF5CCEB8C64CC7E0E44AA322366D3E35D5C54";break;
-    case 1006:track_hash="4876DEAF0A17C627E79DED55DE77EA96C22F60DDEECDB186DA839AD55F4D4414";break;
-    case 1201:track_hash="51A456A02DA63126D0888AFF0C7BF4C8874A97CD1CB22A18DE3B84CC5570A122";break;
-    case 1202:track_hash="1B50438A3738A5778F4860577E29458FC708FCAD049718500109D0C2B2F7D51B";break;
-    case 1001:track_hash="195842A08F98860FC37C8ACFF97E7064B0FF4F611B58E86D8FE344C809EC11B1";break;
-    case 1008:track_hash="C7977D61895A23DF1A5CB3F497AEA53F2D377A65D3B4EC72EE549E89D26CD414";break;
-    case 1105:track_hash="D444D24CF357C50E7691E04DF07F2B31ECD53A8539A8002D8E1D084F6FD01560";break;
-    case 1106:track_hash="A459305718A5F6A786E8FEF86284F80AB00A2361DF4AC57E0E86105ECC121F04";break;
-    case 1206:track_hash="B5FD49D6023F7C0B6B2C491E0D050E6CCA3DA698316098F1B5304D2353B69654";break;
-    case 1004:track_hash="1FDF3DED190A638A2FE7F77BFD1E461819ED848D3A7CEE501AAB5EB879016936";break;
-    case 1007:track_hash="2EC14D83DF55C2D5F638E020A9BA552CFE9FB3FD7F386B86332FA84F37F522A3";break;
-    case 1107:track_hash="7ACA762D38BF54CF8197087FCD4390048717B70FB43215BB5478C77672F6369E";break;
-    case 1108:track_hash="3CF9C6A2CD4987BF92B1BB11E1A8E7D1AE9723021CD39856C6A338C33F179BF8";break;
-    case 1109:track_hash="D046220DF55177E84B742F89AEB54523274C7A35476FFD052BAD24DB9026D604";break;
-    case 1214:track_hash="4EF5FB81BBD8F30B4E7D83C1E0169ED33E9CDB39366C0899F624F34894B12671";break;
-    case 1207:track_hash="6BA1C1FB14354FBC85A560890BA829FDCA7B528D7E69A2423865CCDFEE7B5B5A";break;
-    default:result.issues.push_back({0,"grid track identity absent"});return result;
+    const grid_identity::Digests* track_hashes = nullptr;
+    for (const auto& row : grid_identity::tracks) {
+        if (row.number == selected.slot.track) {
+            track_hashes = &row.digests;
+            break;
+        }
+    }
+    if (!track_hashes) {
+        result.issues.push_back({0,"grid track identity absent"}); return result;
     }
     const std::array<std::filesystem::path,3> paths={front,global,track};
     std::array<std::vector<unsigned char>,3> images;
+    std::size_t edition = grid_identity::fronts.size();
     for (std::size_t i=0;i<3;++i) {
         if (!load_race_image(paths[i],images[i],result.issues,setup_limits())) return result;
-        if (sha256_hex(sha256(images[i].data(),images[i].size()))!=(i==2 ? track_hash : recovered_hashes[i])) {
+        const auto digest = sha256_hex(sha256(images[i].data(),images[i].size()));
+        const auto& expected = i == 0 ? grid_identity::fronts :
+                               i == 1 ? grid_identity::globals : *track_hashes;
+        // Select once. A valid bank from a different edition must fail.
+        if (i == 0) {
+            const auto found = std::find(expected.begin(), expected.end(), digest);
+            edition = static_cast<std::size_t>(found - expected.begin());
+        }
+        if (edition == expected.size() || digest != expected[edition]) {
             result.issues.push_back({0,"setup input does not match recovered decoded identity"}); return result;
         }
     }

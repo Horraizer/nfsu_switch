@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <map>
 #include <utility>
 
 #include <fstream>
@@ -81,6 +82,60 @@ std::vector<std::uint32_t> absent_placed_hashes(std::uint32_t track) {
     }
 }
 
+// Resident ranges precede the Y ranges, which in turn precede common
+// packs. A parsed, valid record has identical info, table and blob hashes.
+// Refuse incomplete or ambiguous inventory rather than exposing a later
+// definition of a hash that the original source would have shadowed.
+using TextureOwners = std::map<std::uint32_t, std::size_t>;
+
+bool index_texture_pack(const TexturePack& pack, std::size_t owner,
+                        TextureOwners& first, std::string& error) {
+    if (!pack.tables_parsed) {
+        error = "incomplete texture directory in track stream";
+        return false;
+    }
+    for (const auto& record : pack.textures) {
+        if (!record.valid) {
+            error = "invalid texture claim in track stream";
+            return false;
+        }
+        first.emplace(record.hash, owner);
+    }
+    return true;
+}
+
+// The complete console Y set can exceed one stream slot. Inspect one
+// bounded range at a time and keep its location and animation definitions.
+// Even a range with no wanted texture can define a needed animation.
+bool scan_texture_spillover(const TrackStreamTable& table, const TrackStreamSelection& selection,
+                            const TrackStreamFiles& files, const TrackStreamLoadLimits& limits,
+                            TextureOwners& first, TrackStreamLoad& catalog, std::string& error) {
+    TrackStreamSelection one;
+    one.track = selection.track;
+    one.set = selection.set;
+    for (std::size_t i = 0; i < selection.records.size(); ++i) {
+        one.records = {selection.records[i]};
+        one.reasons = {selection.reasons[i]};
+        TrackStreamLoad item;
+        if (!load_track_stream_sections(table, one, files, limits, item, error) ||
+            !item.ok() || item.sections.size() != 1) {
+            if (error.empty()) error = "invalid texture spillover range";
+            return false;
+        }
+        auto& section = item.sections.front();
+        if (!section.loaded || section.geometry_roots || section.scenery_sections ||
+            !section.texture_packs || !section.packs.complete || section.packs.packs.empty()) {
+            error = "incomplete texture spillover source";
+            return false;
+        }
+        for (const auto& pack : section.packs.packs)
+            if (!index_texture_pack(pack, i, first, error)) return false;
+        section.packs = {};
+        catalog.sections.push_back(std::move(section));
+    }
+    return true;
+}
+
 } // namespace
 
 bool load_track_slice(FileSystemService& files, const std::filesystem::path& root,
@@ -100,7 +155,7 @@ bool load_track_slice(FileSystemService& files, const std::filesystem::path& roo
        !first_lap_asset_set_name(std::uint32_t(choice.slot.track),manifest_name)) {
         error="unsupported track event or tournament round";return false;
     }
-    if (!retail_asset_manifest(manifest_name, manifest) ||
+    if (!installed_asset_manifest(files, root, manifest_name, manifest) ||
         !check_asset_install(files, root, manifest, result.assets, error, observer)) return false;
     if (result.assets.verdict != AssetVerdict::complete) {
         error = std::string("first-lap asset check: ") + asset_verdict_name(result.assets.verdict);
@@ -220,6 +275,17 @@ bool load_track_slice(FileSystemService& files, const std::filesystem::path& roo
         std::vector<RenderTextureSource> sources;
         std::vector<std::size_t> owners;
         track_stream_texture_sources(load, &wanted, sources, owners);
+        TextureOwners first;
+        if (manifest.normalized_console) {
+            for (const auto& source : sources) {
+                if (!source.complete) {
+                    error = "incomplete resident track texture source";
+                    return false;
+                }
+                for (const auto* pack : source.packs)
+                    if (!index_texture_pack(*pack, kTrackStreamNoRecord, first, error)) return false;
+            }
+        }
         // Only source order is needed now. Decode each source from a fresh
         // range read below, so the two section sets never retain raw bytes
         // alongside decoded GPU blocks.
@@ -237,30 +303,33 @@ bool load_track_slice(FileSystemService& files, const std::filesystem::path& roo
         spillover_limits.max_total_bytes = kStreamingRegionBudgetPlaceholder;
         spillover_limits.release_non_texture_bytes = true;
         spillover_limits.poll = [&] { checkpoint("texture spillover sections"); };
-        if (!load_track_stream_sections(table, spillover_selection, streams,
-                                        spillover_limits, spillover, error) || !spillover.ok()) {
+        if (manifest.normalized_console) {
+            spillover_limits.release_source_bytes = true;
+            if (!scan_texture_spillover(table, spillover_selection, streams, spillover_limits,
+                                         first, spillover, error)) return false;
+        } else if (!load_track_stream_sections(table, spillover_selection, streams,
+                                               spillover_limits, spillover, error) || !spillover.ok()) {
             if (error.empty()) error = "event-1 texture spillover parse failed";
             return false;
         }
-        for (const TrackStreamSection& section : spillover.sections) {
-            if (!section.loaded || section.geometry_roots != 0 ||
-                section.scenery_sections != 0 || section.texture_packs == 0) {
-                error = "event-1 texture spillover section is not texture-only";
-                return false;
+        std::vector<std::size_t> extra_owners;
+        if (!manifest.normalized_console) {
+            for (const TrackStreamSection& section : spillover.sections) {
+                if (!section.loaded || section.geometry_roots != 0 ||
+                    section.scenery_sections != 0 || section.texture_packs == 0) {
+                    error = "event-1 texture spillover section is not texture-only";
+                    return false;
+                }
+            }
+            // Drop raw PC ranges before loading common animation metadata.
+            std::vector<RenderTextureSource> extra_sources;
+            track_stream_texture_sources(spillover, &wanted, extra_sources, extra_owners);
+            result.texture_spillover_bytes = spillover.bytes_read;
+            for (auto& section : spillover.sections) {
+                section.packs = {};
+                std::vector<unsigned char>().swap(section.bytes);
             }
         }
-        result.texture_spillover_sections = spillover.sections.size();
-        result.texture_spillover_bytes = spillover.bytes_read;
-        std::vector<RenderTextureSource> extra_sources;
-        std::vector<std::size_t> extra_owners;
-        track_stream_texture_sources(spillover, &wanted, extra_sources, extra_owners);
-        sources.insert(sources.end(), extra_sources.begin(), extra_sources.end());
-        for (auto& source : sources) { source.packs.clear(); source.bytes = nullptr; }
-        for (auto& section : spillover.sections) {
-            section.packs = {};
-            std::vector<unsigned char>().swap(section.bytes);
-        }
-        const std::size_t stream_sources = sources.size();
         const std::string names[] = {"Tracks/" + track_texture_file_name(race.slot.track), "Global/INGAMEB.BUN", "Global/GLOBALB.BUN"};
         // Common race effects (including the neon turn barriers) live in
         // INGAMEB, not in the track stream. Read metadata before freezing the
@@ -283,12 +352,37 @@ bool load_track_slice(FileSystemService& files, const std::filesystem::path& roo
         result.animations=std::move(definitions);
         for(const auto& a:result.animations)wanted.insert(wanted.end(),a.frames.begin(),a.frames.end());
         std::sort(wanted.begin(),wanted.end());wanted.erase(std::unique(wanted.begin(),wanted.end()),wanted.end());
-        sources.resize(sources.size() + 3);
+        if (manifest.normalized_console) {
+            // Freeze the selection after all animation frames have joined
+            // the wanted set. Preserve source order, including duplicate
+            // claims within the same source, for the native decoder.
+            std::vector<bool> selected_y(spillover.sections.size());
+            for (const auto hash : wanted) {
+                const auto it = first.find(hash);
+                if (it != first.end() && it->second != kTrackStreamNoRecord)
+                    selected_y[it->second] = true;
+            }
+            first.clear();
+            for (std::size_t i = 0; i < selected_y.size(); ++i) {
+                if (!selected_y[i]) continue;
+                const auto bytes = spillover.sections[i].size;
+                if (bytes > spillover_limits.max_total_bytes - result.texture_spillover_bytes) {
+                    error = "required track texture spillover exceeds the streaming limit";
+                    return false;
+                }
+                extra_owners.push_back(i);
+                result.texture_spillover_bytes += bytes;
+            }
+        }
+        result.texture_spillover_sections = extra_owners.size();
+        const std::size_t stream_sources = regular_sources + extra_owners.size();
+        sources.resize(stream_sources + 3);
         std::vector<unsigned char> source_bytes;
         TexturePackSet source_packs;
         RenderTextureLimits texture_limits;
         texture_limits.gpu_blocks = true;
         texture_limits.retain_mips = world_mips;
+        texture_limits.retain_p8 = manifest.normalized_console;
         texture_limits.max_total_bytes = world_mips ?
             kResidentRegionsPlaceholder*kStreamingRegionBudgetPlaceholder : kStreamingRegionBudgetPlaceholder;
         texture_limits.before_allocate = [&](std::uint64_t) { checkpoint("texture decoding"); };
@@ -343,6 +437,13 @@ bool load_track_slice(FileSystemService& files, const std::filesystem::path& roo
         options.region.max_texture_bytes = kStreamingRegionBudgetPlaceholder;
         std::uint64_t mip_extra=0;
         if(world_mips)for(const auto& texture:textures.textures)if(texture.usable()) {
+            if (texture.storage == RenderTextureStorage::p8) {
+                // usable() checked the full index chain. The shared palette
+                // belongs to the top-level budget, never to the mip extra.
+                const auto pixels = std::uint64_t{texture.width} * texture.height;
+                mip_extra += texture.blocks.size() - RenderTexture::palette_bytes - pixels;
+                continue;
+            }
             const auto format=texture.storage==RenderTextureStorage::dxt1?PixelFormat::dxt1:
                 texture.storage==RenderTextureStorage::dxt3?PixelFormat::dxt3:PixelFormat::a8r8g8b8;
             std::uint64_t top=0;

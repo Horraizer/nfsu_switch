@@ -47,6 +47,8 @@ struct AssetManifest {
     // One line saying what the set is for.
     std::string title;
     std::vector<AssetFile> files;
+    // Only use for decoding after a complete check of the selected set.
+    bool normalized_console = false;
 };
 
 // The bounds. A manifest holds at most kAssetMaxManifestFiles files, each
@@ -67,9 +69,22 @@ constexpr std::size_t kAssetReadChunkBytes = 1024U * 1024U;
 // mode - event 1, a circuit on track 1003 in stream region L1RA - loads.
 std::vector<std::string> retail_asset_manifest_names();
 
-// The retail set of that name. False, with `manifest` untouched, for a name
+// The PC retail set of that name. False, with `manifest` untouched, for a name
 // that is not one.
 bool retail_asset_manifest(const std::string& name, AssetManifest& manifest);
+
+// Select a single set from the measured GLOBALB.BUN size, without reading
+// file contents. Missing or unknown sizes leave the PC expectations in
+// force for diagnostics. This is only a candidate: check_asset_install must
+// still verify the whole set (including GLOBALB.BUN) before use.
+bool installed_asset_manifest(FileSystemService& files, const std::filesystem::path& root,
+                              const std::string& name, AssetManifest& manifest);
+
+// For callers that already hashed GLOBALB.BUN. Select by its uppercase
+// SHA-256 and reject unknown hashes or names, leaving manifest untouched.
+// Other files still need to be checked against the returned identities.
+bool asset_manifest_for_global(const std::string& name, const std::string& global_sha256,
+                               AssetManifest& manifest);
 
 // The name of the first-lap set a circuit track's race loads: the shared
 // files plus that track's bundle, textures and stream pack. Track 1003
@@ -357,14 +372,18 @@ struct ConsoleAssetCheck {
     std::vector<AssetLine> lines;
 };
 
-// What nfsu_switch_assets does between drawing its title and waiting for +:
-// the config, then the check of `manifest` under the root in force, as
-// lines. It is here rather than in switch/ so that the desktop tests run
-// it, through a fake SD card, exactly as the console does.
+// Check exactly the supplied manifest under the configured root.
 ConsoleAssetCheck run_console_asset_check(
     FileSystemService& files,
     const ConsoleAssetSetup& setup,
     const AssetManifest& manifest,
+    AssetCheckObserver* observer = nullptr);
+
+// The standalone Switch diagnostic selects the same first-lap set as
+// gameplay under the configured root. A refused config checks no root.
+ConsoleAssetCheck run_console_first_lap_check(
+    FileSystemService& files,
+    const ConsoleAssetSetup& setup,
     AssetCheckObserver* observer = nullptr);
 
 } // namespace nfsu

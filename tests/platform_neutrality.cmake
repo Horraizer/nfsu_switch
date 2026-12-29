@@ -405,9 +405,11 @@ endfunction()
 
 # Reads one file's text. Returns its findings, two list elements per finding
 # - "  <label>:<line>: <symbol> - <rule>" and the code it is on - and the
-# project headers it includes, relative to SOURCE_DIR. `dir` is where a quoted
-# include outside include/nfsu is looked for.
+# project headers it includes, relative to SOURCE_DIR when possible.
+# On Windows, a path on another drive stays absolute. Quoted includes
+# outside include/nfsu are looked up in the including file's directory.
 function(nfsu_scan text label dir out_findings out_includes out_lines)
+    get_filename_component(dir "${dir}" ABSOLUTE BASE_DIR "${SOURCE_DIR}")
     nfsu_split_lines("${text}" lines)
     set(findings "")
     set(includes "")
@@ -438,9 +440,9 @@ function(nfsu_scan text label dir out_findings out_includes out_lines)
                     # exempted. The build supplies this one include directory.
                     file(RELATIVE_PATH generated "${SOURCE_DIR}" "${GENERATED_DIR}/${header}")
                     list(APPEND includes "${generated}")
-                elseif(NOT header STREQUAL "" AND EXISTS "${SOURCE_DIR}/${dir}/${header}" AND
-                       NOT IS_DIRECTORY "${SOURCE_DIR}/${dir}/${header}")
-                    file(RELATIVE_PATH local "${SOURCE_DIR}" "${SOURCE_DIR}/${dir}/${header}")
+                elseif(NOT header STREQUAL "" AND EXISTS "${dir}/${header}" AND
+                       NOT IS_DIRECTORY "${dir}/${header}")
+                    file(RELATIVE_PATH local "${SOURCE_DIR}" "${dir}/${header}")
                     list(APPEND includes "${local}")
                 else()
                     list(APPEND hits "include|\"${header}\", which is not in this repository")
@@ -786,9 +788,10 @@ foreach(library IN LISTS neutral)
             list(APPEND exempted "${source} (${library})")
             continue()
         endif()
-        if(NOT EXISTS "${SOURCE_DIR}/${source}")
+        get_filename_component(file_path "${source}" ABSOLUTE BASE_DIR "${SOURCE_DIR}")
+        if(NOT EXISTS "${file_path}")
             message(FATAL_ERROR
-                "${library} lists ${source}, which does not exist under ${SOURCE_DIR}")
+                "${library} lists ${source}, which does not exist at ${file_path}")
         endif()
         if(NOT source IN_LIST queue)
             list(APPEND queue "${source}")
@@ -815,7 +818,8 @@ list(LENGTH queue queued)
 while(index LESS queued)
     list(GET queue ${index} path)
     math(EXPR index "${index} + 1")
-    file(READ "${SOURCE_DIR}/${path}" text)
+    get_filename_component(file_path "${path}" ABSOLUTE BASE_DIR "${SOURCE_DIR}")
+    file(READ "${file_path}" text)
     get_filename_component(dir "${path}" DIRECTORY)
     nfsu_scan("${text}" "${path}" "${dir}" file_findings includes lines)
     math(EXPR line_count "${line_count} + ${lines}")

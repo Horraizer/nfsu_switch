@@ -1,4 +1,5 @@
 #include "nfsu/race_audio.h"
+#include "nfsu/frontend_sfx.h"
 #include "../switch/lan_sound.h"
 #include "nfsu/m3_gtr.h"
 #include "nfsu/backfire_audio.h"
@@ -498,6 +499,40 @@ void test_remote_shift_playback(const std::filesystem::path* root) {
         check(std::all_of(pcm.begin(),pcm.end(),[](auto v){return v==0;}),"inactive rival cancels both shift actors");
     }
 }
+void test_tyre_sine_oscillator() {
+    // A minimal ABK graph feeds callback 28 into a single Player pitch.
+    // Unity Q16 gain exposes the original signed sine samples directly.
+    using namespace nfsu::audio;
+    std::vector<std::uint8_t> bank(0x10c);
+    const auto word=[&](unsigned at,unsigned value) {
+        for(unsigned i=0;i<4;++i)bank[at+i]=std::uint8_t(value>>(i*8));
+    };
+    constexpr unsigned module=0x40,code=0x80,data=0xa0,osc=data+24,player=osc+16;
+    word(0x1c,module);word(0x20,0x100);word(0x30,0x100);
+    word(module+40,code);word(module+44,data);
+    const std::uint8_t wiring[]={
+        0x56,0x8b,0x74,0x24,8, 0x56,0xe8,28,0,0,0,
+        0x89,0x46,52, 0x83,0xc6,16, 0x56,0xe8,27,0,0,0, 0x5e,0xc3};
+    std::copy(std::begin(wiring),std::end(wiring),bank.begin()+code);
+    word(0x100,2);word(0x104,code+7);word(0x108,code+19);
+    word(osc+8,1024);word(osc+12,65536);
+    word(player+4,0xf0);bank[player+14]=1;word(0xf0,1);word(0xf8,1);
+    EngineAudioGraph graph;
+    graph.load_effect(bank);
+    const auto tick=[&](float dt) {
+        int pitch=0;
+        graph.effect_tick({},[&](unsigned,const EngineAudioVoice& v){pitch=v.pitch_q12;return 0;},dt);
+        return pitch;
+    };
+    // Original 0x64D960 and 0x6527A0, including the saturated extrema and wrap.
+    for(int expected:{0,25079,46340,60547,65535,60547,46340,25079,0,
+                      -25079,-46340,-60547,-65535,-60547,-46340,-25079,0})
+        check(tick(64.F)==expected,"tyre sine quadrant or phase wrap");
+    graph.reset_effect();
+    for(int expected:{0,0,402,804,804,804,1206})
+        check(tick(.5F)==expected,"tyre sine round-to-even phase");
+}
+
 void test_original_engine_rpm() {
     for(const auto& row:kNativeEngineRpm) {
         float physical=0,maximum=0;std::memcpy(&physical,&row.rpm,4);std::memcpy(&maximum,&row.maximum,4);
@@ -1831,6 +1866,81 @@ void test_collision_graph(const std::filesystem::path* root) {
     std::cout << "race audio: collision graph checked\n";
 }
 
+// Optional local test for the PC or a normalized console root. Use the CPU
+// mixer only. This path needs no soundtrack, output device or recorded PCM.
+void test_effect_banks(const std::filesystem::path& root,
+                       const std::filesystem::path& other) {
+    using namespace nfsu::audio;
+    const auto read = [](const std::filesystem::path& path) {
+        std::ifstream input(path, std::ios::binary);
+        check(bool(input), "missing effect bank");
+        return std::vector<std::uint8_t>(std::istreambuf_iterator<char>(input), {});
+    };
+    auto impact = read(root/"Sound/IG_GLOBAL/IMPACT_MB.abk");
+    auto scrape = read(root/"Sound/IG_GLOBAL/SCRAPE_MB.abk");
+    const auto graph = collision_graph(impact, scrape);
+    // Concatenated original little-endian curve payloads, excluding headers.
+    nfsu::Sha256 curves;
+    const auto append = [&](const auto& values) {
+        for (const auto value : values) {
+            const auto word = static_cast<std::uint16_t>(value);
+            const std::uint8_t bytes[]{std::uint8_t(word), std::uint8_t(word >> 8)};
+            curves.update(bytes, 2);
+        }
+    };
+    append(graph.impact_gain); append(graph.impact_pitch);
+    append(graph.scrape_gain); append(graph.scrape_pitch);
+    append(graph.scrape_pitch_targets); append(graph.scrape_gain_targets);
+    check(nfsu::sha256_hex(curves.finish()) ==
+          "1334A07268325BE34539595EFA37230A9C9B7ED912BAB7F8C24FC89EA76BFF41",
+          "authored collision controls");
+    const auto reject = [](const auto& hits, const auto& slides) {
+        try { (void)collision_graph(hits, slides); }
+        catch (const std::runtime_error&) { return; }
+        throw std::runtime_error("accepted altered or mixed collision pair");
+    };
+    if (!other.empty()) reject(impact, read(other/"Sound/IG_GLOBAL/SCRAPE_MB.abk"));
+    impact.back() ^= 1;
+    reject(impact, scrape);
+    impact.back() ^= 1;
+    scrape.back() ^= 1;
+    reject(impact, scrape);
+
+    std::string error;
+    FrontendSfx menu;
+    if (!menu.load(root, error)) throw std::runtime_error(error);
+    const auto bytes = read(root/"Sound/GLOBAL/FE_COMMON_MB.abk");
+    const auto bank = parse_abk(bytes);
+    // Original menu entry order. PS2 also carries six unused entries.
+    constexpr unsigned samples[]{1, 2, 5, 6, 3, 4, 11};
+    for (unsigned i = 0; i < std::size(samples); ++i) {
+        const auto& sample = bank.samples.at(samples[i]-1);
+        check(sample.index == samples[i] && sample.channels == 1, "menu cue sample ID");
+        PcmClip clip;
+        clip.channels = sample.channels;
+        clip.rate = sample.rate;
+        decode_bank_sample(bytes, sample, [&](const std::uint8_t* pcm,std::size_t size) {
+            check(size % 2 == 0, "partial cue sample");
+            for (std::size_t p = 0; p < size; p += 2)
+                clip.pcm.push_back(std::int16_t(unsigned(pcm[p]) | (unsigned(pcm[p+1]) << 8)));
+        });
+        Mixer reference;
+        check(clip.frames() == sample.frames && reference.play(0, &clip, false, 16357, 65536),
+              "reference cue valid");
+        std::vector<std::int16_t> expected(2*kOutputRate), actual(expected.size());
+        reference.render(expected.data(), kOutputRate);
+        menu.play(static_cast<FrontendSound>(i));
+        menu.mix(actual.data(), kOutputRate, kOutputRate);
+        check(expected == actual && std::any_of(actual.begin(), actual.end(), [](auto x){return x != 0;}),
+              "menu uses original cue, rate, gain and duration");
+        check(!menu.active() && menu.pending(kOutputRate-1) && !menu.pending(kOutputRate),
+              "menu cue waits for acknowledgment");
+    }
+    test_traffic_sound(&root);
+    test_prop_sound(&root);
+    std::cout << "PASS bank controls, collision identities, menu cues, traffic and prop voices\n";
+}
+
 void test_optional_m3_audio(const std::filesystem::path& root,bool expect_mw) {
     using namespace nfsu::audio;
     Mixer mix;
@@ -1896,11 +2006,17 @@ void test_optional_m3_audio(const std::filesystem::path& root,bool expect_mw) {
 
 int main(int argc, char** argv) {
     try {
+        if ((argc==3 || argc==4) && std::string(argv[2])=="--effects") {
+            test_effect_banks(nfsu::argument_path(argv[1]),
+                              argc==4 ? nfsu::argument_path(argv[3]) : std::filesystem::path{});
+            return 0;
+        }
         if(argc==3&&(std::string(argv[2])=="--m3-audio"||std::string(argv[2])=="--m3-fallback")) {
             test_optional_m3_audio(nfsu::argument_path(argv[1]),std::string(argv[2])=="--m3-audio");
             return 0;
         }
-        if(argc>2)throw std::runtime_error("usage: nfsu_race_audio_tests [RETAIL_ROOT [--m3-audio|--m3-fallback]]");
+        if(argc>2)throw std::runtime_error("usage: nfsu_race_audio_tests [ROOT [--m3-audio|--m3-fallback|--effects [OTHER_EDITION]]]");
+        test_tyre_sine_oscillator();
         test_original_engine_rpm();
         test_guest_feedback();
         test_bank_audio_random();

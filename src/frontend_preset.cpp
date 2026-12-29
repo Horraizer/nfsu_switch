@@ -1,5 +1,6 @@
 #include "nfsu/custom_vinyl.h"
 #include "nfsu/frontend_preset.h"
+#include "frontend_banks.h"
 #include "nfsu/texture.h"
 #include <cstring>
 namespace nfsu {
@@ -150,7 +151,13 @@ bool resolve_frontend_preset_skin(const std::vector<unsigned char>& globals,
 }
 bool resolve_frontend_skyline_parts(const std::vector<unsigned char>& front,
     const CarPartDatabase& db,InstalledPartSelection& selection,std::string& error) {
-    return resolve_frontend_preset_parts(front,11949952,"SKYLINE","FE_SKYLINE",db,selection,error);
+    // Same FE_SKYLINE row, different decoded offsets in the four FrontB banks.
+    constexpr std::size_t offsets[]={11949952,3856000,2914176,6692608};
+    const auto hash=sha256_hex(sha256(front.data(),front.size()));
+    const auto& fronts=frontend_banks::fronts;
+    const auto found=std::find(fronts.begin(),fronts.end(),hash);
+    if(found==fronts.end()){error="unknown FE_SKYLINE frontend bank";return false;}
+    return resolve_frontend_preset_parts(front,offsets[found-fronts.begin()],"SKYLINE","FE_SKYLINE",db,selection,error);
 }
 bool resolve_frontend_skyline_skin(const std::vector<unsigned char>& globals,
     const CarPartDatabase& db,const InstalledPartSelection& parts,
