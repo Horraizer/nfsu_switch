@@ -79,8 +79,15 @@ function(nfsu_case label code needles banned)
             nfsu_fail("${label}: expected the output to contain\n  ${needle}\nand it reads\n${text}")
         endif()
     endforeach()
+    # The missing-file refusal echoes its path on both streams. A build
+    # directory may contain "probe". Exclude only the exact path from the
+    # bans, retaining the full output for required text and failure reports.
+    set(diagnostics "${text}")
+    if(ARGC EQUAL 5 AND ARGV4 STREQUAL "${work}/missing.lzc")
+        string(REPLACE "${ARGV4}" "" diagnostics "${text}")
+    endif()
     foreach(needle IN LISTS banned)
-        string(FIND "${text}" "${needle}" found)
+        string(FIND "${diagnostics}" "${needle}" found)
         if(NOT found LESS 0)
             nfsu_fail("${label}: the output must NOT contain\n  ${needle}\nand it reads\n${text}")
         endif()
