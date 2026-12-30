@@ -21,6 +21,7 @@ int main(int argc,char** argv) {try {
     const bool retry=option=="retry";
     const bool reference=option=="reference-start";
     const bool ordinary_start=option=="ordinary-start"||retry||reference;
+    const bool reference_road=reference&&(selection==5||selection==12);
     const bool start_only=fallback_start||ordinary_start;
     const bool traffic_enabled=start_only||option=="traffic";
     require(argc==3||traffic_enabled,"unknown traffic option");
@@ -32,9 +33,9 @@ int main(int argc,char** argv) {try {
             "invalid startup round");
     IntroGrid grid;std::string error;
     if(reference) {
-        require((event==5||event==11||event==29||event==70)&&!round,"unknown traffic reference");
+        require((reference_road||event==11||event==29||event==70)&&!round,"unknown traffic reference");
         const VehicleUpgradeLevels levels=event==5?VehicleUpgradeLevels{0,0,0,0,0,0,0,0,0,1,1}:
-            event==11?VehicleUpgradeLevels{0,0,1,1,0,1,1,1,1,1,1}:
+            (event==11||event==12)?VehicleUpgradeLevels{0,0,1,1,0,1,1,1,1,1,1}:
             event==29?VehicleUpgradeLevels{1,1,1,1,1,1,1,1,1,1,1}:VehicleUpgradeLevels{2,2,3,2,2,2,3,3,2,1,1};
         TournamentTrafficRoster roster{};
         require(load_race_grid(root,event,"CIVIC",2,grid,error,&levels,nullptr,round,
@@ -72,7 +73,7 @@ int main(int argc,char** argv) {try {
         return supported_race_selection(event,round,race)&&
             camera.load_camera(posix_file_system(),root,id,race.region,clock,why);
     }};
-    require(run.start(root,track,error,nullptr,{},reference&&event==5?&loader:nullptr,retry),error);
+    require(run.start(root,track,error,nullptr,{},reference_road?&loader:nullptr,retry),error);
     const bool check_grid=traffic_enabled;
     const auto active_count=[](const RaceTraffic& owner) {
         const auto& cars=owner.actors();
@@ -89,7 +90,10 @@ int main(int argc,char** argv) {try {
         struct Slot { unsigned model,route,point,lane; int crossing; };
         const std::vector<Slot> wanted=event==5?std::vector<Slot>{
             {27,23,22,1,-1},{28,21,15,1,-1},{31,34,56,7,-1},
-            {23,35,65,6,-1},{24,35,75,7,-1},{21,34,65,6,-1}}:event==11?std::vector<Slot>{
+            {23,35,65,6,-1},{24,35,75,7,-1},{21,34,65,6,-1}}:event==12?std::vector<Slot>{
+            {27,32,30,1,-1},{28,41,10,1,-1},{31,40,19,1,-1},{23,32,83,6,-1},
+            {24,32,39,0,-1},{21,43,11,1,-1},{24,42,24,0,-1},{21,34,74,7,-1},
+            {28,34,42,6,-1},{28,38,11,0,-1},{28,34,32,7,-1},{31,45,13,1,-1}}:event==11?std::vector<Slot>{
             {27,2,0,3,-1},{28,2,6,2,-1},{31,2,9,3,-1},{23,2,15,1,-1},
             {24,2,12,3,-1},{21,2,23,1,-1},{24,2,26,2,-1},{21,2,29,0,-1},
             {28,2,34,3,-1},{28,3,26,3,-1},{28,3,29,3,-1},{31,2,37,0,-1},
@@ -176,7 +180,7 @@ int main(int argc,char** argv) {try {
     }
     if(start_only) {
         const auto& session=run.session();
-        for(unsigned frame=0;frame<(reference&&event==5?1200U:540U);++frame) {
+        for(unsigned frame=0;frame<(reference_road?1200U:540U);++frame) {
             GamepadFrame pad;pad.pads[0].connected=true;
             require(run.simulate(pad,error)&&run.commit(error),error);
             if(reference&&session.timing().stage==RaceStage::countdown)
@@ -186,6 +190,12 @@ int main(int argc,char** argv) {try {
             const auto& traffic_owner=*session.traffic();
             const auto at_go=active_count(traffic_owner);
             require(at_go>0,"no staged traffic survived to GO");
+            if(reference&&event==12) {
+                const auto& parked=traffic_owner.actors().at(6);
+                require(at_go==initial_count&&parked.active&&parked.activations==1&&
+                        parked.relocation_pending&&std::abs(parked.car.position.x-1160.F)<3,
+                        "registered mover was lost or respawned before GO");
+            }
             if(reference&&event==29) {
                 // GNDE69 slot 54 is at X=99.24 at GO. A controller using
                 // feeder 23 instead of the upcoming road 24 brakes at X=42.

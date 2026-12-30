@@ -737,7 +737,15 @@ void RaceTraffic::restore_grid_movers() noexcept {
     // leaves an existing mover alone. 5753C0 seeds a replacement from
     // published XY, heading and speed magnitude, retaining the driver.
     for(auto& a:actors_) {
-        if(!a.active||!a.impacted)continue;
+        // 434CCA iterates the registered list, not just the live movers.
+        // 5832A0 parks a retired slot until the next admission sweep.
+        // Countdown and GO give it a mover again without a new placement.
+        if(!a.active) {
+            if(!grid_staged_||!a.registration||!a.relocation_pending)continue;
+            a.active=true;
+            a.target_speed=0;
+            a.path={};
+        } else if(!a.impacted)continue;
         a.published_heading=a.car.owner_motion.heading;
         a.motion={float(a.car.position.x),float(a.car.position.y),
                   float(a.published_heading)*float(tau/65536),a.car.owner_speeds.magnitude};
@@ -929,7 +937,7 @@ bool RaceTraffic::prepare_frame(const std::array<const VehicleState*,4>& racers,
         // The 100000 at 41FB64 belongs to teardown.
         const auto world_frame=std::uint32_t(tick);
         if(!ai_traffic_full_update(world_frame,group_slot,group_size,full)){error="traffic scheduler refused";return false;}
-        if(full&&!a.crash_stop) {
+        if(full&&!a.crash_stop&&!a.relocation_pending) {
             if(!plan(i,std::uint32_t(world_clock_>=0?world_clock_:tick*4000/60),error))return false;
             if(!a.active)continue;
         }
