@@ -4,6 +4,7 @@ struct RaceTraffic::ActionContext {
     RaceTraffic& world;unsigned index;std::uint32_t tick;std::string& error;
     AiTrafficIntersectionRef intersection;
     float intersection_distance=0;
+    int intersection_route=-1;
     AiTrafficStopCandidate stop_candidate;
     AiTrafficAvoidanceState avoidance_candidate;
     AiRoadContextResult road_result;
@@ -133,11 +134,14 @@ struct RaceTraffic::ActionContext {
         if(!ai_traffic_intersection_reference(world.lines_,a.road.chain,a.road.flags.first_limited,
             world.intersections_.size(),intersection))return false;
         if(intersection.present) {
+            // 583D57 and 4546B0 read +5C of the first limited cell.
+            // The car may still be on a feeder with a different route id.
+            intersection_route=a.road.chain.cells[unsigned(a.road.flags.first_limited)].point.route_index;
             if(!ai_traffic_intersection_distance(world.lines_,world.intersections_,a.road.chain,
                 a.road.flags.first_limited,self,direction,intersection_distance))return false;
             float arrival=0;if(!ai_traffic_intersection_arrival(intersection_distance,a.car.owner_speeds.forward,arrival)||
                 !ai_traffic_intersection_register(world.intersections_[intersection.index],50+int(index),3,
-                    a.road.road.route,intersection_distance,arrival))return false;
+                    intersection_route,intersection_distance,arrival))return false;
         }
         return true;
     }
@@ -190,7 +194,7 @@ struct RaceTraffic::ActionContext {
             if(out.actor_override_enabled)a.actor_override=out.actor_override;
         }else if(action.kind==18) {
             if(!c.intersection.present||r->stop.intersection!=int(c.intersection.index))return false;
-            AiTrafficStopInput in;in.route=a.road.road.route;in.distance=c.intersection_distance;
+            AiTrafficStopInput in;in.route=c.intersection_route;in.distance=c.intersection_distance;
             in.absolute_speed=a.car.owner_speeds.magnitude;in.controller_cap=24.58650016784668F;
             const auto& self=a.neighbors.entries[unsigned(a.neighbors.self_index)];
             if(!query(&c,a.road.category,self.lane_lateral[unsigned(a.road.category-11)],99999.F,in.obstacle)||

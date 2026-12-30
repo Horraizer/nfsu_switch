@@ -869,8 +869,7 @@ RaceReturn run(const std::string& root, bool replay_mode, bool panel_mode, bool 
             return true;
         }});
     }
-    require(race.start(root,scene.track(),error,&progress,player_name,road_scene?&*road_scene:nullptr),error);
-    if(same_race_restart)race.session().hold_traffic_for_restart();
+    require(race.start(root,scene.track(),error,&progress,player_name,road_scene?&*road_scene:nullptr,same_race_restart),error);
     // Only the last readiness interval runs with an instantiated world.
     // Files read earlier (front end, cars, track, camera) cannot age it.
     const auto world_loaded_at=armGetSystemTick();
@@ -942,7 +941,7 @@ RaceReturn run(const std::string& root, bool replay_mode, bool panel_mode, bool 
     const auto persistent=payload.total();
     if(sweep)sweep_mark("race.frame_build",payload.description().c_str());
     RaceResultStatistics result_stats;
-    if((road_scene||event_number==0)&&!sweep&&!replay_mode&&!ab_enabled&&race.session().timing().stage==RaceStage::none) {
+    if((road_scene||event_number==0||drag_mode)&&!sweep&&!replay_mode&&!ab_enabled&&race.session().timing().stage==RaceStage::none) {
         // Feed one readiness sample to all racers. Replays and network
         // play never use local I/O timing. Do not wait out the interval
         // a second time. A suspended or invalid sample retains the minimum.

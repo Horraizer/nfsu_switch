@@ -245,7 +245,8 @@ bool RaceRun::prepare_metadata(const std::filesystem::path& root, std::string& e
     return read_metadata(root / "Frontend/FRONTB.LZC", root / "Global/GLOBALB.BUN", error, observer);
 }
 bool RaceRun::start(const std::filesystem::path& root, const TrackSlice& track, std::string& error,
-                    TrackSliceLoadObserver* observer, const std::string& player_name,const RoadSceneLoader* road_scene) {
+                    TrackSliceLoadObserver* observer, const std::string& player_name,const RoadSceneLoader* road_scene,
+                    bool same_race_restart) {
     if(road_scene && (!road_scene->load||authored_start_||free_drive_||race_type_==RaceType::drag||race_type_==RaceType::drift)) {
         error="road playlist requires a fresh ordinary race";return false;
     }
@@ -437,6 +438,11 @@ bool RaceRun::start(const std::filesystem::path& root, const TrackSlice& track, 
            !draw_road_start_scene(posix_file_system(),root,unsigned(rivals_.size()+1),player_grid_,
                                   session_->world_random_state(),id,error)||
            !read_start_timing(root,selection.region,id,countdown,release,tail,error))return false;
+        // 422FE9 runs the world before the opening cut, including in drag.
+        // There is no camera loader here. Omit the frozen cut, but keep
+        // the live lead-in and the authored release-to-end interval.
+        if(!same_race_restart&&!traffic_.empty()&&!authored_start_)
+            authored_scene_end_=countdown*3.F+float(tail)/30.F;
     }
     if(authored_start_){countdown=authored_countdown_;cinematic=authored_cinematic_;}
     VehiclePose start;
@@ -466,6 +472,7 @@ bool RaceRun::start(const std::filesystem::path& root, const TrackSlice& track, 
     if(!road_scene&&!drag_scene&&traffic_grid_spacing_>0&&!session_->stage_traffic_grid(traffic_grid_spacing_,traffic_grid_clearance_,error))
         return false;
     if(tail)session_->set_traffic_scene_tail(tail);
+    if(same_race_restart)session_->hold_traffic_for_restart();
     if (observer) observer->checkpoint("race session started");
     return true;
 }

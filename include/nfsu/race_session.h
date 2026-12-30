@@ -408,7 +408,7 @@ private:
     RacePresentation presentation_;
     CarAnimationState animation_;
     double service_brake_ = 0;
-    bool place_road_grid_car(const VehiclePose&,std::string&);
+    bool place_road_grid_car(const VehiclePose&,std::uint32_t* grid_random,std::string&);
     bool road_grid_placed_=false;
     bool started_ = false;
     bool lap_knockout_ = false;

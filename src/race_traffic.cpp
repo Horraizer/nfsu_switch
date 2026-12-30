@@ -308,7 +308,7 @@ bool RaceTraffic::activate(unsigned index,AiRoadCursor cursor,unsigned lane,std:
 }
 
 bool RaceTraffic::stage_authored(unsigned index,float spacing,std::int32_t clock,
-                                 float* placed_progress,std::string& error) {
+                                 std::string& error) {
     if(!has_spawn_table_)return true;
     const auto& race=course_->route;
     const auto& spline=race.spline;
@@ -339,7 +339,7 @@ bool RaceTraffic::stage_authored(unsigned index,float spacing,std::int32_t clock
         if(count[direction]==0)continue;
         const auto& candidate=candidates[direction][traffic_random(random)%count[direction]];
         const auto& road=*candidate.road;
-        const int lane=ai_traffic_grid_lane(road,direction==0,random,players_,false);
+        const int lane=ai_traffic_grid_lane(road,direction==0,random,{},false);
         if(lane<0)continue;
         // 598F00 samples between the authored reference and the road midpoint.
         const unsigned reference=unsigned(candidate.record->points[direction]);
@@ -363,10 +363,6 @@ bool RaceTraffic::stage_authored(unsigned index,float spacing,std::int32_t clock
                      std::uint32_t(clock),true,candidate.record->speed_limit,error,-1.F,0.F,
                      int(candidate.record-spawn_records_.data())))return false;
         if(!actors_[index].active)continue;
-        if(placed_progress) {
-            const float raw=road.points[point].path_distance;
-            *placed_progress=race.reverse?length-raw:raw;
-        }
         break;
     }
     return true;
@@ -409,7 +405,6 @@ bool RaceTraffic::stage_drag_grid(float spacing,float clearance,std::int32_t clo
     const float start=race.boundaries.at(unsigned(race.start)).percent*.01F*spline.path_length;
     auto& random=world_random_?*world_random_:rng_;
     const auto unit=[&](){return float(traffic_random(random)%0x7fffffffU)*4.656612873077393e-10F;};
-    std::array<float,kRaceTrafficCapacity> placed{};
     for(unsigned index=0;index<actors_.size();++index) {
         // 5991A0 tries one authored spacing interval per retry, starting at
         // traffic config ID minus 50 (the index in this pool).
@@ -419,24 +414,27 @@ bool RaceTraffic::stage_drag_grid(float spacing,float clearance,std::int32_t clo
                 float(index+attempt)*spacing,forward);
             if(candidate.route<0)continue;
             const auto& route=*lines_.find(candidate.route);
-            const int lane=ai_traffic_grid_lane(route,forward,random,players_,true);
+            // 422B36 stages traffic before 4222A0 registers local players.
+            // Live respawns can target a player lane only after this grid.
+            const int lane=ai_traffic_grid_lane(route,forward,random,{},true);
             if(lane<0)continue;
             const float position=progress(route.points[candidate.point].path_distance);
             if(std::abs(path_difference(position,start,spline))<clearance)continue;
             bool blocked=false;
+            // 59B1E0 compares the candidate to the projected positions of
+            // existing cars. Their coordinates follow the oriented race spline.
             for(unsigned i=0;i<index;++i)if(actors_[i].active&&
-                ai_traffic_spawn_gap_blocked(path_difference(position,placed[i],spline),spacing,true))blocked=true;
-            for(unsigned i=0;i<racers.size();++i)if(racers[i]&&
-                ai_traffic_spawn_gap_blocked(path_difference(position,progress(world_nodes_[i].progress),spline),spacing,false))blocked=true;
+                ai_traffic_spawn_gap_blocked(path_difference(position,actors_[i].coordinate.distance,spline),spacing,true))blocked=true;
+            for(unsigned i=0;i<racers.size();++i)if(world_nodes_[i].enabled&&
+                ai_traffic_spawn_gap_blocked(path_difference(position,racer_coordinates_[i].distance,spline),spacing,false))blocked=true;
             if(blocked)continue;
             if(!activate(index,candidate,unsigned(lane),std::uint32_t(clock),true,
                          std::numeric_limits<float>::infinity(),error))return false;
             if(!actors_[index].active)continue;
-            placed[index]=position;
             break;
         }
         if(!actors_[index].active&&
-           !stage_authored(index,spacing,clock,&placed[index],error))return false;
+           !stage_authored(index,spacing,clock,error))return false;
     }
     return true;
 }
@@ -463,7 +461,7 @@ bool RaceTraffic::stage_ordinary_grid(float spacing,float clearance,std::int32_t
         }
     }
     for(unsigned index=0;index<actors_.size();++index) {
-        if(!stage_authored(index,spacing,clock,nullptr,error))return false;
+        if(!stage_authored(index,spacing,clock,error))return false;
         if(actors_[index].active||!forward_weight)continue;
         const Route* selected=nullptr;
         unsigned point=0;

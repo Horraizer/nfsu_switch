@@ -1,4 +1,5 @@
 #include "nfsu/intro_grid.h"
+#include "nfsu/start_crowd.h"
 #include "nfsu/race_run.h"
 #include "nfsu/posix_file_system.h"
 #include "nfsu/arg_path.h"
@@ -18,7 +19,8 @@ int main(int argc,char** argv) {try {
     const std::string option=argc>=4?argv[3]:"";
     const bool fallback_start=option=="fallback-start";
     const bool retry=option=="retry";
-    const bool ordinary_start=option=="ordinary-start"||retry;
+    const bool reference=option=="reference-start";
+    const bool ordinary_start=option=="ordinary-start"||retry||reference;
     const bool start_only=fallback_start||ordinary_start;
     const bool traffic_enabled=start_only||option=="traffic";
     require(argc==3||traffic_enabled,"unknown traffic option");
@@ -29,7 +31,16 @@ int main(int argc,char** argv) {try {
     require(argc<5||ordinary_start||(fallback_start&&event==80&&(round==1||round==3)),
             "invalid startup round");
     IntroGrid grid;std::string error;
-    require(load_race_grid(root,event,"CIVIC",2,grid,error,nullptr,nullptr,round),error);
+    if(reference) {
+        require((event==5||event==11||event==29||event==70)&&!round,"unknown traffic reference");
+        const VehicleUpgradeLevels levels=event==5?VehicleUpgradeLevels{0,0,0,0,0,0,0,0,0,1,1}:
+            event==11?VehicleUpgradeLevels{0,0,1,1,0,1,1,1,1,1,1}:
+            event==29?VehicleUpgradeLevels{1,1,1,1,1,1,1,1,1,1,1}:VehicleUpgradeLevels{2,2,3,2,2,2,3,3,2,1,1};
+        TournamentTrafficRoster roster{};
+        require(load_race_grid(root,event,"CIVIC",2,grid,error,&levels,nullptr,round,
+            GridPlayerVisuals::load_with_scene,nullptr,std::nullopt,480073511U,&roster),error);
+        require(bool(grid.startup_random),"missing race seed");
+    } else require(load_race_grid(root,event,"CIVIC",2,grid,error,nullptr,nullptr,round),error);
     const IntroGridActor* human=nullptr;std::vector<RaceRivalSetup> rivals;std::array<int,3> contexts{};
     for(const auto& actor:grid.actors) {
         if(actor.config.role==Event0Role::opponent) {
@@ -48,10 +59,20 @@ int main(int argc,char** argv) {try {
     std::vector<RaceTrafficSetup> traffic;
     if(traffic_enabled)for(const auto& actor:grid.traffic)
         traffic.push_back({actor.placement_spec,actor.hull,actor.assets.car_type_name,unsigned(actor.assets.car_type)});
-    require(run.set_intro_traffic(traffic,error),error);
+    if(reference) {
+        require(run.set_intro_traffic(traffic,error,grid.startup_random->before_world),error);
+        require(bool(human->config.performance),"missing reference performance");
+        require(run.set_performance_levels(*human->config.performance,error),error);
+    } else require(run.set_intro_traffic(traffic,error),error);
     TrackSlice track;
     require(load_track_slice(posix_file_system(),root,track,error,nullptr,nullptr,event,false,round),error);
-    require(run.start(root,track,error),error);
+    StartCrowd camera;
+    RaceRun::RoadSceneLoader loader{posix_file_system(),[&](unsigned id,RaceStartClock& clock,std::string& why){
+        SupportedRaceSelection race;
+        return supported_race_selection(event,round,race)&&
+            camera.load_camera(posix_file_system(),root,id,race.region,clock,why);
+    }};
+    require(run.start(root,track,error,nullptr,{},reference&&event==5?&loader:nullptr,retry),error);
     const bool check_grid=traffic_enabled;
     const auto active_count=[](const RaceTraffic& owner) {
         const auto& cars=owner.actors();
@@ -62,9 +83,39 @@ int main(int argc,char** argv) {try {
     if(check_grid)require(initial_count>=(start_only?1:2),"traffic must already be placed before countdown");
     if(check_grid)for(const auto& car:run.session().traffic()->actors())if(car.active)
         require(car.target_speed==0,"drag grid published speed before driver update");
+    if(reference) {
+        // PC 598BF0/5991A0/598C80 at the same world seed. Matched by
+        // model and first published world position on GameCube GNDE69.
+        struct Slot { unsigned model,route,point,lane; int crossing; };
+        const std::vector<Slot> wanted=event==5?std::vector<Slot>{
+            {27,23,22,1,-1},{28,21,15,1,-1},{31,34,56,7,-1},
+            {23,35,65,6,-1},{24,35,75,7,-1},{21,34,65,6,-1}}:event==11?std::vector<Slot>{
+            {27,2,0,3,-1},{28,2,6,2,-1},{31,2,9,3,-1},{23,2,15,1,-1},
+            {24,2,12,3,-1},{21,2,23,1,-1},{24,2,26,2,-1},{21,2,29,0,-1},
+            {28,2,34,3,-1},{28,3,26,3,-1},{28,3,29,3,-1},{31,2,37,0,-1},
+            {27,2,40,1,-1},{28,3,37,0,-1}}:event==29?std::vector<Slot>{
+            {27,20,0,0,-1},{28,24,10,1,-1},{31,24,2,1,-1},{23,21,21,1,-1},
+            {24,23,16,0,-1},{21,23,12,0,-1},{24,21,16,1,-1},{21,103,11,0,0},{28,106,13,7,2}}:
+            std::vector<Slot>{{27,113,7,0,1},{28,112,11,7,0},{31,114,10,6,2}};
+        const auto& cars=run.session().traffic()->actors();
+        require(cars.size()==(event==5?6U:event==11?14U:12U)&&std::size_t(initial_count)==wanted.size(),
+                "traffic pool or accepted grid size changed");
+        for(unsigned i=0;i<cars.size();++i) {
+            const auto& car=cars[i];
+            if(i>=wanted.size()) {
+                require(!car.active&&!car.registration,"rejected placement became active");
+                continue;
+            }
+            const auto& pin=wanted[i];
+            require(car.active&&car.registration==i+1&&car.setup.car_type==pin.model&&
+                    unsigned(car.cursor.route)==pin.route&&unsigned(car.cursor.point)==pin.point&&
+                    unsigned(car.lane)==pin.lane&&car.authored_placement==pin.crossing,
+                    "wrong initial traffic at slot "+std::to_string(i));
+        }
+        require(run.session().timing().stage==RaceStage::none,"missing live traffic lead-in");
+    }
     if(retry) {
         auto& session=run.session();
-        session.hold_traffic_for_restart();
         const auto& cars=session.traffic()->actors();
         std::vector<VehicleVec3> initial;
         for(const auto& car:cars)initial.push_back(car.car.position);
@@ -86,10 +137,10 @@ int main(int argc,char** argv) {try {
                 session.traffic()->spawns==std::uint64_t(initial_count),"traffic changed before retry GO");
             if(live==60) {
                 require(target_resumed,"retry traffic never received a driver speed after GO");
-                // 34035 GO minus release spans 113, 133 and 88 scene frames
+                // 34035 GO minus release spans 88, 113 and 113 scene frames
                 // for these seeded grids. The HUD samples at 60 Hz.
                 if(event==9||event==80) {
-                    const unsigned frames=event==80?88U:round?133U:113U;
+                    const unsigned frames=event==9&&!round?88U:113U;
                     require(held==2*frames||held+1==2*frames,"drag countdown lost its scene clock");
                 }
                 if(event==80)require(active_count(*session.traffic())==initial_count&&
@@ -125,13 +176,23 @@ int main(int argc,char** argv) {try {
     }
     if(start_only) {
         const auto& session=run.session();
-        for(unsigned frame=0;frame<420;++frame) {
+        for(unsigned frame=0;frame<(reference&&event==5?1200U:540U);++frame) {
             GamepadFrame pad;pad.pads[0].connected=true;
             require(run.simulate(pad,error)&&run.commit(error),error);
+            if(reference&&session.timing().stage==RaceStage::countdown)
+                require(session.timing().countdown_start_ticks>=kRaceWorldStartTicks+2*kRaceTicksPerSecond,
+                        "skipped the moving world before countdown");
             if(session.timing().stage!=RaceStage::racing)continue;
             const auto& traffic_owner=*session.traffic();
             const auto at_go=active_count(traffic_owner);
             require(at_go>0,"no staged traffic survived to GO");
+            if(reference&&event==29) {
+                // GNDE69 slot 54 is at X=99.24 at GO. A controller using
+                // feeder 23 instead of the upcoming road 24 brakes at X=42.
+                const auto& feeder=traffic_owner.actors().at(4);
+                require(feeder.active&&std::abs(feeder.car.position.x-99.24)<8.,
+                        "traffic stopped at the feeder instead of using the junction road");
+            }
             if(fallback_start)require(at_go==initial_count,"drag fallback field changed before GO");
             require(std::uint64_t(initial_count)==traffic_owner.spawns,"recycler ran during the start grid");
             std::cout<<"PASS start event "<<event<<" round "<<round<<" with "<<initial_count

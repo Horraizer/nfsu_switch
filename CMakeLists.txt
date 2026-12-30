@@ -2474,6 +2474,16 @@ if(NFSU_BUILD_TESTS)
             LABELS retail FIXTURES_REQUIRED nfsu_retail_read_only TIMEOUT 1800)
         add_test(NAME nfsu_traffic_retry_knockout_retail
             COMMAND nfsu_drag_tournament_paths_retail_tests "${NFSU_RETAIL_ROOT}" 5 retry)
+        add_test(NAME nfsu_traffic_reference_road_5_retail
+            COMMAND nfsu_drag_tournament_paths_retail_tests "${NFSU_RETAIL_ROOT}" 5 reference-start)
+        set_tests_properties(nfsu_traffic_reference_road_5_retail PROPERTIES
+            LABELS retail FIXTURES_REQUIRED nfsu_retail_read_only TIMEOUT 1800)
+        foreach(event 11 29 70)
+            add_test(NAME nfsu_traffic_reference_drag_${event}_retail
+                COMMAND nfsu_drag_tournament_paths_retail_tests "${NFSU_RETAIL_ROOT}" ${event} reference-start)
+            set_tests_properties(nfsu_traffic_reference_drag_${event}_retail PROPERTIES
+                LABELS retail FIXTURES_REQUIRED nfsu_retail_read_only TIMEOUT 1800)
+        endforeach()
         add_test(NAME nfsu_traffic_retry_drag_reverse_retail
             COMMAND nfsu_drag_tournament_paths_retail_tests "${NFSU_RETAIL_ROOT}" 9 retry 0)
         add_test(NAME nfsu_traffic_retry_drag_forward_retail

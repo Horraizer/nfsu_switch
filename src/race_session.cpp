@@ -81,11 +81,11 @@ bool RaceSession::recycle_traffic_before_controllers(const AiRoadCursor* human_r
         human_rival_&&rivals_[0]->progress().wrong_way,second_road);
 }
 
-bool RaceSession::place_road_grid_car(const VehiclePose& pose,std::string& error) {
+bool RaceSession::place_road_grid_car(const VehiclePose& pose,std::uint32_t* grid_random,std::string& error) {
     if(started_||road_grid_placed_||!course_.has_route||!vehicle_.valid()||!vehicle_.start(pose)) {
         error="road grid vehicle placement refused";return false;
     }
-    if(physical_selector()==1&&world_random_)vehicle_.initialize_gearbox_offsets(*world_random_);
+    if(physical_selector()==1&&grid_random)vehicle_.initialize_gearbox_offsets(*grid_random);
     road_grid_placed_=true;
     return true;
 }
@@ -93,9 +93,18 @@ bool RaceSession::place_road_grid_car(const VehiclePose& pose,std::string& error
 bool RaceSession::prepare_road_grid(float spacing,float clearance,std::string& error) {
     // 422A70 constructs the participants before the traffic factory. 421F00
     // enters the road scene after that factory and before controller updates.
-    if(!place_road_grid_car(course_.start,error))return false;
-    for(std::size_t i=0;i<rivals_.size();++i)
-        if(!rivals_[i]->place_road_grid_car(rival_setup_[i].pose,error))return false;
+    // 422AEC constructs each participant in grid order. 425150 selects
+    // full physics for every drag racer. Their gearboxes use the same
+    // world stream, including rivals without a traffic owner of their own.
+    for(unsigned rank=0;rank<=rivals_.size();++rank) {
+        const unsigned actor=rank==player_grid_-1?0U:rank<player_grid_-1?rank+1:rank;
+        auto& racer=actor?*rivals_[actor-1]:*this;
+        const auto& pose=actor?rival_setup_[actor-1].pose:course_.start;
+        // Ordinary rivals are promoted by the controller only after the
+        // scene draw in the original. The port already owns those bodies.
+        auto* random=drag_?world_random_:racer.world_random_;
+        if(!racer.place_road_grid_car(pose,random,error))return false;
+    }
     return spacing<=0||stage_traffic_grid(spacing,clearance,error);
 }
 
@@ -783,7 +792,7 @@ bool RaceSession::start(std::string& error,const VehiclePose* pose,float countdo
         // A zero-release scene without car tracks holds the authored grid.
         // Fit its four wheel heights once, then let the live countdown run.
         // Settling it in gear first displaces the car and biases wheelspin.
-        if(road_scene_end_>0&&!road_scene_slots_&&cinematic_seconds==0) {
+        if(!drag_&&road_scene_end_>0&&!road_scene_slots_&&cinematic_seconds==0) {
             auto position=body.state().position;
             PlayerRigidMatrix axes;
             std::array<VehicleTrackCast,kVehicleWheelCount> casts;
