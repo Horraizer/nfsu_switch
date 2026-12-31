@@ -13,15 +13,15 @@ EDITIONS = {
 # The release coordinator supplies both entries after testing a specific
 # source edition with the complete NRO, VPK or 3DSX. No runtime settings.
 PROGRAM_SHA256 = {
-    ('gc', '3ds'): "44499e3b31e8baf3fdaf364e0b6cc38e1a93221ebe858be33db064c7ec9634da",
-    ('gc', 'switch'): "ebee9d9f60bcdb7bb17312f7d8dee8851e170abcb589bbf2f65091694579f592",
-    ('gc', 'vita'): "f812546eacd72a090ced2c15853684bbc10dea94cd00a3a52d73e2fdc9a2c4bc",
-    ('ps', '3ds'): "dd8e7640b59ffd9044a1e4f3db9e6b4ad9c1aaa0bbd29aaa7dacaf89a9ac01dc",
-    ('ps', 'switch'): "ebee9d9f60bcdb7bb17312f7d8dee8851e170abcb589bbf2f65091694579f592",
-    ('ps', 'vita'): "f812546eacd72a090ced2c15853684bbc10dea94cd00a3a52d73e2fdc9a2c4bc",
-    ('xb', '3ds'): "9e061bb5af54e4921b458e7b4aac560d5a37178fd4e4f6790ce7db08c95f0ca5",
-    ('xb', 'switch'): "ebee9d9f60bcdb7bb17312f7d8dee8851e170abcb589bbf2f65091694579f592",
-    ('xb', 'vita'): "f812546eacd72a090ced2c15853684bbc10dea94cd00a3a52d73e2fdc9a2c4bc",
+    ('gc', '3ds'): "dae1abbce5690c1c0276030125596f2b7f2e70686190b1c676a31ab1ad21bf9b",
+    ('gc', 'switch'): "f93eb5cbd9c039f00aab1724dbf3ce0fa71eee12bba55034b705d0fed63bc50e",
+    ('gc', 'vita'): "d6c2ed8d62e1db92e98d6a4fd1d3cdda5a25552eb27cde4312d909eb12317c31",
+    ('ps', '3ds'): "8a740d87343979ae66ea741f8bb222729802c2f58c06ce3ee3150e968a0ba6b3",
+    ('ps', 'switch'): "f93eb5cbd9c039f00aab1724dbf3ce0fa71eee12bba55034b705d0fed63bc50e",
+    ('ps', 'vita'): "d6c2ed8d62e1db92e98d6a4fd1d3cdda5a25552eb27cde4312d909eb12317c31",
+    ('xb', '3ds'): "80e202dc0d36d31a9e6e3eae4dc052555470c396137bbcfc4eb1d729ee3f7d02",
+    ('xb', 'switch'): "f93eb5cbd9c039f00aab1724dbf3ce0fa71eee12bba55034b705d0fed63bc50e",
+    ('xb', 'vita'): "d6c2ed8d62e1db92e98d6a4fd1d3cdda5a25552eb27cde4312d909eb12317c31",
 }
 VERIFIED_PAIRS = frozenset(PROGRAM_SHA256)
 

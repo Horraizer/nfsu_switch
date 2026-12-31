@@ -147,7 +147,7 @@ class KitTests(unittest.TestCase):
                     self.assertTrue(env["PATH"].startswith("D:/FFmpeg/bin"))
                     if action == "build":
                         output = Path(args[args.index("--output") + 1])
-                        self.assertEqual(output.name, f"UG-{target}-56")
+                        self.assertEqual(output.name, f"UG-{target}-57")
 
     def test_console_rejects_pc_inputs_and_unsafe_output(self):
         self.enable("3ds")

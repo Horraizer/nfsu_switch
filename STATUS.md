@@ -1,6 +1,20 @@
-# Nintendo Switch | Status for ports-56
+# Nintendo Switch | Status for ports-57
 
-[Install and play](README.md) | [Download UG Builder 56](https://github.com/Horraizer/nfsu_switch/releases/download/ports-56/UG-Builder-56.zip) | [Builder reference](builder/README.md)
+[Install and play](README.md) | [Download UG Builder 57](https://github.com/Horraizer/nfsu_switch/releases/download/ports-57/UG-Builder-57.zip) | [Builder reference](builder/README.md)
+
+## Traffic in 57
+
+The traffic simulation now accounts for the starting order when setting
+up drag races. It advances during the live lead-in and treats an immediate
+restart separately. Crossing traffic also uses the next road cell and
+the gap along the road when deciding whether to enter a junction.
+
+Desktop tests compare the starting grid with the PC placement decisions
+and GameCube observations. The cars can travel different distances by GO,
+especially when the original game repositions a vehicle before the race.
+
+The comparison covers race starts. It does not establish identical
+traffic throughout a full race or confirm performance on hardware.
 
 ## What you can try
 
@@ -105,7 +119,7 @@ Use the footer button to shut the helper down after the job.
 ### Older releases
 
 These notes describe the build named in each document. Use the
-[current Windows setup](#windows-setup) for the input choices in 56.
+[current Windows setup](#windows-setup) for the input choices in 57.
 
 - [December 7 tournament build](https://github.com/Horraizer/nfsu_switch/releases/tag/v0.2-tournament-20261207-r1),
   [changes and checks](docs/RELEASE_20261207.md) and
