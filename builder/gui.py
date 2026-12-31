@@ -130,7 +130,10 @@ class Builder:
 
     def hint(self, event=None):
         tag = SYSTEMS[self.platform.get()]
-        if tag == LOCAL:
+        if ((build.kit_root(ROOT) / "Programs").is_dir() and not (ROOT / ".git").exists()
+                and os.environ.get("UG_BUILDER_OFFLINE") != "1"):
+            where = "Clear Local build to compile current main from GitHub."
+        elif tag == LOCAL:
             where = "Local source."
         elif build.local_source(ROOT, tag).exists():
             where = f"Local kit source for {tag}."
@@ -282,6 +285,8 @@ class Builder:
 
 
 if __name__ == "__main__":
+    import updates
+    updates.start(build, Path(__file__).name, sys.argv)
     window = tk.Tk()
     if "--smoke" in sys.argv:
         window.withdraw()

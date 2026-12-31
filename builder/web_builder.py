@@ -489,4 +489,6 @@ def main():
 
 
 if __name__ == "__main__":
+    import updates
+    updates.start(build, Path(__file__).name, sys.argv)
     main()

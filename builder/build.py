@@ -17,7 +17,7 @@ import game_archive
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
-RELEASE = "57"
+RELEASE = "58"
 TAG = "ports-" + RELEASE
 WORK_PREFIX = "ug" + RELEASE + "-"
 REPORT_PREFIX = WORK_PREFIX + "diagnostics-"
@@ -33,6 +33,9 @@ LEGACY_CONSOLE_3DS_SHA256 = frozenset({
     "44499e3b31e8baf3fdaf364e0b6cc38e1a93221ebe858be33db064c7ec9634da",  # 56 GC
     "dd8e7640b59ffd9044a1e4f3db9e6b4ad9c1aaa0bbd29aaa7dacaf89a9ac01dc",  # 56 PS2
     "9e061bb5af54e4921b458e7b4aac560d5a37178fd4e4f6790ce7db08c95f0ca5",  # 56 Xbox
+    "051820af810761008286ab0dc5c9a755d83c31b304171bd59b98a5afd27dc09f",  # 57 GC
+    "be1aa1d9458a24a95a478363cbf77a79c1a870e9469bb6718f5ec415872ee91a",  # 57 PS2
+    "c8bb92a0a77982168bde40d85d5ee1e219e72601eae549e60b736b7d7a2cecc6",  # 57 Xbox
 })
 # Empty placeholders in the supported Underground PC installation.
 EMPTY_OK = {
@@ -145,21 +148,32 @@ def offline_kit():
             any((kit_root(ROOT) / folder).exists() for folder in ("Programs", "LocalSources")))
 
 
-def source_tree(target, path, work, *, local_only=False):
+def fetch_current(target, work):
+    source = work / "source"
+    say(f"Getting current {target} source from GitHub (main)...")
+    run("git", "clone", "--depth", "1", "--branch", "main", "--single-branch",
+        f"https://github.com/Horraizer/nfsu_{target}.git", source)
+    revision = subprocess.check_output(["git", "-C", source, "rev-parse", "HEAD"], text=True)
+    say("Building source revision " + revision.strip())
+    return source
+
+
+def source_tree(target, path, work, *, local_only=False, compile_kit=False):
     source = path or ROOT
-    if not path and (ROOT / "builder/platform.txt").read_text("ascii").strip() != target:
+    offline = os.environ.get("UG_BUILDER_OFFLINE") == "1"
+    if (compile_kit and not path and not local_only and not offline
+            and (kit_root(ROOT) / "Programs").is_dir() and not (ROOT / ".git").exists()):
+        source = fetch_current(target, work)
+    elif not path and (ROOT / "builder/platform.txt").read_text("ascii").strip() != target:
         source = local_source(ROOT, target)
         if source.exists():
             say("Using local source: " + str(source))
         elif local_only:
             raise ValueError("Select the matching local 3DS converter checkout with --source.")
-        elif offline_kit():
+        elif offline_kit() or offline:
             raise ValueError(f"Select the local {target} source checkout with --source.")
         else:
-            source = work / "source"
-            say(f"Getting {target} source {TAG} from GitHub...")
-            run("git", "clone", "--depth", "1", "--branch", TAG, "--single-branch",
-                f"https://github.com/Horraizer/nfsu_{target}.git", source)
+            source = fetch_current(target, work)
     marker = source / "builder/platform.txt"
     if not marker.is_file() or marker.read_text("ascii").strip() != target:
         raise ValueError("Wrong platform in source folder: " + str(source))
@@ -412,8 +426,15 @@ def prepare(args):
             say("Using verified program " + str(args.binary))
     else:
         say("Checking Underground 1.4 USA...")
+    kit_pin = None
     if args.binary and not args.check:
         check_program(args.target, args.binary, pc_input=not args.edition)
+        if not args.edition and args.binary == local_program(ROOT, args.target):
+            import targets54
+            kit_pin = (targets54.PC_3DS_SHA256 if args.target == "3ds" else
+                        targets54.PROGRAM_SHA256[("gc", args.target)])
+            if hashlib.sha256(args.binary.read_bytes()).hexdigest() != kit_pin:
+                raise ValueError("Wrong gameplay program. Restore Programs from this kit.")
     if args.output:
         args.output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=WORK_PREFIX, dir=args.output.parent if args.output else None) as temp:
@@ -449,7 +470,7 @@ def prepare(args):
             say(f"Inputs OK: {len(files)} game files{extra}. No SDK invoked.")
             return
         if args.target == "3ds":
-            src = local_3ds or source_tree(args.target, args.source, work)
+            src = local_3ds or source_tree(args.target, args.source, work, compile_kit=not args.binary)
             try:
                 program = new3ds(src, work, sd, addons, args)
             except (OSError, ValueError, subprocess.CalledProcessError):
@@ -463,7 +484,7 @@ def prepare(args):
         else:
             program = args.binary
             if not program:
-                src = source_tree(args.target, args.source, work)
+                src = source_tree(args.target, args.source, work, compile_kit=True)
                 say("Compiling gameplay build...")
                 program = switch(src, work / "nx", args.jobs) if args.target == "switch" else vita(src, work, args.jobs)
             if args.pc != data:
@@ -480,6 +501,8 @@ def prepare(args):
         if args.edition:
             targets54.verify_program(pair, dest)
         check_program(args.target, dest, pc_input=not args.edition)
+        if kit_pin and hashlib.sha256(dest.read_bytes()).hexdigest() != kit_pin:
+            raise ValueError("The selected gameplay program changed during conversion.")
         if destination_exists(args.output):
             raise ValueError("Output changed while building. Pick a new destination.")
         sd.rename(args.output)
@@ -503,7 +526,10 @@ def main():
     parser.add_argument("--prepared", type=Path, help="Import prepared 3DS assets for a PC source")
     parser.add_argument("--reuse-grids", type=Path, help="Revalidate 3DS grids for a PC source")
     parser.add_argument("--jobs", type=int, default=min(6, os.cpu_count() or 1))
+    parser.add_argument("--offline", action="store_true", help="Use local platform sources only")
     args = parser.parse_args()
+    if args.offline:
+        os.environ["UG_BUILDER_OFFLINE"] = "1"
     if isinstance(args.inspect, Path):
         if args.pc:
             parser.error("Give one Underground path, with --inspect or --pc.")

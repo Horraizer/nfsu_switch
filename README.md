@@ -1,6 +1,6 @@
 # ![Need for Speed Underground for Nintendo Switch](art/switch.svg)
 
-**[Download UG Builder 57 for Windows (ZIP)](https://github.com/Horraizer/nfsu_switch/releases/download/v1.02/UG-Builder-57.zip)** | [v1.02 release notes](https://github.com/Horraizer/nfsu_switch/releases/tag/v1.02) | [Status and limits](STATUS.md)
+**[Download UG Builder 58 for Windows (ZIP)](https://github.com/Horraizer/nfsu_switch/releases/download/ports-58/UG-Builder-58.zip)** | [v1.02 release notes](https://github.com/Horraizer/nfsu_switch/releases/tag/ports-58) | [Status and limits](STATUS.md)
 
 Race on the handheld screen or dock the Switch and play head-to-head.
 This experimental native port of **Need for Speed Underground (2003)**
@@ -31,7 +31,7 @@ of the Underground source. Leave this row empty for the standard roster.
 The kit includes the gameplay NRO. You can use it without the Switch SDK.
 
 1. Install **64-bit Python 3.12** with the Python launcher and Tcl/Tk.
-   Extract the full kit to a short ASCII path such as `D:/UG57`.
+   Extract the full kit to a short ASCII path such as `D:/UG58`.
 2. For a console source or the optional BMW, install the
    [converter packages](STATUS.md#windows-setup).
 3. Run **Build.cmd** at the kit root. Keep the console window open.
@@ -39,7 +39,7 @@ The kit includes the gameplay NRO. You can use it without the Switch SDK.
 4. Choose Underground, optionally add Most Wanted, then select
    **Switch**. Use the file picker for large images.
 5. Pick an SD folder or ZIP and an output parent outside the kit and games.
-   Start the build. Wait for completion, then open `UG-switch-57` or
+   Start the build. Wait for completion, then open `UG-switch-58` or
    extract the finished ZIP.
 
 ## Install on Switch

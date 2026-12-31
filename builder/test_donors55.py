@@ -96,7 +96,7 @@ class DonorTests(unittest.TestCase):
                         with patch.object(sys, "argv", gui.command("build", tag, items)):
                             build.main()
                         suffix = "" if path == self.mw else "-2"
-                        out = parent / f"UG-{tag}-57{suffix}"
+                        out = parent / f"UG-{tag}-58{suffix}"
                         self.assertEqual((out / build.TARGETS[tag]).read_bytes(), b"fixture")
                         if tag == "3ds":
                             self.assertEqual(list(out.rglob("Addons")), [])
@@ -164,7 +164,7 @@ class DonorTests(unittest.TestCase):
                     build.main()
                 self.assertEqual(stopped.exception.code, 1)
                 self.assertIn("bad disc" if effect != partial else "three complete BMW", err.getvalue())
-                self.assertFalse((self.base / "UG-switch-57").exists())
+                self.assertFalse((self.base / "UG-switch-58").exists())
         self.pc.assert_not_called()
         for action in ("prepare", "catalog"):
             with self.assertRaisesRegex(ValueError, "only Underground"):
