@@ -213,8 +213,9 @@ struct RaceTraffic::ActionContext {
         input.extension.actor_velocity={float(a.car.velocity.x),float(a.car.velocity.y),float(a.car.velocity.z)};
         input.extension.actor_forward=a.car.rigid_body.axes[0];input.extension.absolute_speed=a.car.owner_speeds.magnitude;
         input.extension.clearance=float(a.box.high.y-a.box.low.y)*.5F;input.extension.margin=1;
-        input.tick=c.tick;input.retain_parameters={16,0,0};input.previous.path=a.published_path;
-        input.rebuild=c.road_result.reselected||!a.published_path.path.count;
+        // 45AE10 asks the strategy at +3FC before the road-change flag.
+        // Traffic virtual +1C (577FD0) always requests a fresh path.
+        input.tick=c.tick;input.rebuild=true;
         input.category_available=ai_road_category_available(c.roads(),a.road.road,a.road.category);
         AiManeuverResult path;if(!ai_action_plan_path(a.maneuver,input,path))return false;
         a.published_path=path.path;auto driver=path.path;

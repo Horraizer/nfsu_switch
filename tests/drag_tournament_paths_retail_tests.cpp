@@ -84,6 +84,21 @@ void check_road_clock(RaceRun& run) {
     const auto& route=session.course().route;
     require(route.point_to_point&&route.laps==1&&route.event_laps==2,
             "sprint lost the setup lap count for AI timing");
+    // 45AE10 asks the traffic strategy before reusing a Driver path.
+    // 577FD0 selects a fresh path even when the road has not changed.
+    // A retained prefix would leave the old trim cursor in the action.
+    unsigned refreshed=0;
+    for(unsigned frame=0;frame<360;++frame) {
+        require(run.simulate_frame(pad,1./60.,error)&&run.commit(error),error);
+        for(const auto& actor:session.traffic()->actors()) {
+            if(!actor.active||actor.action_owner.current.kind!=8)continue;
+            const auto& path=actor.published_path;
+            if(path.path.count<2)continue;
+            require(path.cursor==0,"traffic carried the previous Driver cursor into a new plan");
+            ++refreshed;
+        }
+    }
+    require(refreshed>0,"no active traffic plan at the start");
     DriveControls controls;
     controls.update(pad);
     for(int byte=0;byte<256;++byte) {
