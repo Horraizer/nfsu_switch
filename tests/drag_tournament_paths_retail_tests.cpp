@@ -155,6 +155,23 @@ int main(int argc,char** argv) {try {
                 if(event==80)require(active_count(*session.traffic())==initial_count&&
                     session.traffic()->spawns==std::uint64_t(initial_count),"recycled before start scene ended");
                 require(held>0&&moved>0,"retry needs a hold and moving traffic after GO");
+                // Drive into a live traffic body before the original post-GO
+                // camera tail would expire. A retry has no opening cut.
+                const auto hit=std::find_if(cars.begin(),cars.end(),[](const auto& c){return c.active;});
+                require(hit!=cars.end(),"no live traffic for retry contact");
+                const auto before=hit->contacts;
+                auto& player=const_cast<VehicleState&>(session.car());
+                player.orientation=hit->car.orientation;
+                const auto& q=player.orientation;
+                const VehicleVec3 f{1-2*(q.y*q.y+q.z*q.z),2*(q.x*q.y+q.w*q.z),2*(q.x*q.z-q.w*q.y)};
+                const auto p=hit->car.position;
+                player.position={p.x-4*f.x,p.y-4*f.y,p.z-4*f.z};
+                player.velocity={f.x*45,f.y*45,f.z*45};
+                player.rigid_body_ready=false;
+                player.body_rest_state=0;
+                for(unsigned k=0;k<4&&hit->contacts==before;++k)
+                    require(run.simulate(pad,error)&&run.commit(error),error);
+                require(hit->contacts>before&&hit->pair_history[0].valid,"retry discarded player traffic contact");
                 std::cout<<"PASS restart event "<<event<<" round "<<round<<" held "<<held
                          <<" frames, moving after GO "<<moved<<'\n';
                 return 0;

@@ -1762,7 +1762,8 @@ bool RaceSession::resolve_world_contacts(const std::array<RaceContactPose,4>& pr
     }
     // 59B710 disables body contacts on scene entry. 434CBC restores the
     // movers at countdown and GO, but only 59B790 releases the body lock.
-    const bool traffic_locked=timing_.stage!=RaceStage::none&&
+    // A retry retains the relocation delay, but never entered the cut.
+    const bool traffic_locked=!restart_traffic_held_&&timing_.stage!=RaceStage::none&&
         (road_scene_end_>0||traffic_scene_tail_)&&!start_scene_finished(traffic_scene_tail_);
     if(traffic_&&!traffic_locked)for(unsigned i=0;i<traffic_->contact_actors().size();++i) {
         auto& t=traffic_->contact_actors()[i];if(!t.active)continue;
