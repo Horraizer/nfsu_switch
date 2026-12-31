@@ -149,7 +149,7 @@ private:
     bool frame_prepared_=false,grid_staged_=false;
     bool activate(unsigned,AiRoadCursor,unsigned,std::uint32_t,bool,float speed_limit,std::string&,
                   float relocation_speed=-1.F,float longitudinal_offset=0.F,int authored_placement=-1);
-    bool stage_authored(unsigned,float spacing,std::int32_t clock,float* placed_progress,std::string&);
+    bool stage_authored(unsigned,float spacing,std::int32_t clock,std::string&);
     bool stage_drag_grid(float spacing,float clearance,std::int32_t clock,std::string&);
     bool stage_ordinary_grid(float spacing,float clearance,std::int32_t clock,std::string&);
     bool spawn(unsigned,const std::array<const VehicleState*,4>&,std::uint64_t,std::string&);

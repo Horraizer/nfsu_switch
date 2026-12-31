@@ -63,7 +63,7 @@ public:
         std::optional<std::uint32_t> global_random_before_world=std::nullopt);
     bool start(const std::filesystem::path& root, const TrackSlice& track, std::string& error,
                TrackSliceLoadObserver* observer = nullptr, const std::string& player_name = {},
-               const RoadSceneLoader* road_scene = nullptr);
+               const RoadSceneLoader* road_scene = nullptr, bool same_race_restart = false);
     bool simulate(const GamepadFrame& pad, std::string& error,
                   RaceSimulationProfile* profile=nullptr,TimingService* timer=nullptr);
     bool simulate_frame(const GamepadFrame& pad,double real_seconds,std::string& error,
