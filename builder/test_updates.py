@@ -15,15 +15,24 @@ import build
 import updates
 
 
-def archive(extra=None):
+def archive(extra=None, missing=None, broken=False):
     output = io.BytesIO()
-    with zipfile.ZipFile(output, "w") as kit:
-        kit.writestr("Builder/builder/build.py", 'RELEASE = "59"\n')
+    files = {name: b"test" for name in updates.REQUIRED}
+    for root, platform in updates.SOURCES.items():
+        base = root + "/builder/"
+        files[base + "build.py"] = b'RELEASE = "59"\n'
+        files[base + "platform.txt"] = platform.encode()
+        for name in updates.LAUNCH:
+            files[base + name] = b"test"
         for name in ("gui.py", "web_builder.py"):
-            kit.writestr("Builder/builder/" + name, "import sys\nsys.exit(23)\n")
-        for name in ("NFSU_switch.nro", "NFSU-Vita.vpk", "UGCareer50.3dsx",
-                     "ps/UGCareer50.3dsx", "gc/UGCareer50.3dsx", "xb/UGCareer50.3dsx"):
-            kit.writestr("Programs/" + name, "test")
+            files[base + name] = (b"raise RuntimeError()" if broken else
+                                  b"import sys\nsys.exit(0)\n")
+    files["Relink/Files.txt"] = "".join(
+        f"{len(data)} {name}\n" for name, data in files.items()).encode()
+    with zipfile.ZipFile(output, "w") as kit:
+        for name, data in files.items():
+            if name != missing:
+                kit.writestr(name, data)
         if extra:
             kit.writestr(extra, "bad")
     return output.getvalue()
@@ -56,10 +65,30 @@ class UpdateTests(unittest.TestCase):
             self.download.reset_mock()
             with self.assertRaises(SystemExit) as exit_status:
                 updates.start(build, "web_builder.py", ["test"])
-            self.assertEqual(exit_status.exception.code, 23)
+            self.assertEqual(exit_status.exception.code, 0)
             self.assertEqual(self.download.call_count, count)
             self.assertEqual(len(list((self.base / "Updates").glob("*.zip"))), 1)
             self.assertFalse(list((self.base / "Updates").glob("kit-*")))
+
+    def test_bad_updates_fall_back_on_first_launch_and_cached_launch(self):
+        for data in (archive(missing="Builder/builder/platform.txt"),
+                     archive(missing="LocalSources/3ds/sdtools/prepare.py"),
+                     archive(broken=True)):
+            self.data = data
+            self.asset.update(size=len(data), digest="sha256:" + hashlib.sha256(data).hexdigest())
+            for count in (2, 1):
+                self.serve()
+                self.download.reset_mock()
+                updates.start(build, "web_builder.py", ["test"])
+                self.assertEqual(self.download.call_count, count)
+                self.assertFalse(list((self.base / "Updates").glob("kit-*")))
+
+    def test_standalone_offline_vita_never_starts_network_build(self):
+        with patch.object(build, "ROOT", self.base / "dev/repo"), patch.object(build, "run") as run:
+            os.environ.update(UG_BUILDER_OFFLINE="1", DRIVE_VITA2D_SOURCE="")
+            with self.assertRaisesRegex(ValueError, "DRIVE_VITA2D_SOURCE"):
+                build.vita(build.ROOT, self.base, 1)
+            run.assert_not_called()
 
     def test_skip_current_and_older(self):
         for current in ("59", "60"):
@@ -91,6 +120,35 @@ class UpdateTests(unittest.TestCase):
                 updates.unpack(archive(name), self.base, "59")
         with self.assertRaises(ValueError):
             updates.unpack(self.data, self.base, "60")
+
+    def test_temporary_kit_is_not_a_destination(self):
+        import gui
+        import web_builder
+        session = web_builder.Session()
+        self.addCleanup(lambda: session.scratch and session.scratch.cleanup())
+        game = self.base / "game"
+        game.mkdir()
+        os.environ["UG_UPDATE_ROOT"] = str(self.source)
+        for folder in (self.source, self.source / "builder"):
+            fields = {"output": str(folder), "pc": str(game), "mw": "", "binary": ""}
+            for action in ("prepare", "catalog", "build"):
+                with self.assertRaisesRegex(ValueError, "temporary update"):
+                    gui.command(action, "switch", fields)
+            with self.assertRaisesRegex(ValueError, "temporary update"):
+                build.new_destination(folder / "sd")
+            session.selected = {k: {"path": str(v)} for k, v in fields.items() if v}
+            with self.assertRaisesRegex(ValueError, "temporary update"):
+                session.start_build("switch", True)
+        self.assertEqual(build.new_destination(self.base / "sd"), (self.base / "sd").resolve())
+
+    def test_cleanup_preserves_unexpected_results(self):
+        dest = self.base / "kit-1"
+        updates.unpack(self.data, dest, "59")
+        result = dest / "UG-switch-59.zip"
+        result.write_bytes(b"user output")
+        updates.clean_session(dest, self.data)
+        self.assertEqual(result.read_bytes(), b"user output")
+        self.assertFalse((dest / "Builder").exists())
 
     def test_source_selection(self):
         work = self.base / "work"

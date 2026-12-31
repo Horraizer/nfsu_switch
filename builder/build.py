@@ -144,7 +144,7 @@ def local_program(root, target, edition=None):
 
 
 def offline_kit():
-    return (ROOT.name.casefold() == "builder" or
+    return (os.environ.get("UG_BUILDER_OFFLINE") == "1" or ROOT.name.casefold() == "builder" or
             any((kit_root(ROOT) / folder).exists() for folder in ("Programs", "LocalSources")))
 
 
@@ -170,7 +170,7 @@ def source_tree(target, path, work, *, local_only=False, compile_kit=False):
             say("Using local source: " + str(source))
         elif local_only:
             raise ValueError("Select the matching local 3DS converter checkout with --source.")
-        elif offline_kit() or offline:
+        elif offline_kit():
             raise ValueError(f"Select the local {target} source checkout with --source.")
         else:
             source = fetch_current(target, work)
@@ -345,7 +345,14 @@ def destination_exists(path):
     return path.exists() or path.is_symlink() or path.is_junction()
 
 
+def guard_output(path):
+    session = os.environ.get("UG_UPDATE_ROOT")
+    if session and Path(path).expanduser().resolve().is_relative_to(Path(session).resolve()):
+        raise ValueError("Choose an output folder outside the temporary update directory.")
+
+
 def new_destination(path):
+    guard_output(path)
     path = path.expanduser().absolute()
     if destination_exists(path):
         raise ValueError("Destination exists. Choose a new folder to keep existing files intact.")

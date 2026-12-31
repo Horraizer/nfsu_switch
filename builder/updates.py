@@ -72,6 +72,38 @@ def payload(cache, url, size, digest):
     return data
 
 
+SOURCES = {"Builder": "switch", "LocalSources/vita": "vita", "LocalSources/3ds": "3ds"}
+LAUNCH = ("web_builder.py", "gui.py", "updates.py", "game_archive.py", "targets54.py",
+          "prepare_console.py", "index.html", "panel.css", "panel.js", "coupe.svg")
+REQUIRED = ("Build.cmd", "Programs/NFSU_switch.nro", "Programs/NFSU-Vita.vpk",
+            "Programs/UGCareer50.3dsx", "LocalSources/vita/vita/package/build.py",
+            "LocalSources/3ds/build_source.py", "LocalSources/3ds/host/CMakeLists.txt",
+            "LocalSources/3ds/sdtools/prepare.py", "LocalSources/3ds/sdtools/convert.py",
+            "LocalSources/3ds/sdtools/editions.py", "LocalSources/3ds/sdtools/m3_files.py",
+            *(f"Programs/{code}/UGCareer50.3dsx" for code in ("gc", "ps", "xb")))
+
+
+def check_layout(bundle, version):
+    sizes = {i.filename: i.file_size for i in bundle.infolist() if not i.is_dir()}
+    # The publisher inventories all source and converter files, including
+    # modules imported only after the user starts a particular conversion.
+    index = "Relink/Files.txt"
+    if not 0 < sizes.pop(index, 0) <= 4 * 1024**2:
+        raise ValueError("Missing kit inventory")
+    entries = bundle.read(index).decode("ascii").splitlines()
+    if sorted(entries) != sorted(f"{size} {name}" for name, size in sizes.items()):
+        raise ValueError("Incomplete kit inventory")
+    if not all(sizes.get(name) for name in REQUIRED):
+        raise ValueError("Missing program or converter")
+    for source, platform in SOURCES.items():
+        base = source + "/builder/"
+        if (not all(sizes.get(base + name) for name in LAUNCH)
+                or bundle.read(base + "platform.txt").strip() != platform.encode()
+                or not re.search(rb'(?m)^RELEASE = "' + version.encode() + rb'"\r?$',
+                                 bundle.read(base + "build.py"))):
+            raise ValueError("Incomplete launcher or wrong platform version")
+
+
 def unpack(data, destination, version):
     # Only extract into a new private directory. Never overlay a running kit.
     with zipfile.ZipFile(io.BytesIO(data)) as bundle:
@@ -88,14 +120,33 @@ def unpack(data, destination, version):
                     or total > MAX_UNPACKED):
                 raise ValueError("Invalid kit entry")
             names.add(key)
-        if (not {"builder/builder/web_builder.py", "builder/builder/gui.py",
-                 "programs/nfsu_switch.nro", "programs/nfsu-vita.vpk",
-                 "programs/ugcareer50.3dsx",
-                 *(f"programs/{code}/ugcareer50.3dsx" for code in ("gc", "ps", "xb"))}
-                <= names or not re.search(rb'(?m)^RELEASE = "' + version.encode() + rb'"\r?$',
-                                          bundle.read("Builder/builder/build.py"))):
-            raise ValueError("Incomplete kit or wrong version")
+        check_layout(bundle, version)
         bundle.extractall(destination)
+
+
+def clean_session(dest, data):
+    # Only remove this download's own entries. Unexpected output survives
+    # even if a future launcher omits the destination guard.
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as bundle:
+            folders = {dest}
+            for item in bundle.infolist():
+                path = dest / item.filename
+                if not path.resolve().is_relative_to(dest.resolve()):
+                    continue
+                if not item.is_dir():
+                    path.unlink(missing_ok=True)
+                    path = path.parent
+                while path != dest:
+                    folders.add(path)
+                    path = path.parent
+            for path in sorted(folders, key=lambda p: -len(p.parts)):
+                try:
+                    path.rmdir()
+                except OSError:
+                    pass
+    except OSError as exc:
+        print(f"Could not clean update directory {dest}: {exc}", flush=True)
 
 
 def start(build, entry, argv):
@@ -118,20 +169,27 @@ def start(build, entry, argv):
         cache = root / "Updates"
         cache.mkdir(exist_ok=True)
         data = payload(cache, url, size, digest)
-        session = tempfile.TemporaryDirectory(dir=cache, prefix="kit-")
+        session = tempfile.TemporaryDirectory(dir=cache, prefix="kit-", delete=False)
         try:
             dest = Path(session.name)
             unpack(data, dest, version)
             script = dest / build.ROOT.relative_to(root) / "builder" / entry
             if not script.is_file():
                 raise ValueError("Updated launcher missing")
+            env = {**os.environ, "UG_UPDATED": "1", "UG_UPDATE_ROOT": str(dest)}
+            subprocess.run([sys.executable, "-B", script, "--smoke"], env=env,
+                           check=True, timeout=30, capture_output=True)
         except Exception:
             session.cleanup()
             raise
     except (OSError, HTTPException, KeyError, TypeError, ValueError, AttributeError,
-            zipfile.BadZipFile, RuntimeError, EOFError, zlib.error) as exc:
+            zipfile.BadZipFile, RuntimeError, EOFError, zlib.error, subprocess.SubprocessError) as exc:
         print(f"Update unavailable ({exc}). Using installed Builder {build.RELEASE}.", flush=True)
         return
-    with session:
-        raise SystemExit(subprocess.call([sys.executable, "-B", script, *argv[1:]],
-                                       env={**os.environ, "UG_UPDATED": "1"}))
+    try:
+        result = subprocess.call([sys.executable, "-B", script, *argv[1:]], env=env)
+        if not result:
+            raise SystemExit(0)
+        print(f"Updated launcher failed. Using installed Builder {build.RELEASE}.", flush=True)
+    finally:
+        clean_session(dest, data)

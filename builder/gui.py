@@ -27,6 +27,8 @@ def local_program(tag):
 
 
 def command(action, tag, items):
+    if items.get("output") and action not in ("inspect", "check"):
+        build.guard_output(items["output"])
     if not items["pc"]:
         raise ValueError("Choose an Underground folder or image.")
     if action in ("prepare", "catalog"):
