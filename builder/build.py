@@ -17,7 +17,7 @@ import game_archive
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
-RELEASE = "56"
+RELEASE = "57"
 TAG = "ports-" + RELEASE
 WORK_PREFIX = "ug" + RELEASE + "-"
 REPORT_PREFIX = WORK_PREFIX + "diagnostics-"
@@ -30,6 +30,9 @@ LEGACY_CONSOLE_3DS_SHA256 = frozenset({
     "92cf4ace34b7feedf640bfda43298fea09a28d755c1de22aab628dde82d263fd",  # 55 GC
     "d4957339b20c480ed1bce4c72174589448394aa55842dfa5b6c55e558344d282",  # 55 PS2
     "b815c39d5e3f4e48403edd47470bc37dbd4f4491e6d460572aa2abdfa93d1643",  # 55 Xbox
+    "44499e3b31e8baf3fdaf364e0b6cc38e1a93221ebe858be33db064c7ec9634da",  # 56 GC
+    "dd8e7640b59ffd9044a1e4f3db9e6b4ad9c1aaa0bbd29aaa7dacaf89a9ac01dc",  # 56 PS2
+    "9e061bb5af54e4921b458e7b4aac560d5a37178fd4e4f6790ce7db08c95f0ca5",  # 56 Xbox
 })
 # Empty placeholders in the supported Underground PC installation.
 EMPTY_OK = {

@@ -215,7 +215,7 @@ class ImportTests(unittest.TestCase):
 
     def test_pc_refuses_retired_3ds_after_program_refresh(self):
         import targets54
-        self.assertGreaterEqual(len(build.LEGACY_CONSOLE_3DS_SHA256), 6)
+        self.assertGreaterEqual(len(build.LEGACY_CONSOLE_3DS_SHA256), 9)
         self.assertTrue(build.LEGACY_CONSOLE_3DS_SHA256.isdisjoint(targets54.PROGRAM_SHA256.values()))
         self.program.write_bytes(self.program_3ds("renamed"))
         with patch.object(targets54, "PROGRAM_SHA256", {}), patch.object(build, "source_tree") as checkout:

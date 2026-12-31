@@ -1,6 +1,6 @@
-# Underground local builder 56
+# Underground local builder 57
 
-**[Download UG-Builder-56.zip for Windows](https://github.com/Horraizer/nfsu_switch/releases/download/ports-56/UG-Builder-56.zip)**
+**[Download UG-Builder-57.zip for Windows](https://github.com/Horraizer/nfsu_switch/releases/download/ports-57/UG-Builder-57.zip)**
 
 One kit builds a private copy for [Nintendo Switch](https://github.com/Horraizer/nfsu_switch),
 [PS Vita](https://github.com/Horraizer/nfsu_vita) and
@@ -10,7 +10,7 @@ folder or ZIP private.
 
 ## Start with the Windows kit
 
-1. Extract the entire release ZIP to a short ASCII path such as `D:/UG56`.
+1. Extract the entire release ZIP to a short ASCII path such as `D:/UG57`.
    Keep `Builder`, `LocalSources` and `Programs` together. Choose the
    release ZIP for the six gameplay programs the browser uses. GitHub's
    source archives provide the code to build them.
@@ -24,8 +24,8 @@ folder or ZIP private.
    game, or select your compatible Most Wanted copy. Choose a target and
    either a folder ready to copy to the SD card or a ZIP.
 5. Select an output parent outside both games and the kit. Start the build
-   and wait for completion. The result is named `UG-switch-56`,
-   `UG-vita-56` or `UG-3ds-56`, with `.zip` for an archive. An existing
+   and wait for completion. The result is named `UG-switch-57`,
+   `UG-vita-57` or `UG-3ds-57`, with `.zip` for an archive. An existing
    name gets a numbered suffix. Extract ZIPs before installation.
 6. Use the button at the bottom of the page to quit the helper. It also
    exits after 15 minutes without a connected page or running job.
@@ -92,7 +92,7 @@ first if you need its dependencies.
    To skip compiling the game, choose the matching trusted gameplay file
    under **Local build**. On 3DS you will still need the data converters
    and the RomFS tool.
-5. Press **Build**. The builder creates a new `UG-<platform>-56` folder,
+5. Press **Build**. The builder creates a new `UG-<platform>-57` folder,
    appending a number if needed. Wait for the Ready line. Only copy a
    finished directory to your device. Keep your existing saves.
 
@@ -146,7 +146,7 @@ kit a missing source stops the build. Provide a matching checkout with
 for an offline Vita compilation.
 
 Outside a kit, a PC build for another target can use Git to fetch
-`ports-56` of the target repository into temporary storage if no local
+`ports-57` of the target repository into temporary storage if no local
 source exists. A standalone Vita source build can also download its pinned
 libvita2d files. Game files always come from the selected local inputs.
 
@@ -240,9 +240,9 @@ the selected pairs and programs are present in your kit.
     py -3.12 -B builder/build.py --target vita --pc D:/UG-Xbox --output D:/SD/Xbox-Vita
     py -3.12 -B builder/build.py --target 3ds --pc D:/UG-GC.gcm --source D:/Kit/LocalSources/3ds --output D:/SD/GC-3DS
     py -3.12 -B builder/build.py --target switch --pc D:/UG.zip --check
-    py -3.12 -B builder/build.py --target switch --pc D:/UG --binary ../Programs/NFSU_switch.nro --output D:/SD/Switch56
-    py -3.12 -B builder/build.py --target vita --pc D:/UG.7z --binary ../Programs/NFSU-Vita.vpk --output D:/SD/Vita56
-    py -3.12 -B builder/build.py --target 3ds --pc D:/UG --binary ../Programs --output D:/SD/3DS56
+    py -3.12 -B builder/build.py --target switch --pc D:/UG --binary ../Programs/NFSU_switch.nro --output D:/SD/Switch57
+    py -3.12 -B builder/build.py --target vita --pc D:/UG.7z --binary ../Programs/NFSU-Vita.vpk --output D:/SD/Vita57
+    py -3.12 -B builder/build.py --target 3ds --pc D:/UG --binary ../Programs --output D:/SD/3DS57
     py -3.12 -B builder/test_builder.py
     py -3.12 -B builder/test_kit54.py
 
@@ -252,10 +252,10 @@ To include the BMW, pass `--mw` to both the check and the build. For
 example, to use two PS2 discs from the local kit, run from `Builder`.
 
     py -3.12 -B builder/build.py --target switch --pc D:/UG.iso --mw D:/MW.iso --check
-    py -3.12 -B builder/build.py --target switch --pc D:/UG.iso --mw D:/MW.iso --output D:/SD/UG56
+    py -3.12 -B builder/build.py --target switch --pc D:/UG.iso --mw D:/MW.iso --output D:/SD/UG57
 
 Use `--jobs 2` on a low-memory PC. If 3DS conversion fails, the builder saves
-available stage logs and the manifest to a separate `ug56-diagnostics-*`
+available stage logs and the manifest to a separate `ug57-diagnostics-*`
 directory beside the intended output. Reports can contain local paths.
 Keep them private or redact paths before sharing.
 
