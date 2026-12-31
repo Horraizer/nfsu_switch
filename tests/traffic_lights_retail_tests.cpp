@@ -5,16 +5,18 @@
 #include <cmath>
 #include <iostream>
 #include <stdexcept>
+#include <string>
 using namespace nfsu;
 namespace {
 void require(bool ok,const std::string& message) {if(!ok)throw std::runtime_error(message);}
 struct Visual {PreparedCarScene scene;std::vector<PreparedInstance> base;CarGlowAnchors anchors;};
 }
 int main(int argc,char** argv) {try {
-    require(argc>=2&&argc<=3,"expected retail root and optional event5/6");
+    require(argc>=2&&argc<=4,"expected retail root [event [kinematic]]");
     const auto root=argument_path(argv[1]);
     const unsigned event=argc>2?unsigned(std::stoul(argv[2])):6;
-    require(event==5||event==6,"expected event5/6");
+    const bool check_kinematic=argc==4;
+    require(!check_kinematic||std::string(argv[3])=="kinematic","unknown traffic light check");
     const unsigned frames=9000;
     IntroGrid grid;std::string error;
     require(load_race_grid(root,event,"CIVIC",1,grid,error),error);
@@ -53,12 +55,10 @@ int main(int argc,char** argv) {try {
     }
     unsigned rendered=0,weak_kinematic=0,weak_rigid=0,visible_weak_tails=0,compared=0;
     RaceRouteDriver driver(race_event_driving_line(event));
-    unsigned departure_frames=0;
+    unsigned departure_frames=0;bool partial_kinematic=false;
     for(unsigned frame=0;frame<frames;++frame) {
         auto pad=driver.sample(run.session());
-        // Let traffic pass for a second after GO on both routes. With the
-        // staged drivers waiting for their first target, an immediate launch
-        // on event 6 no longer encounters a weakly braking kinematic body.
+        // Leave the grid one second after GO so traffic can pass the camera.
         if(run.session().timing().go_valid&&departure_frames<60) {
             ++departure_frames;
             pad.pads[0].buttons=gamepad_button_bit(GamepadButton::trigger_left);
@@ -72,7 +72,16 @@ int main(int argc,char** argv) {try {
                 actor.driver.pedals.brake<=.05000000074505806F) {
             weak=true;if(actor.impacted)++weak_rigid;else ++weak_kinematic;
         }
-        if(frame!=0&&!weak)continue;
+        // Observe the first partial brake before impact on every course.
+        // A different path can move the very weak sample to another drive.
+        bool observe=false;
+        if(!partial_kinematic)for(const auto& actor:actors) {
+            const float brake=actor.driver.pedals.brake;
+            if(actor.active&&!actor.impacted&&brake>0&&brake<1) {
+                partial_kinematic=true;observe=true;break;
+            }
+        }
+        if(frame!=0&&!weak&&!observe)continue;
         RaceGpuFrame packet;require(scene->frame(run.session(),packet,error),error);++rendered;
         OrbitCamera orbit;
         require(drive_render_camera(run.session().camera(),ChaseFovMode::retail_widescreen,1280,720,orbit,error,640./480),error);
@@ -117,7 +126,8 @@ int main(int argc,char** argv) {try {
         }
     }
     require(weak_rigid>0&&rendered>1&&visible_weak_tails>0,"missing visible natural weak-brake regression");
-    if(event==6)require(weak_kinematic>0,"missing natural kinematic weak brake");
+    require(partial_kinematic,"missing partial kinematic brake");
+    if(check_kinematic)require(weak_kinematic>0,"missing natural kinematic weak brake");
     std::cout<<"PASS traffic lights event="<<event<<" frames="<<frames<<" rendered="<<rendered
         <<" weak_kinematic="<<weak_kinematic<<" weak_rigid="<<weak_rigid
         <<" visible_weak_tails="<<visible_weak_tails<<" compared="<<compared<<'\n';return 0;

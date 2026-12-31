@@ -3106,6 +3106,12 @@ if(NFSU_BUILD_TESTS)
             set_tests_properties(nfsu_traffic_lights_retail_${event} PROPERTIES LABELS retail
                 FIXTURES_REQUIRED nfsu_retail_read_only TIMEOUT 180)
         endforeach()
+        # The ordinary driver crosses the weak pedal range in this field
+        # before impact. Keep the two original rear-view drives above.
+        add_test(NAME nfsu_traffic_lights_retail_kinematic
+            COMMAND nfsu_traffic_lights_retail_tests "${NFSU_RETAIL_ROOT}" 74 kinematic)
+        set_tests_properties(nfsu_traffic_lights_retail_kinematic PROPERTIES LABELS retail
+            FIXTURES_REQUIRED nfsu_retail_read_only TIMEOUT 180)
         add_test(NAME nfsu_traffic_lights_native_retail
             COMMAND ${Python3_EXECUTABLE} -B "${PROJECT_SOURCE_DIR}/tools/traffic_lights_native.py" --root "${NFSU_RETAIL_ROOT}")
         set_tests_properties(nfsu_traffic_lights_native_retail PROPERTIES LABELS retail
