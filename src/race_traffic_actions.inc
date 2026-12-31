@@ -207,7 +207,13 @@ struct RaceTraffic::ActionContext {
         }else return false;
         if(!ai_road_locate_actor(a.road.chain,{float(a.car.position.x),float(a.car.position.y),float(a.car.position.z)},a.road.category,a.location))return false;
         AiActionPathInput input;input.roads=a.road.chain.cells.data();input.road_count=a.road.chain.count;
-        input.selected=a.location.cell;input.initial_offset=a.location.lateral;input.signed_speed=a.car.owner_speeds.forward;
+        // 45C3B6 reads the nearest road cell from the self entry. The
+        // projection in a.location can already point to the next cell.
+        // 57A8E0 takes the offset for the lane chosen by this action.
+        if(a.road.category<11||a.road.category>16)return false;
+        const auto& self=a.neighbors.entries[unsigned(a.neighbors.self_index)];
+        input.selected=self.cell;input.initial_offset=self.lane_lateral[unsigned(a.road.category-11)];
+        input.signed_speed=a.car.owner_speeds.forward;
         input.policy.absolute_speed=a.car.owner_speeds.magnitude;input.policy.physics_selector=4;
         input.extension.category=a.road.category;input.extension.actor_position={float(a.car.position.x),float(a.car.position.y),float(a.car.position.z)};
         input.extension.actor_velocity={float(a.car.velocity.x),float(a.car.velocity.y),float(a.car.velocity.z)};
@@ -220,7 +226,6 @@ struct RaceTraffic::ActionContext {
         AiManeuverResult path;if(!ai_action_plan_path(a.maneuver,input,path))return false;
         a.published_path=path.path;auto driver=path.path;
         if(!ai_path_publish(driver))return false;a.driver_path=driver;a.path=driver.path;a.action_speed=speed;
-        const auto& self=a.neighbors.entries[unsigned(a.neighbors.self_index)];
         AiTrafficSpeedInput limit;limit.first=self.cell;limit.category=a.road.category;
         limit.distance=self.distance;limit.absolute_speed=a.car.owner_speeds.magnitude;limit.cap=a.speed_cap;
         limit.stopped=a.crash_stop;limit.route_speed=speed.route_speed;limit.action={speed.speed,speed.duration,speed.auxiliary};

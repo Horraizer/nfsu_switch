@@ -87,7 +87,7 @@ void check_road_clock(RaceRun& run) {
     // 45AE10 asks the traffic strategy before reusing a Driver path.
     // 577FD0 selects a fresh path even when the road has not changed.
     // A retained prefix would leave the old trim cursor in the action.
-    unsigned refreshed=0;
+    unsigned refreshed=0,nearest_starts=0;
     for(unsigned frame=0;frame<360;++frame) {
         require(run.simulate_frame(pad,1./60.,error)&&run.commit(error),error);
         for(const auto& actor:session.traffic()->actors()) {
@@ -95,9 +95,21 @@ void check_road_clock(RaceRun& run) {
             const auto& path=actor.published_path;
             if(path.path.count<2)continue;
             require(path.cursor==0,"traffic carried the previous Driver cursor into a new plan");
+            const auto& near=actor.neighbors;
+            require(near.self_index>=0,"traffic plan has no self entry");
+            const auto& chain=actor.road.chain;
+            const auto cell=near.entries[unsigned(near.self_index)].cell;
+            require(cell<chain.count,"traffic plan starts outside its road chain");
+            // The forward predicate may reject a candidate. Look for a
+            // positive witness where starting at projection+1 skips it.
+            if(cell+1==actor.location.cell&&cell+2<chain.count) {
+                const auto& next=chain.cells[cell+1];
+                if(path.route[0]==next.point.route_index&&path.point[0]==next.point_index)++nearest_starts;
+            }
             ++refreshed;
         }
     }
+    require(nearest_starts>0,"no traffic plan started from the nearest cell before the projection");
     require(refreshed>0,"no active traffic plan at the start");
     DriveControls controls;
     controls.update(pad);
