@@ -383,6 +383,9 @@ struct RaceRoute {
     int laps = 0;
     bool reverse = false;
     bool point_to_point = false;
+    // Race setup keeps the requested laps even when the finish counter
+    // above is forced to one. Synthetic routes can omit the setup value.
+    int event_laps = -1;
 };
 
 // 0x00434810 for one race: the start line, the three split boundaries and,

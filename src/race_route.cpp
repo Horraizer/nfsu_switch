@@ -1378,6 +1378,7 @@ bool build_race_route(const RaceRouteTrack& track,
     }
     route.reverse = direction == 1;
     route.point_to_point = lap_skip != 0;
+    route.event_laps = laps;
     route.laps = race_laps(laps, lap_skip);
     if (!build_track_path_spline(track, route.reverse, route.spline, error)) {
         return false;

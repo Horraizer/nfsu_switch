@@ -489,8 +489,11 @@ void RaceSession::update_rival_nitrous(const RaceRivalNitrousPlan& plan,const Ra
     input.clock=nitrous_clock_;input.remaining=nitrous_resource_.remaining_at(nitrous_clock_);
     input.active=nitrous_engine_.active;input.drag=drag_;input.selector=physical_selector();
     input.speed=car_state.owner_speeds.magnitude;
-    input.last_lap=racer.lap==course_.route.laps-1;
     const auto& route=course_.route;
+    // 462C01 (78A31C) and GC 80068C38 read the setup lap count.
+    // Using the finish counter here starts the last-lap NOS timer early.
+    const int laps=route.event_laps<0?route.laps:route.event_laps;
+    input.last_lap=racer.lap==laps-1;
     // 462BDA compares race-direction progress with the start boundary.
     float percent=progress().coordinate.fraction*100.F-route.boundaries[route.start].percent;
     if(percent>100.F)percent-=100.F;
@@ -562,7 +565,8 @@ bool RaceSession::steer_input(VehicleInput& input, int substep, std::string& err
     const auto& v=s.owner_motion.velocity;
     SteeringContext context;
     context.raw = float(input.steer);
-    context.seconds = float(1+steering_seconds_);
+    // 460930 and 460DF4 sample the previous real clock (73AD3C).
+    context.seconds = float(double(steering_ticks_)*.00025F);
     context.dt = static_cast<float>(frame_seconds_);
     // 460A80 uses the published longitudinal speed, velocity and heading.
     context.forward_speed=s.owner_speeds.forward;
@@ -719,8 +723,10 @@ bool RaceSession::skip_start_cinematic() {
     // Advance the authored scene to its release frame. The race clock and
     // physics keep their current time, and GO still requires the countdown.
     cinematic_skip_ticks_=std::max(0,cinematic_end_ticks_-timing_.now_ticks);
-    road_scene_seconds_=road_scene_release_;
-    road_scene_release_pending_=road_scene_slots_!=0;
+    road_scene_release_pending_=road_scene_slots_!=0&&
+        (road_scene_end_<=0||road_scene_seconds_<road_scene_release_);
+    // Skipping after release must not rewind the fractional overrun.
+    road_scene_seconds_=std::max(road_scene_seconds_,road_scene_release_);
     for(auto& rival:rivals_)rival->skip_start_cinematic();
     return true;
 }
@@ -744,7 +750,8 @@ void RaceSession::update_start_stage() {
         }
         set_race_stage(timing_,RaceStage::countdown,timing_events_);
         if(traffic_)traffic_->restore_grid_movers();
-        road_scene_release_pending_=road_scene_slots_!=0;
+        // Timed road scenes already released their actors on the crossing frame.
+        road_scene_release_pending_=road_scene_slots_!=0&&road_scene_end_<=0;
     }
 }
 
@@ -769,7 +776,7 @@ bool RaceSession::start_scene_finished(unsigned post_go_frames) const noexcept {
 
 bool RaceSession::start(std::string& error,const VehiclePose* pose,float countdown_step,float cinematic_seconds,
                         unsigned road_scene_slots,float road_scene_end_seconds) {
-    crash_camera_.reset();camera_shake_.reset();real_frame_seconds_=frame_seconds_=kDriveFrameSeconds;steering_seconds_=visual_frames_=0;
+    crash_camera_.reset();camera_shake_.reset();real_frame_seconds_=frame_seconds_=kDriveFrameSeconds;steering_ticks_=kRaceWorldStartTicks;visual_frames_=0;
     prop_contacts_={};
     if (started_) { error = "race session is one-shot"; return false; }
     crash_windows_damaged_=false;
@@ -1115,9 +1122,11 @@ bool RaceSession::advance_impl(const GamepadFrame* pad,const VehicleInput* direc
     // 47F0A7/47F187 and 47F7B3/47F869 park and release the traffic
     // movers separately from the manager. A fresh countdown has live
     // traffic. On a same-race retry the hold extends through the countdown.
-    const bool move_traffic=traffic_&&!external_contact_owner_&&timing_.stage!=RaceStage::prerace&&
-        !(restart_traffic_held_&&held_grid);
-    if(move_traffic) {
+    // 59B710 parks bodies, not controllers. Intersection decisions still
+    // consume world randomness before the next gearbox is constructed.
+    const bool plan_traffic=traffic_&&!external_contact_owner_&&!(restart_traffic_held_&&held_grid);
+    const bool move_traffic=plan_traffic&&!start_cinematic();
+    if(plan_traffic) {
         std::array<const VehicleState*,4> racers{{&car()}};
         for(unsigned i=0;i<rivals_.size();++i)racers[i+1]=&rivals_[i]->car();
         const auto begin=profile?timer->now_us():0;
@@ -1208,7 +1217,7 @@ bool RaceSession::advance_impl(const GamepadFrame* pad,const VehicleInput* direc
         }
         if(recovered) {
             if(!steer_input(held,1,error)) {started_=false;return false;}
-            ++steering_steps_;steering_seconds_+=frame_seconds_;
+            ++steering_steps_;
         }
         const bool player_drag=drag_&&!direct&&!finished_human&&!local_drag_stopped;
         if(player_drag&&(!plans||!plans->drag_steering)) {
@@ -1575,10 +1584,10 @@ bool RaceSession::advance_impl(const GamepadFrame* pad,const VehicleInput* direc
         nitrous_resource_.stop(nitrous_clock_);nitrous_engine_.active=false;
     }
     if(road_scene_slots_&&(start_cinematic()||road_scene_release_pending_)) {
-        // 47C580 parks the animated actors at the end of the world frame.
-        // The first countdown frame still starts detached, then 47C9E0
-        // restores the player and the normal rival selector for the road.
-        const bool release=road_scene_release_pending_;
+        // 47F583..47F5B9 adds this interval before choosing 47C580
+        // (animate) or 47C9E0 (release). Countdown begins next frame.
+        const bool release=road_scene_release_pending_||
+            (road_scene_end_>0&&road_scene_seconds_+world_dt>=road_scene_release_);
         if(!external_contact_owner_) {
             const auto update_placement=[&](RaceSession& actor,unsigned slot) {
                 RoadReleasePose pose;
@@ -1626,6 +1635,9 @@ bool RaceSession::advance_impl(const GamepadFrame* pad,const VehicleInput* direc
     // Both local drivers score once, after the shared order and contacts settle.
     if(!(shared_local_camera_&&external_contact_owner_))update_style();
     if(local_multiplayer())rivals_[0]->update_style(this,1);
+    // 585DAB..585DE9 rounds each real frame, even when slow motion
+    // scales the simulation interval or the wheel is temporarily held.
+    steering_ticks_+=std::uint32_t(float(real_frame_seconds_)*kRaceTicksPerSecond+.5F);
     visual_frames_+=frame_seconds_/kDriveFrameSeconds;
     // Both local views consume the pose and acceleration after the shared
     // contact pass, including impacts applied while advancing the other car.

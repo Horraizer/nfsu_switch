@@ -380,7 +380,8 @@ private:
     VehicleVec3 terrain_effect_anchor_{};
     double frame_seconds_=kDriveFrameSeconds,external_frame_seconds_=0;
     double real_frame_seconds_=kDriveFrameSeconds;
-    double steering_seconds_=0,visual_frames_=0;
+    std::uint32_t steering_ticks_=kRaceWorldStartTicks;
+    double visual_frames_=0;
     std::int32_t cinematic_start_ticks_=kRaceWorldStartTicks;
     std::int32_t cinematic_end_ticks_=0;
     std::int32_t cinematic_skip_ticks_=0;

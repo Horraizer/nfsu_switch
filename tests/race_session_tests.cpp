@@ -471,7 +471,9 @@ struct RaceWorldContactProbe {
         return seed==12345&&rival.physical_selector()==4&&rival.nitrous_engine_.active;
     }
     static bool rival_nos_lifecycle(const VehicleTrackCourse& course,std::string& error) {
-        auto two_laps=std::make_unique<VehicleTrackCourse>(course);two_laps->route.laps=2;
+        auto two_laps=std::make_unique<VehicleTrackCourse>(course);
+        two_laps->route.laps=2;
+        two_laps->route.event_laps=2;
         auto storage=std::make_unique<RaceSession>(*two_laps);auto& world=*storage;
         auto pose=course.start;pose.ground.x+=16;
         auto spec=stock_240sx_vehicle_spec();spec.nitrous={true,10.F,1.F,1};
@@ -499,6 +501,13 @@ struct RaceWorldContactProbe {
         const auto tick=[&](std::uint32_t now) {
             world.timing_.now_ticks=now;rival.update_rival_nitrous(plan,world,1);
         };
+        // On a point-to-point course the finish counter is one. The AI
+        // still waits for the normal delay when the setup requests two.
+        two_laps->route.point_to_point=true;two_laps->route.laps=1;
+        world.timing_.racers[1].lap=0;
+        tick(6000);
+        if(rival.nitrous_engine_.active)return fail(__LINE__);
+        two_laps->route.point_to_point=false;two_laps->route.laps=2;
         tick(10000);
         if(!rival.nitrous_engine_.active||rival.rival_nitrous_.started!=10000)return fail(__LINE__);
         rival.rival_nitrous_.road_since=9000;plan.before_action.nondecreasing=true;
