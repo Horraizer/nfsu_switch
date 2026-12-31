@@ -35,6 +35,7 @@ def observe(uc,pc,size,data):
   row=pending.pop();row.update(target=m.reg('eax'),time=m.get(row['time_address']),distance=m.get(row['distance_address']));queries.append(row)
  if pc==0x44f470:
   sp=m.reg('esp');args=[m.get(sp+4*j)for j in range(1,6)]
+  assert args[2]==bits(30.),'wrong 454490 stop clearance passed to 44F470'
   pending.append(dict(return_=m.get(sp),time_address=args[3],distance_address=args[4]));pending[-1]['return']=pending[-1].pop('return_')
 m.uc.hook_add(UC_HOOK_CODE,observe)
 def corpus(blocked):

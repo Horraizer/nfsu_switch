@@ -248,6 +248,13 @@ int main(int argc,char** argv) {try {
                 const auto& feeder=traffic_owner.actors().at(4);
                 require(feeder.active&&std::abs(feeder.car.position.x-99.24)<8.,
                         "traffic stopped at the feeder instead of using the junction road");
+                // The next car sees the same lane over 60 m ahead. A
+                // stop query with the avoidance search range gives it
+                // zero time to impact even at this non-closing gap.
+                const auto& follower=traffic_owner.actors().at(5);
+                require(follower.active&&feeder.car.position.x-follower.car.position.x>60.&&
+                        follower.target_speed>18.F&&follower.car.owner_speeds.magnitude>18.F,
+                        "stop controller braked for distant same-lane traffic");
             }
             if(fallback_start)require(at_go==initial_count,"drag fallback field changed before GO");
             require(std::uint64_t(initial_count)==traffic_owner.spawns,"recycler ran during the start grid");
