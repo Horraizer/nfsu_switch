@@ -13,6 +13,80 @@ using namespace nfsu;
 namespace {
 void require(bool ok,const std::string& message){if(!ok)throw std::runtime_error(message);}
 }
+// GNDE69 input intervals in 1/3600 s, captured on WorldTime writes.
+// No emulated positions, gear changes or random states are fed to the run.
+void check_road_clock(RaceRun& run) {
+    constexpr unsigned intervals[]={
+        180,71,61,61,61,61,60,61,61,61,61,61,60,61,61,61,61,61,60,61,61,61,
+        61,61,61,60,61,61,61,61,61,60,61,61,61,61,61,61,60,61,61,61,61,61,
+        60,61,61,61,61,61,61,60,61,61,61,61,61,60,62,60,61,61,61,61,61,60,
+        61,61,61,61,61,60,61,61,61,61,61,61,61,61,60,61,61,61,61,60,61,61,
+        61,61,61,61,60,61,61,61,61,61,61,61,60,61,61,61,61,61,60,61,61,61,
+        61,61,61,60,61,61,61,61,61,60,61,61,61,61,61,60,62,60,61,61,61,61,
+        61,60,61,61,61,61,60,61,61,61,61,61,61,60,61,61,61,61,61,60,61,61,
+        61,61,61,61,74,60,61,61,60,61,61,61,61,61,61,60,61,61,61,61,61,60,
+        61,61,61,61,61,60,61,61,61,61,61,61,61,60,61,61,61,61,60,61,61,61,
+        61,61,60,61,61,61,61,61,61,60,61,61,61,61,61,60,61,61,61,61,61,60,
+        61,61,61,61,61,61,60,61,61,61,61,61,60,61,61,61,61,61,60,61,61,61,
+        61,61,61,60,61,61,61,61,61,60,61,61,61,61,61,61,60,61,61,61,61,61,
+        60,61,61,61,61,61,60,61,61,61,61,61,61,60,61,61,61,61,61,60,61,61,
+        61,61,61,60,61,61,61,61,61,61,60,61,61,61,61,61,60,61,61,61,61,61,
+        60,61,61,61,61,61,61,60,61,61,61,61,61,60,61,61,61,61,61,60,61,61,
+        61,61,61,61,60,61,61,61,61,61,60,61,61,61,61,61,60,62,60,61,61,61,
+        61,60,61,61,61,61,61,60,61,61,61,61,61,60,61,61,61,61,61,61,60,61,
+        61,61,61,61,60,61,61,61,61,61,60,61,61,61,61,61,61,60,61,61,61,61,
+        61,60,61,61,61,61,61,61,60,61,61,61,61,61,60,61,61,61,61,61,60,61,
+        61,61,61,61,61,60,61,61,61,61,61,60,61,61,61,61,61,60,61,61,61,61,
+        61,61,60,61,61,61,61,61,60,61,61,61,61,61,60,61,61,61,61,61,61,60,
+        61,61,61,61,61,60,61,61,61,61,61,60,61,61,61,61,61,61,60,61,61,61,
+        61,61,60,61,61,61,61,61,60,61,61,61,61,61,61,60,61,61,61,62,60,61,
+        61,60,61,61,61,61,61,61,60,61,126,124,126,124,123,122,124,124,122,122,125,124,
+        126,
+    };
+    auto& session=run.session();
+    require(session.set_loading_elapsed_us(2699000),"clock fixture needs an authored road scene");
+    GamepadFrame pad;pad.pads[0].connected=true;
+    std::string error;
+    unsigned tick=0;
+    for(unsigned dt:intervals) {
+        const auto prior=session.timing().stage;
+        auto random=session.world_random_state();
+        const auto position=session.traffic()->actors().at(0).car.position;
+        require(run.simulate_frame(pad,float(dt)/3600.F,error)&&run.commit(error),error);
+        if(tick==158)require(session.start_cinematic(),"incorrect first parked step");
+        if(tick==173||tick==175) {
+            const auto& p=session.traffic()->actors().at(0).car.position;
+            require(prior==RaceStage::prerace&&session.start_cinematic()&&
+                    position.x==p.x&&position.y==p.y&&position.z==p.z,"car moved during intro");
+            require(session.world_random_state()==(tick==173?1588182068U:1355625831U),
+                    "intersection action missing during intro");
+        }
+        // Audio has its own opportunity to consume randomness before release.
+        // Test relative draw counts here, even when no mixer is attached.
+        if(tick>=526) {
+            const unsigned draws=tick==526?4U:tick==527?2U:0U;
+            for(unsigned j=0;j<draws;++j)race_random_index(random,1);
+            require(session.world_random_state()==random,"wrong gearbox reconstruction order");
+            require(session.physical_selector()==1&&
+                session.rival(0).physical_selector()==(tick==526?3U:1U),
+                "incorrect release selector");
+            require(tick==526?session.start_cinematic():session.timing().countdown_start_ticks==40681,
+                    "release must precede the countdown");
+        }
+        ++tick;
+    }
+    require(tick==529,"incomplete input sequence");
+    DriveControls controls;
+    controls.update(pad);
+    for(int byte=0;byte<256;++byte) {
+        const double direction=byte==255?1.:(byte-128)/128.;
+        pad.pads[0].axes[0]=static_cast<int>(std::lround(27000*direction))+
+            (direction==0?0:direction<0?-3000:3000);
+        controls.update(pad);
+        const auto input=controls.step(0,kVehicleGearFirst,VehicleGearbox::automatic,true);
+        require(input.steer==-direction,"centered steering byte did not round trip");
+    }
+}
 int main(int argc,char** argv) {try {
     require(argc>=3&&argc<=5,"expected retail root, case and optional traffic mode and round");
     const auto root=argument_path(argv[1]);
@@ -20,7 +94,8 @@ int main(int argc,char** argv) {try {
     const std::string option=argc>=4?argv[3]:"";
     const bool fallback_start=option=="fallback-start";
     const bool retry=option=="retry";
-    const bool reference=option=="reference-start";
+    const bool clock_check=option=="clock-start";
+    const bool reference=option=="reference-start"||clock_check;
     const bool ordinary_start=option=="ordinary-start"||retry||reference;
     const bool reference_road=reference&&(selection==5||selection==12||selection==78);
     const bool start_only=fallback_start||ordinary_start;
@@ -75,6 +150,11 @@ int main(int argc,char** argv) {try {
             camera.load_camera(posix_file_system(),root,id,race.region,clock,why);
     }};
     require(run.start(root,track,error,nullptr,{},reference_road?&loader:nullptr,retry),error);
+    if(clock_check) {
+        check_road_clock(run);
+        std::cout<<"PASS road intro clock, traffic decisions and steering bytes\n";
+        return 0;
+    }
     const bool check_grid=traffic_enabled;
     const auto active_count=[](const RaceTraffic& owner) {
         const auto& cars=owner.actors();

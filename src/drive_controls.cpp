@@ -992,6 +992,12 @@ VehicleInput DriveControls::step(double forward_speed, int gear, VehicleGearbox 
 
     VehicleInput input;
     input.steer = -steer_;
+    if (raw_steering) {
+        // Calibrate on the device first, then deliver a centered event byte.
+        // PC 461840 and GC 80066AA4 both decode 255 as full right lock.
+        const int code = std::min(255, int(128.5 + steer_ * 128.0));
+        input.steer = code == 255 ? -1.0 : (128 - code) / 128.0;
+    }
     input.handbrake = frame_.handbrake;
     if (pending_up_) {
         input.shift = VehicleShift::up;

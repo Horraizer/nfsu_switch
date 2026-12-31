@@ -961,6 +961,10 @@ int main(int argc,char** argv) {
                         previous_body_steps[actor]=racer.car().step;
                     }
                     check(run.simulate(race_input_frame({0,0,0},run.session().timing().step),error));check(run.commit(error));
+                    // 47F583 increments the clip clock before the release test.
+                    // The camera can still show the scene on the transition step.
+                    const bool animated=run.session().start_cinematic()&&
+                        clip_seconds+world_dt<float(double(start_clock.release)/30);
                     if(before_go && race_car_held(run.session().timing())) {
                         for(unsigned actor=0;actor<=rival_origins.size();++actor) {
                             const auto& racer=actor?run.session().rival(actor-1):run.session();
@@ -972,13 +976,13 @@ int main(int argc,char** argv) {
                             }
                             const unsigned slot=actor?actor+(actor>=player_grid):player_grid;
                             if(!(start_clock.animated_slots&(1U<<(slot-1))))continue;
-                            const float speed=run.session().start_cinematic()?.1F:0.F;
+                            const float speed=animated?.1F:0.F;
                             if(racer.car().owner_speeds.forward!=0 || std::abs(racer.car().owner_speeds.magnitude-speed)>1e-7F ||
                                std::abs(racer.travelled_distance()-next_distance[actor])>1e-6F)
                                 throw std::runtime_error("start placement speed or distance published in wrong world frame");
                         }
                     }
-                    if(run.session().start_cinematic()) {
+                    if(animated) {
                         clip_seconds+=world_dt;
                         if(expected_motion)for(unsigned actor=0;actor<=rival_origins.size();++actor) {
                             const unsigned slot=actor?actor+(actor>=player_grid):player_grid;
@@ -991,7 +995,8 @@ int main(int argc,char** argv) {
                                 if(car.car().owner_motion.velocity[k]!=axes[0][k]*.1F)
                                     throw std::runtime_error("start car velocity differs from its authored road axis");
                         }
-                    } else if(run.session().timing().stage==RaceStage::countdown) {
+                    } else if(run.session().start_cinematic()||
+                              run.session().timing().stage==RaceStage::countdown) {
                         expected_positions=release_positions;
                         released=true;
                     }
