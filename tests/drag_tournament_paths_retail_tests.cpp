@@ -73,9 +73,17 @@ void check_road_clock(RaceRun& run) {
             require(tick==526?session.start_cinematic():session.timing().countdown_start_ticks==40681,
                     "release must precede the countdown");
         }
+        if(tick==526) {
+            const auto elapsed=session.start_scene_ticks();
+            require(session.skip_start_cinematic()&&session.start_scene_ticks()==elapsed,
+                    "late skip rewound released road actors");
+        }
         ++tick;
     }
     require(tick==529,"incomplete input sequence");
+    const auto& route=session.course().route;
+    require(route.point_to_point&&route.laps==1&&route.event_laps==2,
+            "sprint lost the setup lap count for AI timing");
     DriveControls controls;
     controls.update(pad);
     for(int byte=0;byte<256;++byte) {

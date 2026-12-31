@@ -489,8 +489,11 @@ void RaceSession::update_rival_nitrous(const RaceRivalNitrousPlan& plan,const Ra
     input.clock=nitrous_clock_;input.remaining=nitrous_resource_.remaining_at(nitrous_clock_);
     input.active=nitrous_engine_.active;input.drag=drag_;input.selector=physical_selector();
     input.speed=car_state.owner_speeds.magnitude;
-    input.last_lap=racer.lap==course_.route.laps-1;
     const auto& route=course_.route;
+    // 462C01 (78A31C) and GC 80068C38 read the setup lap count.
+    // Using the finish counter here starts the last-lap NOS timer early.
+    const int laps=route.event_laps<0?route.laps:route.event_laps;
+    input.last_lap=racer.lap==laps-1;
     // 462BDA compares race-direction progress with the start boundary.
     float percent=progress().coordinate.fraction*100.F-route.boundaries[route.start].percent;
     if(percent>100.F)percent-=100.F;
@@ -722,7 +725,8 @@ bool RaceSession::skip_start_cinematic() {
     cinematic_skip_ticks_=std::max(0,cinematic_end_ticks_-timing_.now_ticks);
     road_scene_release_pending_=road_scene_slots_!=0&&
         (road_scene_end_<=0||road_scene_seconds_<road_scene_release_);
-    road_scene_seconds_=road_scene_release_;
+    // Skipping after release must not rewind the fractional overrun.
+    road_scene_seconds_=std::max(road_scene_seconds_,road_scene_release_);
     for(auto& rival:rivals_)rival->skip_start_cinematic();
     return true;
 }
