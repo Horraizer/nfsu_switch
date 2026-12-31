@@ -24,7 +24,7 @@ class LocalBuilderTests(unittest.TestCase):
     def test_platforms(self):
         with patch.object(web, "KIT", self.base):
             for target in web.build.TARGETS:
-                with self.assertRaisesRegex(ValueError, "UG-Builder-57.zip"):
+                with self.assertRaisesRegex(ValueError, "UG-Builder-58.zip"):
                     web.command(target, "game", None, "sd")
             programs = self.base / "Programs"
             programs.mkdir()
@@ -164,7 +164,7 @@ class LocalBuilderTests(unittest.TestCase):
                 while session.status()["state"] == "running" and time.monotonic() < deadline:
                     time.sleep(.05)
                 self.assertEqual(session.state, end, session.error)
-                self.assertFalse(list(self.base.glob("ug57-*")))
+                self.assertFalse(list(self.base.glob("ug58-*")))
                 if end == "error":
                     self.assertFalse(list(self.base.glob("UG-switch-*")))
                 elif zipped:
@@ -172,7 +172,7 @@ class LocalBuilderTests(unittest.TestCase):
                         self.assertEqual(z.namelist(), [target])
                         self.assertEqual(z.read(target), b"program")
                     if index == 4:
-                        self.assertEqual(Path(session.result).name, "UG-switch-57-2.zip")
+                        self.assertEqual(Path(session.result).name, "UG-switch-58-2.zip")
                 else:
                     self.assertEqual((Path(session.result) / target).read_bytes(), b"program")
 
@@ -181,7 +181,7 @@ class LocalBuilderTests(unittest.TestCase):
         converter = self.base / "failed.py"
         converter.write_text(
             "from pathlib import Path\nimport sys\n"
-            "p = Path(sys.argv[1]) / 'ug57-diagnostics-test'\np.mkdir()\n"
+            "p = Path(sys.argv[1]) / 'ug58-diagnostics-test'\np.mkdir()\n"
             "(p/'manifest.json').write_bytes(b'{}')\n"
             "(p/'field.log').write_bytes(b'error')\n"
             "print('3DS conversion reports saved in ' + str(p))\n"
@@ -200,8 +200,8 @@ class LocalBuilderTests(unittest.TestCase):
                 self.assertEqual((report/"manifest.json").read_bytes(), b"{}")
                 self.assertEqual((report/"field.log").read_bytes(), b"error")
                 reports.add(report)
-                self.assertEqual(set(self.base.glob("ug57-*")), reports)
-        self.assertEqual(len(list(self.base.glob("ug57-diagnostics-*"))), 2)
+                self.assertEqual(set(self.base.glob("ug58-*")), reports)
+        self.assertEqual(len(list(self.base.glob("ug58-diagnostics-*"))), 2)
         self.assertFalse(list(self.base.glob("UG-3ds-*")))
 
     def test_served_page_and_controls(self):
@@ -227,7 +227,7 @@ class LocalBuilderTests(unittest.TestCase):
                 page = send("/")[1]
                 self.assertIn(server.key.encode(), page)
                 self.assertIn(f'id="release">{web.build.RELEASE}</span>'.encode(), page)
-                self.assertEqual(web.build.TAG, "ports-57")
+                self.assertEqual(web.build.TAG, "ports-58")
                 for name in ("coupe.svg", "panel.js", "panel.css"):
                     self.assertEqual(send("/"+name)[0], 200)
                 self.assertEqual(send("/build.py")[0], 404)

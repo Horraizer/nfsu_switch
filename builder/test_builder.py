@@ -240,6 +240,7 @@ class ImportTests(unittest.TestCase):
         self.program.write_bytes(self.program_3ds("custom"))
         console = self.program_3ds("gc")
         pins = {("gc", "3ds"): hashlib.sha256(console).hexdigest()}
+        self.enterContext(patch.object(targets54, "PC_3DS_SHA256", hashlib.sha256(standard.read_bytes()).hexdigest()))
         with patch.object(build, "ROOT", self.base / "Builder"), \
                 patch.object(targets54, "PROGRAM_SHA256", pins), \
                 patch.object(build, "source_tree"), patch.object(build, "new3ds") as stage:
@@ -249,6 +250,13 @@ class ImportTests(unittest.TestCase):
                 stage.side_effect = lambda *cmd: cmd[-1].binary
                 build.prepare(args)
                 self.assertEqual((args.output / build.TARGETS["3ds"]).read_bytes(), expected.read_bytes())
+
+            args = self.args("3ds")
+            args.binary = programs
+            standard.write_bytes(self.program.read_bytes())
+            with self.assertRaisesRegex(ValueError, "Wrong gameplay program"):
+                build.prepare(args)
+            self.assertFalse(args.output.exists())
 
             # The selected program can change during a long conversion.
             def swap(*cmd):

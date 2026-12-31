@@ -1,6 +1,14 @@
 # Nintendo Switch | Status for v1.02
 
-[Install and play](README.md) | [Download UG Builder 57](https://github.com/Horraizer/nfsu_switch/releases/download/v1.02/UG-Builder-57.zip) | [Builder reference](builder/README.md)
+[Install and play](README.md) | [Download UG Builder 58](https://github.com/Horraizer/nfsu_switch/releases/download/ports-58/UG-Builder-58.zip) | [Builder reference](builder/README.md)
+
+## Builder 58
+
+This kit includes the merged traffic changes for all three platforms.
+It updates drag traffic preparation and the simulation before GO, including
+events 29 and 78. Timing can still differ from the original games.
+The Windows launcher checks for a newer complete release before opening.
+Use `Build.cmd --offline` to stay on this edition.
 
 ## Traffic changes in v1.02
 
@@ -119,7 +127,7 @@ Use the footer button to shut the helper down after the job.
 ### Older releases
 
 These notes describe the build named in each document. Use the
-[current Windows setup](#windows-setup) for the input choices in 57.
+[current Windows setup](#windows-setup) for the input choices in 58.
 
 - [December 7 tournament build](https://github.com/Horraizer/nfsu_switch/releases/tag/v0.2-tournament-20261207-r1),
   [changes and checks](docs/RELEASE_20261207.md) and

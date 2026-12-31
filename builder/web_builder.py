@@ -259,6 +259,7 @@ class Session:
                 raise ValueError("Select Underground and an output folder first.")
             paths = {k: path_for(v["path"]) for k, v in self.selected.items()}
             parent = paths["output"]
+            build.guard_output(parent)
             for k in ("pc", "mw"):
                 if k in paths and parent.is_relative_to(paths[k]):
                     raise ValueError("Use a destination outside the input trees.")
@@ -489,4 +490,6 @@ def main():
 
 
 if __name__ == "__main__":
+    import updates
+    updates.start(build, Path(__file__).name, sys.argv)
     main()
