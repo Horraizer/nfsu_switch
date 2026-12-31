@@ -13,13 +13,13 @@ EDITIONS = {
 # The release coordinator supplies both entries after testing a specific
 # source edition with the complete NRO, VPK or 3DSX. No runtime settings.
 PROGRAM_SHA256 = {
-    ('gc', '3ds'): "dae1abbce5690c1c0276030125596f2b7f2e70686190b1c676a31ab1ad21bf9b",
+    ('gc', '3ds'): "051820af810761008286ab0dc5c9a755d83c31b304171bd59b98a5afd27dc09f",
     ('gc', 'switch'): "f93eb5cbd9c039f00aab1724dbf3ce0fa71eee12bba55034b705d0fed63bc50e",
     ('gc', 'vita'): "d6c2ed8d62e1db92e98d6a4fd1d3cdda5a25552eb27cde4312d909eb12317c31",
-    ('ps', '3ds'): "8a740d87343979ae66ea741f8bb222729802c2f58c06ce3ee3150e968a0ba6b3",
+    ('ps', '3ds'): "be1aa1d9458a24a95a478363cbf77a79c1a870e9469bb6718f5ec415872ee91a",
     ('ps', 'switch'): "f93eb5cbd9c039f00aab1724dbf3ce0fa71eee12bba55034b705d0fed63bc50e",
     ('ps', 'vita'): "d6c2ed8d62e1db92e98d6a4fd1d3cdda5a25552eb27cde4312d909eb12317c31",
-    ('xb', '3ds'): "80e202dc0d36d31a9e6e3eae4dc052555470c396137bbcfc4eb1d729ee3f7d02",
+    ('xb', '3ds'): "c8bb92a0a77982168bde40d85d5ee1e219e72601eae549e60b736b7d7a2cecc6",
     ('xb', 'switch'): "f93eb5cbd9c039f00aab1724dbf3ce0fa71eee12bba55034b705d0fed63bc50e",
     ('xb', 'vita'): "d6c2ed8d62e1db92e98d6a4fd1d3cdda5a25552eb27cde4312d909eb12317c31",
 }
