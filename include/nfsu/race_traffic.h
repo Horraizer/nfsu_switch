@@ -47,7 +47,7 @@ struct RaceTrafficActor {
     unsigned lane=0,appearance_variants=0;
     std::uint16_t published_heading=0;
     bool active=false,ended=false,impacted=false,crash_stop=false;
-    bool relocation_pending=false,left_authored_road=false;
+    bool relocation_pending=false,left_authored_road=false,ground_reset_pending=false;
     int authored_placement=-1;
     // 5994F2 and 59A8C0 choose the strategy again on every placement.
     AiStrategyKind strategy()const noexcept {
@@ -106,6 +106,9 @@ public:
     std::vector<RaceTrafficActor>& contact_actors() {return actors_;}
     std::uint64_t decisions=0,spawns=0,retirements=0;
 private:
+    friend class RaceSession;
+    void check_ground(std::uint64_t tick);
+    bool apply_ground_resets(std::string&);
     struct ActionContext;
     RacingLineTrack lines_,backward_lines_;
     std::array<std::array<bool,128>,2> route_reverse_{};

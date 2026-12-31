@@ -177,6 +177,12 @@ void ai_traffic_placement_ranges(const std::array<float,8>& base,const std::arra
         ranges[i]=(offset+offset-spread[i])+base[i];
     }
 }
+bool ai_traffic_placement_window(float delta,float left,float right,float near_distance,float far_distance) noexcept {
+    // 59A166 and GC 801AD188 add to the two track coordinates first.
+    // Reducing the window to far-near loses the endpoint rounding.
+    const float begin=left+near_distance,end=right+far_distance;
+    return delta>0.F&&delta<end-begin;
+}
 bool ai_traffic_spawn_gap_blocked(float delta,float spacing,bool traffic) noexcept {
     return traffic?std::abs(delta)<spacing:delta>0&&delta<spacing;
 }

@@ -172,6 +172,14 @@ int main() {
             check(bits(ranges[i])==original[i],"native 34124 placement range bits");
         check(random==0xbf15ff0fu,"all placement ranges consume world draws, including zero spread");
     }
+    // PC 599FC0 on the same reverse crossing, one accepted and one rejected.
+    check(ai_traffic_placement_window(207.17657470703125F,1015.3233F,1015.3233F,90.92F,298.09656F),
+          "crossing window rounds the absolute edges before subtracting");
+    check(!ai_traffic_placement_window(207.1993408203125F,1015.30054F,1015.30054F,90.93F,298.12936F),
+          "crossing exactly at the rounded far edge is excluded");
+    for(float delta:{-1.F,0.F,1.F,119.F,120.F,121.F})
+        check(ai_traffic_placement_window(delta,40,160,0,0)==(delta>0&&delta<120),
+              "slow reference window uses strict edges");
     for(float delta:{-101.F,-100.F,-99.F,0.F,99.F,100.F,101.F}) {
         check(ai_traffic_spawn_gap_blocked(delta,100,true)==(delta>-100&&delta<100),"traffic spacing is symmetric and strict");
         check(ai_traffic_spawn_gap_blocked(delta,100,false)==(delta>0&&delta<100),"racer spacing protects only a spawn ahead");

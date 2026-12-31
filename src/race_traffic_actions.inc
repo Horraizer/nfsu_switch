@@ -229,7 +229,7 @@ struct RaceTraffic::ActionContext {
 bool RaceTraffic::retire(unsigned index,std::string& error) {
     if(index>=actors_.size()){error="invalid traffic retirement";return false;}
     for(auto& table:intersections_)if(!ai_traffic_intersection_clear(table,50+int(index))){error="traffic intersection retirement failed";return false;}
-    auto& a=actors_[index];a.relocation_pending=true;
+    auto& a=actors_[index];a.relocation_pending=true;a.ground_reset_pending=false;
     if(a.active){a.active=false;a.previous_valid=false;++retirements;}return true;
 }
 bool RaceTraffic::prepare_world(std::string& error) {
