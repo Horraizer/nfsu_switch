@@ -4,6 +4,7 @@
 #include "nfsu/posix_file_system.h"
 #include "nfsu/arg_path.h"
 #include "nfsu/ai_traffic_action.h"
+#include "nfsu/race_random.h"
 #include <algorithm>
 #include <cmath>
 #include <iostream>
@@ -21,7 +22,7 @@ int main(int argc,char** argv) {try {
     const bool retry=option=="retry";
     const bool reference=option=="reference-start";
     const bool ordinary_start=option=="ordinary-start"||retry||reference;
-    const bool reference_road=reference&&(selection==5||selection==12);
+    const bool reference_road=reference&&(selection==5||selection==12||selection==78);
     const bool start_only=fallback_start||ordinary_start;
     const bool traffic_enabled=start_only||option=="traffic";
     require(argc==3||traffic_enabled,"unknown traffic option");
@@ -100,6 +101,10 @@ int main(int argc,char** argv) {try {
             {27,2,40,1,-1},{28,3,37,0,-1}}:event==29?std::vector<Slot>{
             {27,20,0,0,-1},{28,24,10,1,-1},{31,24,2,1,-1},{23,21,21,1,-1},
             {24,23,16,0,-1},{21,23,12,0,-1},{24,21,16,1,-1},{21,103,11,0,0},{28,106,13,7,2}}:
+            event==78?std::vector<Slot>{
+            {27,102,17,7,2},{28,100,19,0,0},{31,101,15,1,1},{23,102,21,7,2},
+            {24,1,87,6,-1},{21,18,51,7,-1},{24,6,8,8,-1},{21,1,99,2,-1},
+            {28,23,45,0,-1},{28,18,35,1,-1},{28,25,7,0,-1},{31,18,41,7,-1}}:
             std::vector<Slot>{{27,113,7,0,1},{28,112,11,7,0},{31,114,10,6,2}};
         const auto& cars=run.session().traffic()->actors();
         require(cars.size()==(event==5?6U:event==11?14U:12U)&&std::size_t(initial_count)==wanted.size(),
@@ -150,6 +155,23 @@ int main(int argc,char** argv) {try {
                 if(event==80)require(active_count(*session.traffic())==initial_count&&
                     session.traffic()->spawns==std::uint64_t(initial_count),"recycled before start scene ended");
                 require(held>0&&moved>0,"retry needs a hold and moving traffic after GO");
+                // Drive into a live traffic body before the original post-GO
+                // camera tail would expire. A retry has no opening cut.
+                const auto hit=std::find_if(cars.begin(),cars.end(),[](const auto& c){return c.active;});
+                require(hit!=cars.end(),"no live traffic for retry contact");
+                const auto before=hit->contacts;
+                auto& player=const_cast<VehicleState&>(session.car());
+                player.orientation=hit->car.orientation;
+                const auto& q=player.orientation;
+                const VehicleVec3 f{1-2*(q.y*q.y+q.z*q.z),2*(q.x*q.y+q.w*q.z),2*(q.x*q.z-q.w*q.y)};
+                const auto p=hit->car.position;
+                player.position={p.x-4*f.x,p.y-4*f.y,p.z-4*f.z};
+                player.velocity={f.x*45,f.y*45,f.z*45};
+                player.rigid_body_ready=false;
+                player.body_rest_state=0;
+                for(unsigned k=0;k<4&&hit->contacts==before;++k)
+                    require(run.simulate(pad,error)&&run.commit(error),error);
+                require(hit->contacts>before&&hit->pair_history[0].valid,"retry discarded player traffic contact");
                 std::cout<<"PASS restart event "<<event<<" round "<<round<<" held "<<held
                          <<" frames, moving after GO "<<moved<<'\n';
                 return 0;
@@ -182,7 +204,20 @@ int main(int argc,char** argv) {try {
         const auto& session=run.session();
         for(unsigned frame=0;frame<(reference_road?1200U:540U);++frame) {
             GamepadFrame pad;pad.pads[0].connected=true;
+            const auto previous=session.timing().stage;
+            auto random=run.session().world_random_state();
             require(run.simulate(pad,error)&&run.commit(error),error);
+            if(reference&&event==29&&previous==RaceStage::none&&session.timing().stage==RaceStage::countdown) {
+                // GC 80087BD8 -> 80076F5C/7C. Two neutral gearbox draws for
+                // each occupied rank, before any later crossing decisions.
+                unsigned rival=0;
+                for(unsigned rank=1;rank<=session.rival_count()+1;++rank) {
+                    const auto& state=rank==human->config.final_grid?session.car():session.rival(rival++).car();
+                    race_random_index(random,1);
+                    race_random_index(random,1);
+                    require(state.transmission.rng_state==random,"missing drag release gearbox draw");
+                }
+            }
             if(reference&&session.timing().stage==RaceStage::countdown)
                 require(session.timing().countdown_start_ticks>=kRaceWorldStartTicks+2*kRaceTicksPerSecond,
                         "skipped the moving world before countdown");
@@ -196,12 +231,30 @@ int main(int argc,char** argv) {try {
                         parked.relocation_pending&&std::abs(parked.car.position.x-1160.F)<3,
                         "registered mover was lost or respawned before GO");
             }
+            if(reference&&event==78) {
+                // GNDE69: the car leaves the end of road 23 without a wall
+                // hit and resumes on road 18. This is not a new spawn.
+                const auto& recovered=traffic_owner.actors().at(8);
+                const auto& p=recovered.car.position;
+                require(recovered.active&&!recovered.crash_stop&&!recovered.impacted&&
+                        recovered.cursor.route==18&&recovered.activations==2&&
+                        traffic_owner.spawns==std::uint64_t(initial_count)&&
+                        std::hypot(p.x+176.216,p.y+913.906)<5.,
+                        "traffic failed to recover onto the retained road before GO");
+            }
             if(reference&&event==29) {
                 // GNDE69 slot 54 is at X=99.24 at GO. A controller using
                 // feeder 23 instead of the upcoming road 24 brakes at X=42.
                 const auto& feeder=traffic_owner.actors().at(4);
                 require(feeder.active&&std::abs(feeder.car.position.x-99.24)<8.,
                         "traffic stopped at the feeder instead of using the junction road");
+                // The next car sees the same lane over 60 m ahead. A
+                // stop query with the avoidance search range gives it
+                // zero time to impact even at this non-closing gap.
+                const auto& follower=traffic_owner.actors().at(5);
+                require(follower.active&&feeder.car.position.x-follower.car.position.x>60.&&
+                        follower.target_speed>18.F&&follower.car.owner_speeds.magnitude>18.F,
+                        "stop controller braked for distant same-lane traffic");
             }
             if(fallback_start)require(at_go==initial_count,"drag fallback field changed before GO");
             require(std::uint64_t(initial_count)==traffic_owner.spawns,"recycler ran during the start grid");

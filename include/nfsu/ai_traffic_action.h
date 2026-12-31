@@ -35,6 +35,7 @@ bool ai_traffic_spawn_spacing(const TrackPathZone*,unsigned,bool,std::uint32_t&,
 void ai_traffic_placement_ranges(const std::array<float,8>& base,const std::array<float,8>& spread,
                                  std::uint32_t& random,std::array<float,8>& ranges) noexcept;
 //59B1E0: traffic is protected on both sides; a racer only ahead of itself.
+bool ai_traffic_placement_window(float delta,float left,float right,float near_distance,float far_distance) noexcept;
 bool ai_traffic_spawn_gap_blocked(float spawn_minus_actor,float spacing,bool traffic) noexcept;
 //583350 role3 gate. Frame is global6F08A4, not this actor's physics tick.
 //Slot/count refer to the world's complete role3 group. Retained controls

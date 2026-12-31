@@ -197,7 +197,8 @@ struct RaceTraffic::ActionContext {
             AiTrafficStopInput in;in.route=c.intersection_route;in.distance=c.intersection_distance;
             in.absolute_speed=a.car.owner_speeds.magnitude;in.controller_cap=24.58650016784668F;
             const auto& self=a.neighbors.entries[unsigned(a.neighbors.self_index)];
-            if(!query(&c,a.road.category,self.lane_lateral[unsigned(a.road.category-11)],99999.F,in.obstacle)||
+            // 454544 passes the 30 m stop clearance to 44F470. Avoidance uses its own range.
+            if(!query(&c,a.road.category,self.lane_lateral[unsigned(a.road.category-11)],30.F,in.obstacle)||
                 (in.obstacle.id&&!admitted(&c,in.obstacle.id,in.obstacle_admitted)))return false;
             AiTrafficStopState state{r->stop.stopped};AiTrafficStopOutput out;
             if(!ai_traffic_stop_update(in,c.world.intersections_[c.intersection.index],state,out))return false;
@@ -229,7 +230,7 @@ struct RaceTraffic::ActionContext {
 bool RaceTraffic::retire(unsigned index,std::string& error) {
     if(index>=actors_.size()){error="invalid traffic retirement";return false;}
     for(auto& table:intersections_)if(!ai_traffic_intersection_clear(table,50+int(index))){error="traffic intersection retirement failed";return false;}
-    auto& a=actors_[index];a.relocation_pending=true;
+    auto& a=actors_[index];a.relocation_pending=true;a.ground_reset_pending=false;
     if(a.active){a.active=false;a.previous_valid=false;++retirements;}return true;
 }
 bool RaceTraffic::prepare_world(std::string& error) {

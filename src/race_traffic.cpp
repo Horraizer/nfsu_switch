@@ -4,6 +4,7 @@
 #include "nfsu/car_assets.h"
 #include "nfsu/ai_traffic_action.h"
 #include "nfsu/race_setup.h"
+#include "nfsu/track_ground.h"
 #include <fstream>
 #include <algorithm>
 #include <cmath>
@@ -269,6 +270,7 @@ bool RaceTraffic::activate(unsigned index,AiRoadCursor cursor,unsigned lane,std:
     a.road.category=11+int(lane%6);a.road_policy={};a.published_path={};a.driver_path={};a.maneuver={};
     a.action_owner={};a.action_records={};a.action_speed={};a.next_action_handle=1;
     a.actor_override_enabled=false;a.actor_override={};a.coordinate={};a.ended=false;
+    a.ground_reset_pending=false;
     a.authored_placement=authored_placement;a.relocation_pending=false;a.left_authored_road=false;
     const float initial_speed=float(authored.speed[11+lane%6]);
     a.speed_cap=relocation_speed>=0?speed_limit:kOrdinaryTrafficSpeedCap;
@@ -594,7 +596,7 @@ bool RaceTraffic::relocate(unsigned index,unsigned human,std::uint32_t clock,flo
             // 5AB160 and 41F5F0 both use distance in the race direction.
             // 599FC0 adjusts the window span after sampling the left edge.
             const float delta=path_difference(reverse?length-raw:raw,left,race.spline);
-            if(delta>0.F&&delta<(right-left)+far-near&&count<candidates.size())
+            if(ai_traffic_placement_window(delta,left,right,near,far)&&count<candidates.size())
                 candidates[count++]=&record;
         }
         if(count) {
@@ -1008,11 +1010,69 @@ bool RaceTraffic::advance_body(unsigned i,std::string& error) {
     }
     error.clear();return true;
 }
+void RaceTraffic::check_ground(std::uint64_t tick) {
+    // 426B03..426B59 (GC 80025128): FinishMovement samples topology
+    // after contacts, independently of wheel support and the spawn sweep.
+    if(((tick+7)&31)!=0||!course_->world.valid)return;
+    for(auto& a:actors_)if(a.active&&!a.relocation_pending) {
+        TrackGroundCache cache;TrackContact hit;
+        VehicleVec3 p{float(a.car.position.x),float(a.car.position.y),99999.1015625F};
+        if(query_track_ground(course_->world,p,cache,hit))continue;
+        p.x=float(p.x)+1.F;
+        if(!query_track_ground(course_->world,p,cache,hit))a.ground_reset_pending=true;
+    }
+}
+bool RaceTraffic::apply_ground_resets(std::string& error) {
+    // 42656F consumes the request after the next move. Do this serially
+    // after isolated movers join: JustReset rebuilds shared AI state.
+    for(unsigned i=0;i<actors_.size();++i) {
+        auto& a=actors_[i];
+        if(!a.active||!a.ground_reset_pending||!advanced_actors_[i])continue;
+        a.ground_reset_pending=false;
+        if(!a.road.selected)continue;
+        const auto cursor=a.road.road;
+        const auto* route=lines_.find(cursor.route);
+        if(!route||cursor.point>=route->points.size()||a.road.category<11||a.road.category>16) {
+            error="invalid traffic recovery road";return false;
+        }
+        // 59A960 passes the driving-line offset as the FIRST argument of
+        // 4422B0 (along the road) and zero across. 427F70 restores raw Z.
+        const auto& raw=route->points[cursor.point];
+        const float along=raw.lane_offset[unsigned(a.road.category-11)];
+        const float x=raw.position[0]+along*raw.forward[0],y=raw.position[1]+along*raw.forward[1];
+        const unsigned reverse=a.lane>=6;
+        const auto& oriented=reverse?*backward_lines_.find(cursor.route):*route;
+        const int category=ai_road_nearest_lane(oriented,cursor.point,{x,y,raw.height});
+        if(category<11||category>16){error="traffic recovery lane unavailable";return false;}
+        const float sign=reverse?-1.F:1.F;
+        const auto heading=track_angle(sign*raw.forward[0],sign*raw.forward[1]);
+        a.motion={x,y,float(heading)*float(tau/65536),std::min(a.speed_cap,kOrdinaryTrafficSpeedCap)};
+        a.cursor=cursor;a.lane=6*reverse+unsigned(category-11);
+        a.road={};a.road.selected=true;a.road.road=cursor;a.road.category=category;
+        a.road_policy={};a.published_path={};a.driver_path={};a.maneuver={};a.coordinate={};
+        a.action_owner={};a.action_records={};a.action_speed={};a.actor_override_enabled=false;
+        a.impacted=false;a.crash_stop=false;a.pair_history={};a.previous_valid=false;
+        ai_driver_placement_reset(a.driver);
+        auto& session=*impact_sessions_[i];
+        if(!models_[i]->reset(a.car,VehiclePose{})||
+           !publish(a,session,raw.height,0,heading,true,false)||!session.start(a.car)||
+           !prepare_world(error)||!plan(i,std::uint32_t(world_clock_>=0?world_clock_:relocation_tick_*4000/60),error)) {
+            if(error.empty())error="traffic recovery placement refused";
+            return false;
+        }
+        ++a.activations; // invalidate contact history, no spawn or appearance draw
+        bool activated=false;
+        if(a.active&&!prepare_contact(i,error,activated))return false;
+    }
+    return true;
+}
 void RaceTraffic::finish_frame() {frame_prepared_=false;prepared_count_=0;}
 bool RaceTraffic::advance(const std::array<const VehicleState*,4>& racers,std::uint64_t tick,std::string& error,std::int32_t world_clock,float dt,const std::array<bool,4>& ghosts,const std::array<const RaceContactBox*,4>& racer_shapes) {
     if(!prepare_frame(racers,tick,error,world_clock,dt,ghosts,racer_shapes))return false;
     for(unsigned slot=0;slot<prepared_count_;++slot)
         if(!advance_body(prepared_actors_[slot],error)){finish_frame();return false;}
+    if(!apply_ground_resets(error)){finish_frame();return false;}
+    check_ground(tick);
     finish_frame();error.clear();return true;
 }
 }
