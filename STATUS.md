@@ -1,8 +1,8 @@
-# Nintendo Switch | Status for ports-57
+# Nintendo Switch | Status for v1.02
 
-[Install and play](README.md) | [Download UG Builder 57](https://github.com/Horraizer/nfsu_switch/releases/download/ports-57/UG-Builder-57.zip) | [Builder reference](builder/README.md)
+[Install and play](README.md) | [Download UG Builder 57](https://github.com/Horraizer/nfsu_switch/releases/download/v1.02/UG-Builder-57.zip) | [Builder reference](builder/README.md)
 
-## Traffic in 57
+## Traffic changes in v1.02
 
 The traffic simulation now accounts for the starting order when setting
 up drag races. It advances during the live lead-in and treats an immediate

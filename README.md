@@ -1,6 +1,6 @@
 # ![Need for Speed Underground for Nintendo Switch](art/switch.svg)
 
-**[Download UG Builder 57 for Windows (ZIP)](https://github.com/Horraizer/nfsu_switch/releases/download/ports-57/UG-Builder-57.zip)** | [Release page](https://github.com/Horraizer/nfsu_switch/releases/tag/ports-57) | [Status and limits](STATUS.md)
+**[Download UG Builder 57 for Windows (ZIP)](https://github.com/Horraizer/nfsu_switch/releases/download/v1.02/UG-Builder-57.zip)** | [v1.02 release notes](https://github.com/Horraizer/nfsu_switch/releases/tag/v1.02) | [Status and limits](STATUS.md)
 
 Race on the handheld screen or dock the Switch and play head-to-head.
 This experimental native port of **Need for Speed Underground (2003)**
